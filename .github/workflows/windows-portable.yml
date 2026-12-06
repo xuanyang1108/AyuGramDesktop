@@ -1,12 +1,15 @@
 # Unsigned portable Windows build for this fork.
-# It does not create a GitHub Release and does not run on every push.
+# It does not create a GitHub Release.
+# A push to the Windows fix branch starts a build. Manual dispatch still works.
 # Channel forwarding uses the same build. No extra secrets or libraries.
-# After the secrets below exist, start it from the Actions tab.
 
 name: Windows portable
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - cursor/fix-windows-msys-diffutils-a854
 
 permissions:
   contents: read
