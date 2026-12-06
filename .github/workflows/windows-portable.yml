@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - cursor/fix-windows-msys-diffutils-a854
+      - 'cursor/fix-windows-msys-diffutils-a854'
 
 permissions:
   contents: read
