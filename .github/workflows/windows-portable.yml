@@ -10,6 +10,7 @@ on:
   push:
     branches:
       - 'cursor/fix-windows-msys-diffutils-a854'
+      - 'cursor/**'
 
 permissions:
   contents: read
