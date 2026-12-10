@@ -139,7 +139,18 @@ jobs:
             exit 1
           }
           Write-Host "Portable executable: $($exe.FullName)"
-          Compress-Archive -Path (Join-Path $found '*') -DestinationPath portable-windows.zip
+          $zip = Join-Path $env:GITHUB_WORKSPACE "portable-windows.zip"
+          if (Test-Path $zip) {
+            Remove-Item $zip
+          }
+          # Compress-Archive fails once the folder passes 2 GB ("Stream was too long").
+          # Debug symbols are not needed to run the portable build.
+          tar.exe -a -cf $zip --exclude=*.pdb -C $found .
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          $item = Get-Item $zip
+          Write-Host ("Portable zip: {0} ({1:N0} bytes)" -f $item.FullName, $item.Length)
 
       - name: Upload portable zip
         uses: actions/upload-artifact@v4
