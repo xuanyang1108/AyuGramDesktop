@@ -1,0 +1,136 @@
+# Unsigned portable Windows build for this fork.
+# It does not create a GitHub Release.
+# A push to the user-relay branch starts a build. Manual dispatch still works.
+# API credentials come from docs/api_credentials.md. A repository secret is
+# used only when it is already a bare numeric api_id and a 32-hex api_hash.
+
+name: Windows portable
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cursor/user-message-relay-67c6
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+      TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: tdesktop
+          submodules: recursive
+
+      - name: Prepare API credentials
+        shell: pwsh
+        run: |
+          $docs = Join-Path $env:GITHUB_WORKSPACE 'tdesktop\docs\api_credentials.md'
+          if (-not (Test-Path $docs)) {
+            Write-Error "docs/api_credentials.md was not checked out."
+            exit 1
+          }
+          $text = Get-Content -Raw -Path $docs
+          $idMatch = [regex]::Match($text, 'API_ID\s+`([0-9]+)`')
+          $hashMatch = [regex]::Match($text, 'API_HASH\s+`([0-9a-fA-F]{32})`')
+          if (-not $idMatch.Success -or -not $hashMatch.Success) {
+            Write-Error "docs/api_credentials.md must contain API_ID and API_HASH in backticks."
+            exit 1
+          }
+          $id = $idMatch.Groups[1].Value
+          $hash = $hashMatch.Groups[1].Value
+          if ($id -eq '0') {
+            Write-Error "docs/api_credentials.md has api_id 0."
+            exit 1
+          }
+          $secretId = if ($null -eq $env:TDESKTOP_API_ID) { "" } else { $env:TDESKTOP_API_ID.Trim() }
+          $secretHash = if ($null -eq $env:TDESKTOP_API_HASH) { "" } else { $env:TDESKTOP_API_HASH.Trim() }
+          $secretOk = ($secretId -match '^[0-9]{1,10}$' -and $secretId -ne '0' -and $secretHash -match '^[0-9a-fA-F]{32}$')
+          if ($secretOk) {
+            $id = $secretId
+            $hash = $secretHash
+            Write-Host "Using repository Actions secrets. api_id=$id"
+          } else {
+            if (-not [string]::IsNullOrWhiteSpace($secretId) -or -not [string]::IsNullOrWhiteSpace($secretHash)) {
+              Write-Host "Repository Actions secrets are not a bare numeric api_id and a 32-hex api_hash. Using docs/api_credentials.md instead. api_id=$id"
+            } else {
+              Write-Host "Using docs/api_credentials.md. api_id=$id"
+            }
+          }
+          $cache = Join-Path $env:RUNNER_TEMP 'tdesktop-api.cmake'
+          @(
+            "set(TDESKTOP_API_ID `"$id`" CACHE STRING `"api id`" FORCE)"
+            "set(TDESKTOP_API_HASH `"$hash`" CACHE STRING `"api hash`" FORCE)"
+            "set(DESKTOP_APP_DISABLE_AUTOUPDATE ON CACHE BOOL `"disable autoupdate`" FORCE)"
+          ) | Set-Content -Path $cache -Encoding ascii
+          "TDESKTOP_API_CACHE=$($cache -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Build portable exe
+        shell: cmd
+        working-directory: tdesktop
+        run: |
+          setlocal
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VS=%%I
+          if not defined VS (
+            echo Visual Studio C++ tools were not found.
+            exit /b 1
+          )
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44
+          if errorlevel 1 (
+            echo vcvars 14.44 failed. AyuGram's Windows instructions require MSVC 14.44 from docs/building-win.md.
+            exit /b 1
+          )
+          call Telegram\build\prepare\win.bat
+          if errorlevel 1 exit /b 1
+          cd Telegram
+          if not defined TDESKTOP_API_CACHE (
+            echo API cache file was not prepared.
+            exit /b 1
+          )
+          call configure.bat x64 -C "%TDESKTOP_API_CACHE%"
+          if errorlevel 1 exit /b 1
+          if exist ..\out (
+            cmake --build ..\out --config Release --target Telegram
+          ) else (
+            cmake --build out --config Release --target Telegram
+          )
+          if errorlevel 1 exit /b 1
+
+      - name: Pack portable folder
+        shell: pwsh
+        run: |
+          $roots = @(
+            "tdesktop\out\Release",
+            "tdesktop\Telegram\out\Release"
+          )
+          $found = $roots | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $found) {
+            Write-Error "Release output folder was not produced."
+            exit 1
+          }
+          $exe = Get-ChildItem $found -Filter *.exe | Where-Object { $_.Name -match '^(AyuGram|Telegram)\.exe$' } | Select-Object -First 1
+          if (-not $exe) {
+            Write-Error "AyuGram.exe or Telegram.exe was not produced. No installer is created by this workflow."
+            exit 1
+          }
+          Write-Host "Portable executable: $($exe.FullName)"
+          Compress-Archive -Path (Join-Path $found '*') -DestinationPath portable-windows.zip
+
+      - name: Upload portable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ayugram-windows-portable
+          path: portable-windows.zip
+          if-no-files-found: error
