@@ -92,6 +92,8 @@ jobs:
             echo vcvars 14.44 failed. AyuGram's Windows instructions require MSVC 14.44 from docs/building-win.md.
             exit /b 1
           )
+          rem The 32-bit cl.exe runs out of address space on the precompiled header (C3859 / C1076).
+          set PreferredToolArchitecture=x64
           call Telegram\build\prepare\win.bat
           if errorlevel 1 exit /b 1
           cd Telegram
