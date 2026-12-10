@@ -1,0 +1,801 @@
+// This is the source code of AyuGram for Desktop.
+//
+// We do not and cannot prevent the use of our code,
+// but be respectful and credit the original author.
+//
+// Copyright @Radolyn, 2026
+#include "ayu/features/user_relay/relay_controller.h"
+
+#include "api/api_common.h"
+#include "ayu/libs/json.hpp"
+#include "base/algorithm.h"
+#include "base/call_delayed.h"
+#include "base/random.h"
+#include "data/business/data_shortcut_messages.h"
+#include "data/data_forum_topic.h"
+#include "data/data_peer.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
+#include "history/history_item.h"
+#include "main/main_session.h"
+#include "settings.h"
+
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
+#include <QtCore/QSaveFile>
+
+#include <algorithm>
+#include <chrono>
+#include <map>
+
+namespace UserRelay {
+namespace {
+
+constexpr auto kOutputCap = 10000;
+constexpr auto kHistoryPage = 100;
+
+using json = nlohmann::json;
+
+[[nodiscard]] std::int64_t NowMs() {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+[[nodiscard]] std::map<Main::Session*, std::unique_ptr<Controller>> &Map() {
+	static auto map = std::map<Main::Session*, std::unique_ptr<Controller>>();
+	return map;
+}
+
+[[nodiscard]] std::uint64_t ReadU64(const json &node, const char *key) {
+	if (!node.contains(key) || node[key].is_null()) {
+		return 0;
+	}
+	const auto &value = node[key];
+	try {
+		if (value.is_string()) {
+			return std::stoull(value.get<std::string>());
+		} else if (value.is_number_unsigned()) {
+			return value.get<std::uint64_t>();
+		} else if (value.is_number_integer()) {
+			const auto number = value.get<std::int64_t>();
+			return (number > 0) ? std::uint64_t(number) : 0;
+		}
+	} catch (...) {
+	}
+	return 0;
+}
+
+[[nodiscard]] json U64(std::uint64_t value) {
+	return std::to_string(value);
+}
+
+[[nodiscard]] PendingItem ReadPending(const json &node) {
+	return PendingItem{
+		.messageId = ReadU64(node, "id"),
+		.date = node.value("date", std::int64_t(0)),
+		.groupedId = ReadU64(node, "group"),
+		.live = false,
+		.queuedAtMs = 0,
+	};
+}
+
+[[nodiscard]] json WritePending(const PendingItem &item) {
+	return json{
+		{ "id", U64(item.messageId) },
+		{ "date", item.date },
+		{ "group", U64(item.groupedId) },
+	};
+}
+
+[[nodiscard]] bool ViewOnceMedia(const MTPMessageMedia &media) {
+	if (media.type() == mtpc_messageMediaPhoto) {
+		return media.c_messageMediaPhoto().vttl_seconds().value_or_empty() > 0;
+	} else if (media.type() == mtpc_messageMediaDocument) {
+		const auto &data = media.c_messageMediaDocument();
+		return data.vttl_seconds().value_or_empty() > 0;
+	}
+	return false;
+}
+
+[[nodiscard]] HistoryRow ReadRow(
+		not_null<Main::Session*> session,
+		not_null<PeerData*> peer,
+		const MTPMessage &message) {
+	if (message.type() != mtpc_message) {
+		return {};
+	}
+	const auto &data = message.c_message();
+	auto row = HistoryRow();
+	row.messageId = std::uint64_t(data.vid().v);
+	row.date = data.vdate().v;
+	row.service = false;
+	row.noForwards = !peer->allowsForwarding() || data.is_noforwards();
+	if (const auto fromId = data.vfrom_id()) {
+		const auto fromPeer = peerFromMTP(*fromId);
+		if (peerIsUser(fromPeer)) {
+			const auto userId = peerToUser(fromPeer);
+			row.fromUserId = userId.bare;
+			if (const auto user = session->data().userLoaded(userId)) {
+				row.fromUsername = user->username().toStdString();
+			}
+		}
+	}
+	if (const auto groupedId = data.vgrouped_id()) {
+		row.groupedId = std::uint64_t(groupedId->v);
+	}
+	if (const auto media = data.vmedia()) {
+		row.viewOnce = ViewOnceMedia(*media);
+	}
+	return row;
+}
+
+struct ParsedPage {
+	std::vector<HistoryRow> rows;
+	bool noMore = false;
+	bool recognized = false;
+};
+
+[[nodiscard]] ParsedPage ParsePage(
+		not_null<Main::Session*> session,
+		not_null<PeerData*> peer,
+		const MTPmessages_Messages &result) {
+	auto parsed = ParsedPage();
+	auto messages = QVector<MTPMessage>();
+	const auto consume = [&](const auto &data, bool noMore) {
+		session->data().processUsers(data.vusers());
+		session->data().processChats(data.vchats());
+		messages = data.vmessages().v;
+		parsed.noMore = noMore || messages.isEmpty();
+		parsed.recognized = true;
+	};
+	switch (result.type()) {
+	case mtpc_messages_messages:
+		consume(result.c_messages_messages(), true);
+		break;
+	case mtpc_messages_messagesSlice:
+		consume(result.c_messages_messagesSlice(), false);
+		break;
+	case mtpc_messages_channelMessages:
+		consume(result.c_messages_channelMessages(), false);
+		break;
+	default:
+		return parsed;
+	}
+	parsed.rows.reserve(messages.size());
+	for (const auto &message : messages) {
+		if (message.type() == mtpc_messageService) {
+			const auto &data = message.c_messageService();
+			if (!data.vid().v) {
+				continue;
+			}
+			auto row = HistoryRow();
+			row.messageId = std::uint64_t(data.vid().v);
+			row.date = data.vdate().v;
+			row.service = true;
+			if (const auto fromId = data.vfrom_id()) {
+				const auto fromPeer = peerFromMTP(*fromId);
+				if (peerIsUser(fromPeer)) {
+					row.fromUserId = peerToUser(fromPeer).bare;
+				}
+			}
+			parsed.rows.push_back(std::move(row));
+			continue;
+		}
+		auto row = ReadRow(session, peer, message);
+		if (row.messageId) {
+			parsed.rows.push_back(std::move(row));
+		}
+	}
+	return parsed;
+}
+
+[[nodiscard]] int FloodSeconds(const QString &type) {
+	const auto split = type.lastIndexOf('_');
+	if (split < 0) {
+		return 0;
+	}
+	auto ok = false;
+	const auto seconds = type.mid(split + 1).toInt(&ok);
+	return (ok && seconds > 0) ? seconds : 0;
+}
+
+[[nodiscard]] bool SameRoute(const RuleFields &left, const RuleFields &right) {
+	return left.sourcePeerId == right.sourcePeerId
+		&& left.targetPeerId == right.targetPeerId
+		&& left.targetTopicId == right.targetTopicId
+		&& SameSourceUser(left, right);
+}
+
+} // namespace
+
+Controller::Controller(not_null<Main::Session*> session)
+: _session(session)
+, _timer([=] { pump(); })
+, _saveTimer([=] { saveNow(); }) {
+	_path = cWorkingDir()
+		+ u"tdata/ayu_user_relay_"_q
+		+ QString::number(_session->userId().bare)
+		+ u".json"_q;
+	load();
+}
+
+Controller *Controller::TryGet(not_null<Main::Session*> session) {
+	const auto it = Map().find(session.get());
+	return (it == Map().end()) ? nullptr : it->second.get();
+}
+
+void Start(not_null<Main::Session*> session) {
+	auto controller = std::make_unique<Controller>(session);
+	const auto raw = controller.get();
+	Map().emplace(session.get(), std::move(controller));
+	session->lifetime().add([session] {
+		const auto it = Map().find(session.get());
+		if (it == Map().end()) {
+			return;
+		}
+		it->second->shutdown();
+		Map().erase(it);
+	});
+	crl::on_main(session, [=] {
+		raw->arm();
+	});
+}
+
+void Consider(not_null<HistoryItem*> item) {
+	if (const auto controller = Controller::TryGet(&item->history()->session())) {
+		controller->consider(item);
+	}
+}
+
+void Controller::shutdown() {
+	_timer.cancel();
+	_saveTimer.cancel();
+	if (_requestId) {
+		_session->api().request(base::take(_requestId)).cancel();
+	}
+	saveNow();
+}
+
+void Controller::arm() {
+	pump();
+}
+
+std::vector<RuleFields> Controller::rules() const {
+	auto result = std::vector<RuleFields>();
+	result.reserve(_rules.size());
+	for (const auto &state : _rules) {
+		result.push_back(state.fields);
+	}
+	return result;
+}
+
+QString Controller::progressText(std::uint64_t id) const {
+	const auto state = find(id);
+	if (!state) {
+		return {};
+	}
+	return QString::fromStdString(ProgressText(*state));
+}
+
+rpl::producer<> Controller::structureChanges() const {
+	return _structure.events();
+}
+
+rpl::producer<QString> Controller::watchProgress(std::uint64_t id) const {
+	return _progressRevision.value() | rpl::map([=](int) {
+		return progressText(id);
+	});
+}
+
+QString Controller::saveRule(RuleFields fields) {
+	fields.sourceUsername = NormalizeUsername(fields.sourceUsername);
+	if (!fields.targetIsForum) {
+		fields.targetTopicId = 0;
+		fields.targetTopicTitle.clear();
+	}
+	if (const auto error = Validate(fields); !error.empty()) {
+		return QString::fromStdString(error);
+	}
+	for (const auto &state : _rules) {
+		if (state.fields.id != fields.id && SameRoute(state.fields, fields)) {
+			return u"已经有一条相同的规则"_q;
+		}
+	}
+	if (!fields.id) {
+		auto nextId = std::uint64_t(0);
+		for (const auto &state : _rules) {
+			nextId = std::max(nextId, state.fields.id);
+		}
+		fields.id = nextId + 1;
+		auto created = RuleState();
+		created.fields = std::move(fields);
+		_rules.push_back(std::move(created));
+	} else if (const auto state = find(fields.id)) {
+		ApplyFields(*state, fields);
+	} else {
+		return u"这条规则已经不在了"_q;
+	}
+	bumpStructure();
+	saveNow();
+	pump();
+	return {};
+}
+
+void Controller::deleteRule(std::uint64_t id) {
+	std::erase_if(_rules, [&](const RuleState &state) {
+		return state.fields.id == id;
+	});
+	bumpStructure();
+	saveNow();
+}
+
+void Controller::setEnabled(std::uint64_t id, bool enabled) {
+	const auto state = find(id);
+	if (!state || state->fields.enabled == enabled) {
+		return;
+	}
+	state->fields.enabled = enabled;
+	bumpProgress();
+	saveNow();
+	if (enabled) {
+		pump();
+	}
+}
+
+void Controller::consider(not_null<HistoryItem*> item) {
+	if (_rules.empty()
+		|| !item->isRegular()
+		|| item->isLocal()
+		|| item->isSending()
+		|| item->isScheduled()) {
+		return;
+	}
+	const auto peer = item->history()->peer;
+	auto message = MessageView();
+	message.peerId = peer->id.value;
+	message.messageId = std::uint64_t(item->id.bare);
+	message.date = item->date();
+	message.service = item->isService();
+	message.ownOutput = _outputs.contains(OutputKey{
+		message.peerId,
+		message.messageId,
+	});
+	message.noForwards = !peer->allowsForwarding() || item->isAyuNoForwards();
+	message.groupedId = item->groupId().raw();
+	if (const auto from = item->from(); peerIsUser(from->id)) {
+		const auto userId = peerToUser(from->id);
+		message.fromUserId = userId.bare;
+		message.fromUsername = from->username().toStdString();
+	}
+	if (const auto media = item->media()) {
+		message.viewOnce = media->ttlSeconds() > 0;
+	}
+	auto changed = false;
+	const auto now = NowMs();
+	for (auto &state : _rules) {
+		const auto before = state.pending.size() + state.skippedCount;
+		EnqueueLive(state, message, now);
+		if (before != state.pending.size() + state.skippedCount) {
+			changed = true;
+		}
+	}
+	if (!changed) {
+		return;
+	}
+	bumpProgress();
+	saveSoon();
+	pump();
+}
+
+RuleState *Controller::find(std::uint64_t id) {
+	const auto it = std::ranges::find(
+		_rules,
+		id,
+		[](const RuleState &state) { return state.fields.id; });
+	return (it == _rules.end()) ? nullptr : &*it;
+}
+
+const RuleState *Controller::find(std::uint64_t id) const {
+	const auto it = std::ranges::find(
+		_rules,
+		id,
+		[](const RuleState &state) { return state.fields.id; });
+	return (it == _rules.end()) ? nullptr : &*it;
+}
+
+void Controller::rememberOutput(OutputKey key) {
+	if (!_outputs.insert(key).second) {
+		return;
+	}
+	_outputOrder.push_back(key);
+	while (int(_outputOrder.size()) > kOutputCap) {
+		_outputs.erase(_outputOrder.front());
+		_outputOrder.pop_front();
+	}
+}
+
+void Controller::rememberOutputs(
+		const MTPUpdates &updates,
+		std::uint64_t targetPeerId) {
+	const auto takeMessage = [&](const MTPMessage &message) {
+		auto peerId = PeerId();
+		auto msgId = std::uint64_t(0);
+		if (message.type() == mtpc_message) {
+			const auto &data = message.c_message();
+			peerId = peerFromMTP(data.vpeer_id());
+			msgId = std::uint64_t(data.vid().v);
+		} else if (message.type() == mtpc_messageService) {
+			const auto &data = message.c_messageService();
+			peerId = peerFromMTP(data.vpeer_id());
+			msgId = std::uint64_t(data.vid().v);
+		} else {
+			return;
+		}
+		if (!msgId || peerId.value != targetPeerId) {
+			return;
+		}
+		rememberOutput(OutputKey{ peerId.value, msgId });
+		for (auto &state : _rules) {
+			if (state.fields.sourcePeerId == peerId.value) {
+				DropQueued(state, msgId);
+			}
+		}
+	};
+	const auto takeUpdate = [&](const MTPUpdate &update) {
+		if (update.type() == mtpc_updateNewMessage) {
+			takeMessage(update.c_updateNewMessage().vmessage());
+		} else if (update.type() == mtpc_updateNewChannelMessage) {
+			takeMessage(update.c_updateNewChannelMessage().vmessage());
+		}
+	};
+	if (updates.type() == mtpc_updates) {
+		for (const auto &update : updates.c_updates().vupdates().v) {
+			takeUpdate(update);
+		}
+	} else if (updates.type() == mtpc_updatesCombined) {
+		const auto &data = updates.c_updatesCombined();
+		for (const auto &update : data.vupdates().v) {
+			takeUpdate(update);
+		}
+	} else if (updates.type() == mtpc_updateShort) {
+		takeUpdate(updates.c_updateShort().vupdate());
+	} else if (updates.type() == mtpc_updateShortChatMessage) {
+		const auto &data = updates.c_updateShortChatMessage();
+		const auto peerId = peerFromChat(ChatId(data.vchat_id().v)).value;
+		const auto msgId = std::uint64_t(data.vid().v);
+		if (msgId && peerId == targetPeerId) {
+			rememberOutput(OutputKey{ peerId, msgId });
+			for (auto &state : _rules) {
+				if (state.fields.sourcePeerId == peerId) {
+					DropQueued(state, msgId);
+				}
+			}
+		}
+	}
+}
+
+void Controller::pump() {
+	if (_requestId || _rules.empty()) {
+		return;
+	}
+	const auto now = NowMs();
+	auto waitMs = 0;
+	const auto count = int(_rules.size());
+	for (auto step = 0; step != count; ++step) {
+		const auto index = (_cursor + step) % count;
+		auto &state = _rules[index];
+		const auto action = TakeStep(state, now);
+		if (action.kind == StepKind::Wait) {
+			const auto delay = std::max(action.waitMs, 1);
+			waitMs = waitMs ? std::min(waitMs, delay) : delay;
+			continue;
+		} else if (action.kind == StepKind::Idle) {
+			continue;
+		}
+		const auto source = _session->data().peerLoaded(
+			PeerId(PeerIdHelper{ state.fields.sourcePeerId }));
+		const auto target = _session->data().peerLoaded(
+			PeerId(PeerIdHelper{ state.fields.targetPeerId }));
+		if (action.kind == StepKind::Scan) {
+			if (!source) {
+				waitMs = waitMs ? std::min(waitMs, 2000) : 2000;
+				continue;
+			}
+			_cursor = (index + 1) % count;
+			const auto ruleId = state.fields.id;
+			const auto offsetId = int(state.scanOffsetId);
+			_requestId = _session->api().request(MTPmessages_GetHistory(
+				source->input(),
+				MTP_int(offsetId),
+				MTP_int(0),
+				MTP_int(0),
+				MTP_int(kHistoryPage),
+				MTP_int(0),
+				MTP_int(0),
+				MTP_long(0)
+			)).done(crl::guard(this, [=](const MTPmessages_Messages &result) {
+				_requestId = 0;
+				const auto rule = find(ruleId);
+				const auto loaded = _session->data().peerLoaded(
+					PeerId(PeerIdHelper{ rule ? rule->fields.sourcePeerId : 0 }));
+				if (rule && loaded) {
+					const auto page = ParsePage(_session, loaded, result);
+					if (!page.recognized) {
+						rule->lastError = "历史读取失败";
+						rule->retryAtMs = NowMs() + 5000;
+					} else {
+						ApplyHistoryPage(*rule, page.rows, page.noMore);
+					}
+					bumpProgress();
+					saveNow();
+				}
+				_timer.callOnce(kScanGapMs);
+			})).fail(crl::guard(this, [=](const MTP::Error &error) {
+				_requestId = 0;
+				if (const auto rule = find(ruleId)) {
+					const auto type = error.type();
+					rule->lastError = type.toStdString();
+					const auto seconds = FloodSeconds(type);
+					rule->retryAtMs = NowMs() + (seconds ? seconds * 1000 : 5000);
+					bumpProgress();
+					saveNow();
+					_timer.callOnce(std::max(seconds, 1) * 1000);
+				}
+			})).send();
+			return;
+		}
+		if (!source || !target) {
+			UndoTake(state);
+			waitMs = waitMs ? std::min(waitMs, 2000) : 2000;
+			continue;
+		}
+		_cursor = (index + 1) % count;
+		const auto ruleId = state.fields.id;
+		const auto targetPeerId = state.fields.targetPeerId;
+		auto ids = QVector<MTPint>();
+		auto randomIds = QVector<MTPlong>();
+		ids.reserve(int(action.batch.ids.size()));
+		randomIds.reserve(int(action.batch.ids.size()));
+		for (const auto id : action.batch.ids) {
+			ids.push_back(MTP_int(int(id)));
+			randomIds.push_back(MTP_long(base::RandomValue<std::uint64_t>()));
+		}
+		using Flag = MTPmessages_ForwardMessages::Flag;
+		auto flags = Flag(0);
+		if (action.batch.mode == SendMode::HideForwardedFrom) {
+			flags |= Flag::f_drop_author;
+		}
+		auto topMsgId = int(0);
+		if (state.fields.targetIsForum
+			&& state.fields.targetTopicId
+			&& state.fields.targetTopicId != Data::ForumTopic::kGeneralId) {
+			flags |= Flag::f_top_msg_id;
+			topMsgId = state.fields.targetTopicId;
+		}
+		_requestId = _session->api().request(MTPmessages_ForwardMessages(
+			MTP_flags(flags),
+			source->input(),
+			MTP_vector<MTPint>(ids),
+			MTP_vector<MTPlong>(randomIds),
+			target->input(),
+			MTP_int(topMsgId),
+			MTPInputReplyTo(),
+			MTP_int(0),
+			MTP_int(0),
+			MTP_inputPeerEmpty(),
+			Data::ShortcutIdToMTP(_session, 0),
+			MTP_long(0),
+			MTPint(),
+			MTP_long(0),
+			Api::SuggestToMTP(SuggestOptions())
+		)).done(crl::guard(this, [=](const MTPUpdates &result) {
+			rememberOutputs(result, targetPeerId);
+			_session->api().applyUpdates(result);
+			_requestId = 0;
+			const auto rule = find(ruleId);
+			if (rule) {
+				CompleteSuccess(*rule);
+				bumpProgress();
+				saveNow();
+				_timer.callOnce(std::max(rule->paceMs, 1));
+			} else {
+				pump();
+			}
+		})).fail(crl::guard(this, [=](const MTP::Error &error) {
+			_requestId = 0;
+			const auto rule = find(ruleId);
+			if (!rule) {
+				pump();
+				return;
+			}
+			const auto type = error.type();
+			const auto seconds = FloodSeconds(type);
+			const auto flood = type.startsWith(u"FLOOD_WAIT_"_q)
+				|| type.startsWith(u"FLOOD_PREMIUM_WAIT_"_q)
+				|| type.startsWith(u"SLOWMODE_WAIT_"_q);
+			const auto permanent = type == u"CHAT_FORWARDS_RESTRICTED"_q
+				|| type == u"CHAT_WRITE_FORBIDDEN"_q
+				|| type == u"USER_BANNED_IN_CHANNEL"_q
+				|| type == u"TOPIC_CLOSED"_q
+				|| type == u"MESSAGE_ID_INVALID"_q
+				|| type == u"CHAT_ADMIN_REQUIRED"_q
+				|| type.startsWith(u"CHAT_SEND_"_q);
+			if (flood) {
+				CompleteFlood(*rule, std::max(seconds, 1), NowMs());
+			} else if (permanent) {
+				CompleteFailure(*rule, type.toStdString());
+			} else {
+				CompleteFlood(*rule, std::max(seconds, 5), NowMs());
+			}
+			bumpProgress();
+			saveNow();
+			_timer.callOnce(std::max(rule->paceMs, 1000));
+		})).send();
+		return;
+	}
+	if (waitMs > 0) {
+		_timer.callOnce(waitMs);
+	}
+}
+
+void Controller::bumpProgress() {
+	_progressRevision = _progressRevision.current() + 1;
+}
+
+void Controller::bumpStructure() {
+	bumpProgress();
+	_structure.fire({});
+}
+
+void Controller::saveSoon() {
+	_saveTimer.callOnce(400);
+}
+
+void Controller::load() {
+	auto file = QFile(_path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	try {
+		const auto root = json::parse(file.readAll().toStdString());
+		if (root.contains("outputs") && root["outputs"].is_array()) {
+			for (const auto &node : root["outputs"]) {
+				rememberOutput(OutputKey{
+					ReadU64(node, "peer"),
+					ReadU64(node, "msg"),
+				});
+			}
+		}
+		if (!root.contains("rules") || !root["rules"].is_array()) {
+			return;
+		}
+		for (const auto &node : root["rules"]) {
+			auto state = RuleState();
+			auto &fields = state.fields;
+			fields.id = ReadU64(node, "id");
+			fields.sourcePeerId = ReadU64(node, "sourcePeerId");
+			fields.sourceUserId = ReadU64(node, "sourceUserId");
+			fields.sourceUsername = node.value("sourceUsername", std::string());
+			fields.targetPeerId = ReadU64(node, "targetPeerId");
+			fields.targetTopicId = node.value("targetTopicId", 0);
+			fields.targetIsForum = node.value("targetIsForum", false);
+			fields.enabled = node.value("enabled", false);
+			fields.startTime = node.value("startTime", std::int64_t(0));
+			fields.sendMode = node.value("sendMode", 0)
+				? SendMode::HideForwardedFrom
+				: SendMode::KeepForwardedFrom;
+			fields.sourceTitle = node.value("sourceTitle", std::string());
+			fields.sourceUserTitle = node.value("sourceUserTitle", std::string());
+			fields.targetTitle = node.value("targetTitle", std::string());
+			fields.targetTopicTitle = node.value("targetTopicTitle", std::string());
+			state.scanFinished = node.value("scanFinished", false);
+			state.scanOffsetId = ReadU64(node, "scanOffsetId");
+			state.forwardedCount = node.value("forwardedCount", std::int64_t(0));
+			state.skippedCount = node.value("skippedCount", std::int64_t(0));
+			state.lastError = node.value("lastError", std::string());
+			state.retryAtMs = node.value("retryAtMs", std::int64_t(0));
+			state.paceMs = node.value("paceMs", kDefaultPaceMs);
+			const auto append = [&](const json &list) {
+				if (!list.is_array()) {
+					return;
+				}
+				for (const auto &itemNode : list) {
+					auto item = ReadPending(itemNode);
+					if (item.messageId
+						&& !AlreadyQueued(state, item.messageId)) {
+						InsertPending(state, item);
+					}
+				}
+			};
+			if (node.contains("pending")) {
+				append(node["pending"]);
+			}
+			if (node.contains("inFlight")) {
+				append(node["inFlight"]);
+			}
+			if (node.contains("handled") && node["handled"].is_array()) {
+				for (const auto &idNode : node["handled"]) {
+					auto wrapped = json{ { "id", idNode } };
+					const auto id = ReadU64(wrapped, "id");
+					if (id) {
+						state.handled.insert(id);
+					}
+				}
+			}
+			if (fields.id) {
+				_rules.push_back(std::move(state));
+			}
+		}
+	} catch (...) {
+		_rules.clear();
+		_outputs.clear();
+		_outputOrder.clear();
+	}
+}
+
+void Controller::saveNow() {
+	auto root = json::object();
+	root["version"] = 1;
+	auto outputs = json::array();
+	for (const auto &key : _outputOrder) {
+		outputs.push_back({
+			{ "peer", U64(key.peerId) },
+			{ "msg", U64(key.messageId) },
+		});
+	}
+	root["outputs"] = std::move(outputs);
+	auto rules = json::array();
+	for (const auto &state : _rules) {
+		const auto &fields = state.fields;
+		auto pending = json::array();
+		for (const auto &item : state.pending) {
+			pending.push_back(WritePending(item));
+		}
+		auto inFlight = json::array();
+		for (const auto &item : state.inFlight) {
+			inFlight.push_back(WritePending(item));
+		}
+		auto handled = json::array();
+		for (const auto id : state.handled) {
+			handled.push_back(U64(id));
+		}
+		rules.push_back({
+			{ "id", U64(fields.id) },
+			{ "sourcePeerId", U64(fields.sourcePeerId) },
+			{ "sourceUserId", U64(fields.sourceUserId) },
+			{ "sourceUsername", fields.sourceUsername },
+			{ "targetPeerId", U64(fields.targetPeerId) },
+			{ "targetTopicId", fields.targetTopicId },
+			{ "targetIsForum", fields.targetIsForum },
+			{ "enabled", fields.enabled },
+			{ "startTime", fields.startTime },
+			{ "sendMode", int(fields.sendMode) },
+			{ "sourceTitle", fields.sourceTitle },
+			{ "sourceUserTitle", fields.sourceUserTitle },
+			{ "targetTitle", fields.targetTitle },
+			{ "targetTopicTitle", fields.targetTopicTitle },
+			{ "scanFinished", state.scanFinished },
+			{ "scanOffsetId", U64(state.scanOffsetId) },
+			{ "forwardedCount", state.forwardedCount },
+			{ "skippedCount", state.skippedCount },
+			{ "lastError", state.lastError },
+			{ "retryAtMs", state.retryAtMs },
+			{ "paceMs", state.paceMs },
+			{ "pending", std::move(pending) },
+			{ "inFlight", std::move(inFlight) },
+			{ "handled", std::move(handled) },
+		});
+	}
+	root["rules"] = std::move(rules);
+	QDir().mkpath(QFileInfo(_path).absolutePath());
+	auto file = QSaveFile(_path);
+	if (!file.open(QIODevice::WriteOnly)) {
+		return;
+	}
+	const auto bytes = QByteArray::fromStdString(root.dump());
+	if (file.write(bytes) != bytes.size() || !file.commit()) {
+		return;
+	}
+}
+
+} // namespace UserRelay
