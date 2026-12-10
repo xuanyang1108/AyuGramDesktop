@@ -23,9 +23,12 @@
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
+#include "styles/style_widgets.h"
+#include "styles/style_window.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_entity.h"
+#include "ui/qt_object_factory.h"
 #include "ui/vertical_list.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
@@ -41,6 +44,7 @@
 namespace Settings {
 namespace {
 
+using namespace Builder;
 using namespace UserRelay;
 
 [[nodiscard]] QTimeZone BeijingZone() {
@@ -365,12 +369,17 @@ void EditRuleBox(
 	)->setClickedCallback([=] {
 		show->show(Box([=](not_null<Ui::GenericBox*> timeBox) {
 			timeBox->setTitle(rpl::single(u"开始时间（北京时间）"_q));
-			const auto edit = timeBox->addRow(
-				object_ptr<QDateTimeEdit>(timeBox),
-				st::boxRowPadding);
+			const auto host = timeBox->addRow(
+				object_ptr<Ui::FixedHeightWidget>(
+					timeBox,
+					st::defaultInputField.heightMin));
+			const auto edit = Ui::CreateChild<QDateTimeEdit>(host);
 			edit->setDisplayFormat(u"yyyy-MM-dd HH:mm"_q);
 			edit->setCalendarPopup(true);
 			edit->setDateTime(WallAsLocal(draft->startTime));
+			host->sizeValue() | rpl::on_next([=](QSize size) {
+				edit->setGeometry(QRect(QPoint(), size));
+			}, host->lifetime());
 			timeBox->addButton(rpl::single(u"确定"_q), [=] {
 				const auto picked = edit->dateTime();
 				draft->startTime = WallToUnix(picked.date(), picked.time());

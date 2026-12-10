@@ -16,6 +16,7 @@
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "history/history.h"
 #include "history/history_item.h"
 #include "main/main_session.h"
 #include "settings.h"
@@ -561,17 +562,16 @@ void Controller::pump() {
 			randomIds.push_back(MTP_long(base::RandomValue<std::uint64_t>()));
 		}
 		using Flag = MTPmessages_ForwardMessages::Flag;
-		auto flags = Flag(0);
-		if (action.batch.mode == SendMode::HideForwardedFrom) {
-			flags |= Flag::f_drop_author;
-		}
-		auto topMsgId = int(0);
-		if (state.fields.targetIsForum
-			&& state.fields.targetTopicId
-			&& state.fields.targetTopicId != Data::ForumTopic::kGeneralId) {
-			flags |= Flag::f_top_msg_id;
-			topMsgId = state.fields.targetTopicId;
-		}
+		const auto hideAuthor = action.batch.mode
+			== SendMode::HideForwardedFrom;
+		const auto topicRoot = state.fields.targetTopicId;
+		const auto useTopic = state.fields.targetIsForum
+			&& topicRoot
+			&& topicRoot != Data::ForumTopic::kGeneralId;
+		const auto flags = Flag(0)
+			| (hideAuthor ? Flag::f_drop_author : Flag(0))
+			| (useTopic ? Flag::f_top_msg_id : Flag(0));
+		const auto topMsgId = useTopic ? topicRoot : 0;
 		_requestId = _session->api().request(MTPmessages_ForwardMessages(
 			MTP_flags(flags),
 			source->input(),
