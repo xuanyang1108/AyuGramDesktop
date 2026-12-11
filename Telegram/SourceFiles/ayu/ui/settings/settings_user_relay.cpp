@@ -38,7 +38,7 @@
 #include "ui/widgets/scroll_area.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
-#include "window/main_window.h"
+#include "mainwindow.h"
 #include "window/window_session_controller.h"
 
 #include <QPainter>
@@ -114,7 +114,7 @@ using namespace UserRelay;
 	const auto source = fields.sourceTitle.empty()
 		? u"来源群"_q
 		: QString::fromStdString(fields.sourceTitle);
-	const auto target = fields.targetTitle.empty()
+	auto target = fields.targetTitle.empty()
 		? u"目标群"_q
 		: QString::fromStdString(fields.targetTitle);
 	if (fields.targets.size() > 1) {
@@ -358,7 +358,8 @@ void FillEditor(
 			st::boxDividerLabel),
 		st::boxRowPadding);
 	const auto targetsHost = layout->add(object_ptr<RowList>(layout));
-	const auto rebuildTargets = [=] {
+	const auto rebuildTargets = layout->lifetime().make_state<Fn<void()>>();
+	*rebuildTargets = [=] {
 		targetsHost->clearRows();
 		for (auto index = 0; index < int(draft->targets.size()); ++index) {
 			const auto &target = draft->targets[index];
@@ -398,7 +399,7 @@ void FillEditor(
 					draft->targets[index].topicTitle = topic->isGeneral()
 						? std::string("常规")
 						: topic->title().toStdString();
-					crl::on_main(layout, rebuildTargets);
+					crl::on_main(layout, [=] { (*rebuildTargets)(); });
 				});
 			});
 			AddButtonWithIcon(
@@ -410,7 +411,7 @@ void FillEditor(
 				if (index < int(draft->targets.size())) {
 					draft->targets.erase(draft->targets.begin() + index);
 				}
-				crl::on_main(layout, rebuildTargets);
+				crl::on_main(layout, [=] { (*rebuildTargets)(); });
 			});
 		}
 		AddButtonWithIcon(
@@ -435,11 +436,11 @@ void FillEditor(
 				added.title = peer->name().toStdString();
 				added.isForum = peer->isForum();
 				draft->targets.push_back(std::move(added));
-				crl::on_main(layout, rebuildTargets);
+				crl::on_main(layout, [=] { (*rebuildTargets)(); });
 			}, u"选择目标群"_q);
 		});
 	};
-	rebuildTargets();
+	(*rebuildTargets)();
 
 	layout->add(
 		object_ptr<Ui::FlatLabel>(
