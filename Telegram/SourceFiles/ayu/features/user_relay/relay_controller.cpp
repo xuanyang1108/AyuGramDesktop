@@ -200,11 +200,71 @@ struct ParsedPage {
 	return (ok && seconds > 0) ? seconds : 0;
 }
 
-[[nodiscard]] bool SameRoute(const RuleFields &left, const RuleFields &right) {
-	return left.sourcePeerId == right.sourcePeerId
-		&& left.targetPeerId == right.targetPeerId
-		&& left.targetTopicId == right.targetTopicId
-		&& SameSourceUser(left, right);
+void ReadTargetProgress(TargetState &target, const json &node) {
+	const auto append = [&](const json &list) {
+		if (!list.is_array()) {
+			return;
+		}
+		for (const auto &itemNode : list) {
+			auto item = ReadPending(itemNode);
+			if (item.messageId && !AlreadyQueued(target, item.messageId)) {
+				InsertPending(target, item);
+			}
+		}
+	};
+	if (node.contains("pending")) {
+		append(node["pending"]);
+	}
+	if (node.contains("inFlight")) {
+		append(node["inFlight"]);
+	}
+	if (node.contains("handled") && node["handled"].is_array()) {
+		for (const auto &idNode : node["handled"]) {
+			auto wrapped = json{ { "id", idNode } };
+			const auto id = ReadU64(wrapped, "id");
+			if (id) {
+				target.handled.insert(id);
+			}
+		}
+	}
+	target.forwardedCount = node.value("forwardedCount", std::int64_t(0));
+	target.skippedCount = node.value("skippedCount", std::int64_t(0));
+	target.lastError = node.value("lastError", std::string());
+	target.retryAtMs = node.value("retryAtMs", std::int64_t(0));
+	target.lastSentAtMs = node.value("lastSentAtMs", std::int64_t(0));
+	target.lastSentDate = node.value("lastSentDate", std::int64_t(0));
+}
+
+[[nodiscard]] json WriteTarget(const TargetState &target) {
+	auto pending = json::array();
+	for (const auto &item : target.pending) {
+		pending.push_back(WritePending(item));
+	}
+	auto inFlight = json::array();
+	for (const auto &item : target.inFlight) {
+		inFlight.push_back(WritePending(item));
+	}
+	auto handled = json::array();
+	for (const auto id : target.handled) {
+		handled.push_back(U64(id));
+	}
+	const auto &fields = target.fields;
+	return json{
+		{ "peerId", U64(fields.peerId) },
+		{ "topicId", fields.topicId },
+		{ "isForum", fields.isForum },
+		{ "title", fields.title },
+		{ "topicTitle", fields.topicTitle },
+		{ "pending", std::move(pending) },
+		{ "inFlight", std::move(inFlight) },
+		{ "handled", std::move(handled) },
+		{ "forwardedCount", target.forwardedCount },
+		{ "skippedCount", target.skippedCount },
+		{ "lastError", target.lastError },
+		{ "retryAtMs", target.retryAtMs },
+		{ "lastSentAtMs", target.lastSentAtMs },
+		{ "lastSentDate", target.lastSentDate },
+	};
 }
 
 } // namespace
@@ -289,16 +349,13 @@ rpl::producer<QString> Controller::watchProgress(std::uint64_t id) const {
 }
 
 QString Controller::saveRule(RuleFields fields) {
-	fields.sourceUsername = NormalizeUsername(fields.sourceUsername);
-	if (!fields.targetIsForum) {
-		fields.targetTopicId = 0;
-		fields.targetTopicTitle.clear();
-	}
-	if (const auto error = Validate(fields); !error.empty()) {
+	if (const auto error = PrepareRule(fields); !error.empty()) {
 		return QString::fromStdString(error);
 	}
 	for (const auto &state : _rules) {
-		if (state.fields.id != fields.id && SameRoute(state.fields, fields)) {
+		auto existing = state.fields;
+		MirrorTargets(existing);
+		if (state.fields.id != fields.id && TargetsOverlap(existing, fields)) {
 			return u"已经有一条相同的规则"_q;
 		}
 	}
@@ -374,9 +431,7 @@ void Controller::consider(not_null<HistoryItem*> item) {
 	auto changed = false;
 	const auto now = NowMs();
 	for (auto &state : _rules) {
-		const auto before = state.pending.size() + state.skippedCount;
-		EnqueueLive(state, message, now);
-		if (before != state.pending.size() + state.skippedCount) {
+		if (EnqueueLive(state, message, now)) {
 			changed = true;
 		}
 	}
@@ -495,8 +550,6 @@ void Controller::pump() {
 		}
 		const auto source = _session->data().peerLoaded(
 			PeerId(PeerIdHelper{ state.fields.sourcePeerId }));
-		const auto target = _session->data().peerLoaded(
-			PeerId(PeerIdHelper{ state.fields.targetPeerId }));
 		if (action.kind == StepKind::Scan) {
 			if (!source) {
 				waitMs = waitMs ? std::min(waitMs, 2000) : 2000;
@@ -545,14 +598,27 @@ void Controller::pump() {
 			})).send();
 			return;
 		}
-		if (!source || !target) {
-			UndoTake(state);
+		if (action.targetIndex < 0
+			|| action.targetIndex >= int(state.targets.size())) {
+			continue;
+		}
+		const auto targetFields = state.targets[action.targetIndex].fields;
+		if (!source) {
+			UndoTake(state, action.targetIndex);
+			waitMs = waitMs ? std::min(waitMs, 2000) : 2000;
+			continue;
+		}
+		const auto targetPeer = _session->data().peerLoaded(
+			PeerId(PeerIdHelper{ targetFields.peerId }));
+		if (!targetPeer) {
+			UndoTake(state, action.targetIndex);
 			waitMs = waitMs ? std::min(waitMs, 2000) : 2000;
 			continue;
 		}
 		_cursor = (index + 1) % count;
 		const auto ruleId = state.fields.id;
-		const auto targetPeerId = state.fields.targetPeerId;
+		const auto targetIndex = action.targetIndex;
+		const auto targetPeerId = targetFields.peerId;
 		auto ids = QVector<MTPint>();
 		auto randomIds = QVector<MTPlong>();
 		ids.reserve(int(action.batch.ids.size()));
@@ -564,8 +630,8 @@ void Controller::pump() {
 		using Flag = MTPmessages_ForwardMessages::Flag;
 		const auto hideAuthor = action.batch.mode
 			== SendMode::HideForwardedFrom;
-		const auto topicRoot = state.fields.targetTopicId;
-		const auto useTopic = state.fields.targetIsForum
+		const auto topicRoot = targetFields.topicId;
+		const auto useTopic = targetFields.isForum
 			&& topicRoot
 			&& topicRoot != Data::ForumTopic::kGeneralId;
 		const auto flags = Flag(0)
@@ -577,7 +643,7 @@ void Controller::pump() {
 			source->input(),
 			MTP_vector<MTPint>(ids),
 			MTP_vector<MTPlong>(randomIds),
-			target->input(),
+			targetPeer->input(),
 			MTP_int(topMsgId),
 			MTPInputReplyTo(),
 			MTP_int(0),
@@ -594,10 +660,10 @@ void Controller::pump() {
 			_requestId = 0;
 			const auto rule = find(ruleId);
 			if (rule) {
-				CompleteSuccess(*rule);
+				CompleteSuccess(*rule, targetIndex, NowMs());
 				bumpProgress();
 				saveNow();
-				_timer.callOnce(std::max(rule->paceMs, 1));
+				_timer.callOnce(1);
 			} else {
 				pump();
 			}
@@ -621,15 +687,15 @@ void Controller::pump() {
 				|| type == u"CHAT_ADMIN_REQUIRED"_q
 				|| type.startsWith(u"CHAT_SEND_"_q);
 			if (flood) {
-				CompleteFlood(*rule, std::max(seconds, 1), NowMs());
+				CompleteFlood(*rule, targetIndex, std::max(seconds, 1), NowMs());
 			} else if (permanent) {
-				CompleteFailure(*rule, type.toStdString());
+				CompleteFailure(*rule, targetIndex, type.toStdString());
 			} else {
-				CompleteFlood(*rule, std::max(seconds, 5), NowMs());
+				CompleteFlood(*rule, targetIndex, std::max(seconds, 5), NowMs());
 			}
 			bumpProgress();
 			saveNow();
-			_timer.callOnce(std::max(rule->paceMs, 1000));
+			_timer.callOnce(1);
 		})).send();
 		return;
 	}
@@ -680,7 +746,18 @@ void Controller::load() {
 			fields.targetTopicId = node.value("targetTopicId", 0);
 			fields.targetIsForum = node.value("targetIsForum", false);
 			fields.enabled = node.value("enabled", false);
+			fields.startMode = (node.value("startMode", 0) == int(StartMode::ByMessage))
+				? StartMode::ByMessage
+				: StartMode::ByTime;
 			fields.startTime = node.value("startTime", std::int64_t(0));
+			fields.startMessageId = ReadU64(node, "startMessageId");
+			fields.startMessageLink = node.value("startMessageLink", std::string());
+			fields.sourceLinkId = ReadU64(node, "sourceLinkId");
+			fields.sourceLinkUsername = node.value("sourceLinkUsername", std::string());
+			fields.intervalMode = (node.value("intervalMode", 0) == int(IntervalMode::Custom))
+				? IntervalMode::Custom
+				: IntervalMode::Original;
+			fields.customIntervalSeconds = node.value("customIntervalSeconds", 0);
 			fields.sendMode = node.value("sendMode", 0)
 				? SendMode::HideForwardedFrom
 				: SendMode::KeepForwardedFrom;
@@ -690,38 +767,38 @@ void Controller::load() {
 			fields.targetTopicTitle = node.value("targetTopicTitle", std::string());
 			state.scanFinished = node.value("scanFinished", false);
 			state.scanOffsetId = ReadU64(node, "scanOffsetId");
-			state.forwardedCount = node.value("forwardedCount", std::int64_t(0));
-			state.skippedCount = node.value("skippedCount", std::int64_t(0));
 			state.lastError = node.value("lastError", std::string());
 			state.retryAtMs = node.value("retryAtMs", std::int64_t(0));
-			state.paceMs = node.value("paceMs", kDefaultPaceMs);
-			const auto append = [&](const json &list) {
-				if (!list.is_array()) {
-					return;
-				}
-				for (const auto &itemNode : list) {
-					auto item = ReadPending(itemNode);
-					if (item.messageId
-						&& !AlreadyQueued(state, item.messageId)) {
-						InsertPending(state, item);
+			const auto storedTargets = node.contains("targets")
+				&& node["targets"].is_array()
+				&& !node["targets"].empty();
+			if (storedTargets) {
+				for (const auto &targetNode : node["targets"]) {
+					auto target = TargetState();
+					target.fields.peerId = ReadU64(targetNode, "peerId");
+					target.fields.topicId = targetNode.value("topicId", 0);
+					target.fields.isForum = targetNode.value("isForum", false);
+					target.fields.title = targetNode.value("title", std::string());
+					target.fields.topicTitle = targetNode.value("topicTitle", std::string());
+					ReadTargetProgress(target, targetNode);
+					if (target.fields.peerId) {
+						state.targets.push_back(std::move(target));
 					}
 				}
-			};
-			if (node.contains("pending")) {
-				append(node["pending"]);
+			} else if (fields.targetPeerId) {
+				auto target = TargetState();
+				target.fields.peerId = fields.targetPeerId;
+				target.fields.topicId = fields.targetTopicId;
+				target.fields.isForum = fields.targetIsForum;
+				target.fields.title = fields.targetTitle;
+				target.fields.topicTitle = fields.targetTopicTitle;
+				ReadTargetProgress(target, node);
+				state.targets.push_back(std::move(target));
 			}
-			if (node.contains("inFlight")) {
-				append(node["inFlight"]);
+			for (const auto &target : state.targets) {
+				fields.targets.push_back(target.fields);
 			}
-			if (node.contains("handled") && node["handled"].is_array()) {
-				for (const auto &idNode : node["handled"]) {
-					auto wrapped = json{ { "id", idNode } };
-					const auto id = ReadU64(wrapped, "id");
-					if (id) {
-						state.handled.insert(id);
-					}
-				}
-			}
+			MirrorTargets(fields);
 			if (fields.id) {
 				_rules.push_back(std::move(state));
 			}
@@ -747,17 +824,9 @@ void Controller::saveNow() {
 	auto rules = json::array();
 	for (const auto &state : _rules) {
 		const auto &fields = state.fields;
-		auto pending = json::array();
-		for (const auto &item : state.pending) {
-			pending.push_back(WritePending(item));
-		}
-		auto inFlight = json::array();
-		for (const auto &item : state.inFlight) {
-			inFlight.push_back(WritePending(item));
-		}
-		auto handled = json::array();
-		for (const auto id : state.handled) {
-			handled.push_back(U64(id));
+		auto targets = json::array();
+		for (const auto &target : state.targets) {
+			targets.push_back(WriteTarget(target));
 		}
 		rules.push_back({
 			{ "id", U64(fields.id) },
@@ -768,7 +837,14 @@ void Controller::saveNow() {
 			{ "targetTopicId", fields.targetTopicId },
 			{ "targetIsForum", fields.targetIsForum },
 			{ "enabled", fields.enabled },
+			{ "startMode", int(fields.startMode) },
 			{ "startTime", fields.startTime },
+			{ "startMessageId", U64(fields.startMessageId) },
+			{ "startMessageLink", fields.startMessageLink },
+			{ "sourceLinkId", U64(fields.sourceLinkId) },
+			{ "sourceLinkUsername", fields.sourceLinkUsername },
+			{ "intervalMode", int(fields.intervalMode) },
+			{ "customIntervalSeconds", fields.customIntervalSeconds },
 			{ "sendMode", int(fields.sendMode) },
 			{ "sourceTitle", fields.sourceTitle },
 			{ "sourceUserTitle", fields.sourceUserTitle },
@@ -776,14 +852,9 @@ void Controller::saveNow() {
 			{ "targetTopicTitle", fields.targetTopicTitle },
 			{ "scanFinished", state.scanFinished },
 			{ "scanOffsetId", U64(state.scanOffsetId) },
-			{ "forwardedCount", state.forwardedCount },
-			{ "skippedCount", state.skippedCount },
 			{ "lastError", state.lastError },
 			{ "retryAtMs", state.retryAtMs },
-			{ "paceMs", state.paceMs },
-			{ "pending", std::move(pending) },
-			{ "inFlight", std::move(inFlight) },
-			{ "handled", std::move(handled) },
+			{ "targets", std::move(targets) },
 		});
 	}
 	root["rules"] = std::move(rules);

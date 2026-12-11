@@ -31,4 +31,6 @@ private:
 
 };
 
+void OpenAyuUserRelayPanel(not_null<Window::SessionController*> controller);
+
 } // namespace Settings

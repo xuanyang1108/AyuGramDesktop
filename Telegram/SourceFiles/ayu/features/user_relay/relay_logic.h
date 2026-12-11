@@ -22,6 +22,16 @@ enum class SendMode : std::uint8_t {
 	HideForwardedFrom = 1,
 };
 
+enum class StartMode : std::uint8_t {
+	ByTime = 0,
+	ByMessage = 1,
+};
+
+enum class IntervalMode : std::uint8_t {
+	Original = 0,
+	Custom = 1,
+};
+
 enum class SkipReason : std::uint8_t {
 	Accept = 0,
 	Disabled,
@@ -43,6 +53,14 @@ enum class StepKind : std::uint8_t {
 	Send,
 };
 
+struct TargetFields {
+	std::uint64_t peerId = 0;
+	std::int32_t topicId = 0;
+	bool isForum = false;
+	std::string title;
+	std::string topicTitle;
+};
+
 struct RuleFields {
 	std::uint64_t id = 0;
 	std::uint64_t sourcePeerId = 0;
@@ -52,12 +70,20 @@ struct RuleFields {
 	std::int32_t targetTopicId = 0;
 	bool targetIsForum = false;
 	bool enabled = false;
+	StartMode startMode = StartMode::ByTime;
 	std::int64_t startTime = 0;
+	std::uint64_t startMessageId = 0;
+	std::string startMessageLink;
+	std::uint64_t sourceLinkId = 0;
+	std::string sourceLinkUsername;
+	IntervalMode intervalMode = IntervalMode::Original;
+	int customIntervalSeconds = 0;
 	SendMode sendMode = SendMode::KeepForwardedFrom;
 	std::string sourceTitle;
 	std::string sourceUserTitle;
 	std::string targetTitle;
 	std::string targetTopicTitle;
+	std::vector<TargetFields> targets;
 };
 
 struct MessageView {
@@ -84,6 +110,15 @@ struct HistoryRow {
 	bool viewOnce = false;
 };
 
+struct ParsedMessageLink {
+	bool ok = false;
+	bool privateLink = false;
+	std::string username;
+	std::uint64_t privateId = 0;
+	std::uint64_t messageId = 0;
+	std::int32_t topicId = 0;
+};
+
 struct Decision {
 	bool accept = false;
 	SkipReason reason = SkipReason::Accept;
@@ -98,10 +133,8 @@ struct PendingItem {
 	std::int64_t queuedAtMs = 0;
 };
 
-struct RuleState {
-	RuleFields fields;
-	bool scanFinished = false;
-	std::uint64_t scanOffsetId = 0;
+struct TargetState {
+	TargetFields fields;
 	std::vector<PendingItem> pending;
 	std::vector<PendingItem> inFlight;
 	std::unordered_set<std::uint64_t> handled;
@@ -109,7 +142,17 @@ struct RuleState {
 	std::int64_t skippedCount = 0;
 	std::string lastError;
 	std::int64_t retryAtMs = 0;
-	int paceMs = kDefaultPaceMs;
+	std::int64_t lastSentAtMs = 0;
+	std::int64_t lastSentDate = 0;
+};
+
+struct RuleState {
+	RuleFields fields;
+	bool scanFinished = false;
+	std::uint64_t scanOffsetId = 0;
+	std::vector<TargetState> targets;
+	std::string lastError;
+	std::int64_t retryAtMs = 0;
 };
 
 struct PageResult {
@@ -126,21 +169,30 @@ struct SendBatch {
 struct Step {
 	StepKind kind = StepKind::Idle;
 	int waitMs = 0;
+	int targetIndex = -1;
 	SendBatch batch;
 };
 
 [[nodiscard]] std::string NormalizeUsername(std::string username);
+[[nodiscard]] ParsedMessageLink ParseMessageLink(std::string text);
 [[nodiscard]] bool SameSourceUser(
 	const RuleFields &left,
 	const RuleFields &right);
+[[nodiscard]] bool TargetsOverlap(
+	const RuleFields &left,
+	const RuleFields &right);
+void MirrorTargets(RuleFields &fields);
+[[nodiscard]] std::string PrepareRule(RuleFields &fields);
 [[nodiscard]] std::string Validate(const RuleFields &fields);
 [[nodiscard]] Decision Decide(
 	const RuleFields &fields,
 	const MessageView &message,
 	bool alreadyHandled);
 
-[[nodiscard]] bool AlreadyQueued(const RuleState &state, std::uint64_t messageId);
-void InsertPending(RuleState &state, PendingItem item);
+[[nodiscard]] bool AlreadyQueued(
+	const TargetState &target,
+	std::uint64_t messageId);
+void InsertPending(TargetState &target, PendingItem item);
 bool EnqueueLive(RuleState &state, const MessageView &message, std::int64_t nowMs);
 PageResult ApplyHistoryPage(
 	RuleState &state,
@@ -148,11 +200,14 @@ PageResult ApplyHistoryPage(
 	bool noMorePages);
 
 [[nodiscard]] Step TakeStep(RuleState &state, std::int64_t nowMs);
-void UndoTake(RuleState &state);
-void CompleteSuccess(RuleState &state);
-void CompleteFlood(RuleState &state, int waitSeconds, std::int64_t nowMs);
-void CompleteFailure(RuleState &state, std::string error);
-void ChangeStartTime(RuleState &state, std::int64_t newStart);
+void UndoTake(RuleState &state, int targetIndex);
+void CompleteSuccess(RuleState &state, int targetIndex, std::int64_t nowMs);
+void CompleteFlood(
+	RuleState &state,
+	int targetIndex,
+	int waitSeconds,
+	std::int64_t nowMs);
+void CompleteFailure(RuleState &state, int targetIndex, std::string error);
 void ApplyFields(RuleState &state, const RuleFields &next);
 void ResetProgress(RuleState &state);
 bool DropQueued(RuleState &state, std::uint64_t messageId);

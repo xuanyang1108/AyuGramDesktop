@@ -30,16 +30,25 @@
 #include "ui/text/text_entity.h"
 #include "ui/qt_object_factory.h"
 #include "ui/vertical_list.h"
+#include "ui/effects/animations.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
+#include "ui/widgets/scroll_area.h"
+#include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
+#include "window/main_window.h"
 #include "window/window_session_controller.h"
+
+#include <QPainter>
 
 #include <QDateTime>
 #include <QDateTimeEdit>
 #include <QPointer>
 #include <QTimeZone>
+
+#include <algorithm>
 
 namespace Settings {
 namespace {
@@ -108,6 +117,9 @@ using namespace UserRelay;
 	const auto target = fields.targetTitle.empty()
 		? u"目标群"_q
 		: QString::fromStdString(fields.targetTitle);
+	if (fields.targets.size() > 1) {
+		target = QString::number(fields.targets.size()) + u" 个目标群"_q;
+	}
 	auto text = source + u" · "_q + UserLabel(fields) + u" → "_q + target;
 	if (fields.targetIsForum && fields.targetTopicId) {
 		text += u" / "_q + TopicLabel(fields);
@@ -215,44 +227,66 @@ void PickTopic(
 		}));
 }
 
-void EditRuleBox(
-		not_null<Ui::GenericBox*> box,
+class RowList final : public Ui::VerticalLayout {
+public:
+	using VerticalLayout::VerticalLayout;
+
+	void clearRows() {
+		while (count()) {
+			delete widgetAt(0);
+		}
+	}
+
+};
+
+void RememberSourceLink(RuleFields &fields, not_null<PeerData*> peer) {
+	fields.sourceLinkUsername = peer->username().toStdString();
+	fields.sourceLinkId = peer->isChannel()
+		? std::uint64_t(peerToChannel(peer->id).bare)
+		: 0;
+}
+
+void FillEditor(
+		not_null<Ui::VerticalLayout*> layout,
 		not_null<Window::SessionController*> controller,
-		RuleFields fields) {
+		RuleFields fields,
+		Fn<void()> prepareSave,
+		Fn<void()> saveFailed,
+		Fn<void()> afterSave) {
 	const auto relay = Controller::TryGet(&controller->session());
 	if (!relay) {
-		box->closeBox();
 		return;
 	}
-	const auto draft = box->lifetime().make_state<RuleFields>(std::move(fields));
-	if (!draft->startTime) {
-		draft->startTime = QDateTime::currentSecsSinceEpoch();
+	if (fields.targets.empty() && fields.targetPeerId) {
+		fields.targets.push_back(TargetFields{
+			.peerId = fields.targetPeerId,
+			.topicId = fields.targetTopicId,
+			.isForum = fields.targetIsForum,
+			.title = fields.targetTitle,
+			.topicTitle = fields.targetTopicTitle,
+		});
 	}
-	box->setTitle(rpl::single(
-		draft->id ? u"编辑转发规则"_q : u"添加转发规则"_q));
-
-	const auto sourceText = box->lifetime().make_state<rpl::variable<QString>>(
+	if (!fields.startTime) {
+		fields.startTime = QDateTime::currentSecsSinceEpoch();
+	}
+	const auto draft = layout->lifetime().make_state<RuleFields>(std::move(fields));
+	const auto sourceText = layout->lifetime().make_state<rpl::variable<QString>>(
 		PeerLabel(draft->sourceTitle));
-	const auto userText = box->lifetime().make_state<rpl::variable<QString>>(
+	const auto userText = layout->lifetime().make_state<rpl::variable<QString>>(
 		UserLabel(*draft));
-	const auto targetText = box->lifetime().make_state<rpl::variable<QString>>(
-		PeerLabel(draft->targetTitle));
-	const auto topicText = box->lifetime().make_state<rpl::variable<QString>>(
-		TopicLabel(*draft));
-	const auto startText = box->lifetime().make_state<rpl::variable<QString>>(
+	const auto startText = layout->lifetime().make_state<rpl::variable<QString>>(
 		FormatStart(draft->startTime));
-
-	const auto show = box->uiShow();
+	const auto show = controller->uiShow();
 	const auto session = &controller->session();
 
-	box->addRow(
+	layout->add(
 		object_ptr<Ui::FlatLabel>(
-			box,
+			layout,
 			rpl::single(u"来源群"_q),
 			st::boxDividerLabel),
 		st::boxRowPadding);
 	AddButtonWithIcon(
-		box->verticalLayout(),
+		layout,
 		sourceText->value(),
 		st::settingsButton,
 		{ &st::menuIconGroups }
@@ -260,26 +294,27 @@ void EditRuleBox(
 		PickGroup(show, session, [=](not_null<PeerData*> peer) {
 			draft->sourcePeerId = peer->id.value;
 			draft->sourceTitle = peer->name().toStdString();
+			RememberSourceLink(*draft, peer);
 			*sourceText = QString::fromStdString(draft->sourceTitle);
 		}, u"选择来源群"_q);
 	});
 
-	box->addRow(
+	layout->add(
 		object_ptr<Ui::FlatLabel>(
-			box,
+			layout,
 			rpl::single(u"指定用户"_q),
 			st::boxDividerLabel),
 		st::boxRowPadding);
-	const auto userField = box->addRow(
+	const auto userField = layout->add(
 		object_ptr<Ui::InputField>(
-			box,
+			layout,
 			st::windowFilterNameInput,
 			Ui::InputField::Mode::SingleLine,
 			rpl::single(u"用户名或数字 ID"_q)),
 		st::boxRowPadding);
 	FillUserField(userField, *draft);
 	AddButtonWithIcon(
-		box->verticalLayout(),
+		layout,
 		userText->value(),
 		st::settingsButton,
 		{ &st::menuIconProfile }
@@ -316,53 +351,118 @@ void EditRuleBox(
 		show->show(std::move(picker));
 	});
 
-	box->addRow(
+	layout->add(
 		object_ptr<Ui::FlatLabel>(
-			box,
+			layout,
 			rpl::single(u"目标群"_q),
 			st::boxDividerLabel),
 		st::boxRowPadding);
-	AddButtonWithIcon(
-		box->verticalLayout(),
-		targetText->value(),
-		st::settingsButton,
-		{ &st::menuIconGroups }
-	)->setClickedCallback([=] {
-		PickGroup(show, session, [=](not_null<PeerData*> peer) {
-			draft->targetPeerId = peer->id.value;
-			draft->targetTitle = peer->name().toStdString();
-			draft->targetIsForum = peer->isForum();
-			draft->targetTopicId = 0;
-			draft->targetTopicTitle.clear();
-			*targetText = QString::fromStdString(draft->targetTitle);
-			*topicText = TopicLabel(*draft);
-		}, u"选择目标群"_q);
-	});
-
-	const auto topicButton = AddButtonWithIcon(
-		box->verticalLayout(),
-		topicText->value(),
-		st::settingsButton,
-		{ &st::menuIconTopics }
-	);
-	topicButton->setClickedCallback([=] {
-		const auto peer = session->data().peerLoaded(
-			PeerId(PeerIdHelper{ draft->targetPeerId }));
-		if (!peer || !peer->isForum()) {
-			controller->showToast(u"目标群没有话题"_q);
-			return;
+	const auto targetsHost = layout->add(object_ptr<RowList>(layout));
+	const auto rebuildTargets = [=] {
+		targetsHost->clearRows();
+		for (auto index = 0; index < int(draft->targets.size()); ++index) {
+			const auto &target = draft->targets[index];
+			auto name = target.title.empty()
+				? u"目标群"_q
+				: QString::fromStdString(target.title);
+			if (target.isForum) {
+				name += u" / "_q;
+				if (!target.topicId) {
+					name += u"请选择话题"_q;
+				} else if (!target.topicTitle.empty()) {
+					name += QString::fromStdString(target.topicTitle);
+				} else if (target.topicId == Data::ForumTopic::kGeneralId) {
+					name += u"常规"_q;
+				} else {
+					name += u"话题 "_q + QString::number(target.topicId);
+				}
+			}
+			AddButtonWithIcon(
+				targetsHost,
+				rpl::single(name),
+				st::settingsButton,
+				{ &st::menuIconGroups }
+			)->setClickedCallback([=] {
+				const auto current = draft->targets[index];
+				if (!current.isForum) {
+					return;
+				}
+				const auto peer = session->data().peerLoaded(
+					PeerId(PeerIdHelper{ current.peerId }));
+				if (!peer) {
+					controller->showToast(u"请先打开一次这个群"_q);
+					return;
+				}
+				PickTopic(show, peer, [=](not_null<Data::ForumTopic*> topic) {
+					draft->targets[index].topicId = int(topic->rootId().bare);
+					draft->targets[index].topicTitle = topic->isGeneral()
+						? std::string("常规")
+						: topic->title().toStdString();
+					crl::on_main(layout, rebuildTargets);
+				});
+			});
+			AddButtonWithIcon(
+				targetsHost,
+				rpl::single(u"移除这个目标群"_q),
+				st::settingsButton,
+				{ &st::menuIconCancel }
+			)->setClickedCallback([=] {
+				if (index < int(draft->targets.size())) {
+					draft->targets.erase(draft->targets.begin() + index);
+				}
+				crl::on_main(layout, rebuildTargets);
+			});
 		}
-		PickTopic(show, peer, [=](not_null<Data::ForumTopic*> topic) {
-			draft->targetTopicId = int(topic->rootId().bare);
-			draft->targetTopicTitle = topic->isGeneral()
-				? std::string("常规")
-				: topic->title().toStdString();
-			*topicText = TopicLabel(*draft);
+		AddButtonWithIcon(
+			targetsHost,
+			rpl::single(u"选择目标群"_q),
+			st::settingsButton,
+			{ &st::menuIconAdd }
+		)->setClickedCallback([=] {
+			PickGroup(show, session, [=](not_null<PeerData*> peer) {
+				if (peer->id.value == draft->sourcePeerId) {
+					controller->showToast(u"来源群不能作为目标群"_q);
+					return;
+				}
+				for (const auto &target : draft->targets) {
+					if (target.peerId == peer->id.value) {
+						controller->showToast(u"这个目标群已经加过了"_q);
+						return;
+					}
+				}
+				auto added = TargetFields();
+				added.peerId = peer->id.value;
+				added.title = peer->name().toStdString();
+				added.isForum = peer->isForum();
+				draft->targets.push_back(std::move(added));
+				crl::on_main(layout, rebuildTargets);
+			}, u"选择目标群"_q);
 		});
-	});
+	};
+	rebuildTargets();
 
+	layout->add(
+		object_ptr<Ui::FlatLabel>(
+			layout,
+			rpl::single(u"开始处"_q),
+			st::boxDividerLabel),
+		st::boxRowPadding);
+	const auto startGroup = std::make_shared<Ui::RadiobuttonGroup>(
+		int(draft->startMode));
+	layout->add(
+		object_ptr<Ui::Radiobutton>(
+			layout,
+			startGroup,
+			int(StartMode::ByTime),
+			u"按开始时间"_q,
+			st::defaultBoxCheckbox),
+		st::boxRowPadding);
+	const auto timeWrap = layout->add(
+		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+			layout,
+			object_ptr<Ui::VerticalLayout>(layout)));
 	AddButtonWithIcon(
-		box->verticalLayout(),
+		timeWrap->entity(),
 		startText->value(),
 		st::settingsButton,
 		{ &st::menuIconSchedule }
@@ -383,6 +483,7 @@ void EditRuleBox(
 			timeBox->addButton(rpl::single(u"确定"_q), [=] {
 				const auto picked = edit->dateTime();
 				draft->startTime = WallToUnix(picked.date(), picked.time());
+				draft->startMode = StartMode::ByTime;
 				*startText = FormatStart(draft->startTime);
 				timeBox->closeBox();
 			});
@@ -391,58 +492,177 @@ void EditRuleBox(
 			});
 		}));
 	});
+	layout->add(
+		object_ptr<Ui::Radiobutton>(
+			layout,
+			startGroup,
+			int(StartMode::ByMessage),
+			u"按指定消息"_q,
+			st::defaultBoxCheckbox),
+		st::boxRowPadding);
+	const auto linkWrap = layout->add(
+		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+			layout,
+			object_ptr<Ui::VerticalLayout>(layout)));
+	const auto linkField = linkWrap->entity()->add(
+		object_ptr<Ui::InputField>(
+			linkWrap->entity(),
+			st::windowFilterNameInput,
+			Ui::InputField::Mode::SingleLine,
+			rpl::single(u"粘贴消息链接"_q)),
+		st::boxRowPadding);
+	if (!draft->startMessageLink.empty()) {
+		linkField->setText(QString::fromStdString(draft->startMessageLink));
+	}
+	linkWrap->entity()->add(
+		object_ptr<Ui::FlatLabel>(
+			linkWrap->entity(),
+			rpl::single(u"从这条消息开始转，这条本身也转。"_q),
+			st::boxDividerLabel),
+		st::boxRowPadding);
+	const auto showStart = [=](int value) {
+		draft->startMode = StartMode(value);
+		timeWrap->toggle(value == int(StartMode::ByTime), anim::type::instant);
+		linkWrap->toggle(value == int(StartMode::ByMessage), anim::type::instant);
+	};
+	showStart(int(draft->startMode));
+	startGroup->setChangedCallback(showStart);
 
-	const auto keepForward = box->addRow(
+	layout->add(
+		object_ptr<Ui::FlatLabel>(
+			layout,
+			rpl::single(u"时间间隔"_q),
+			st::boxDividerLabel),
+		st::boxRowPadding);
+	const auto intervalGroup = std::make_shared<Ui::RadiobuttonGroup>(
+		int(draft->intervalMode));
+	layout->add(
+		object_ptr<Ui::Radiobutton>(
+			layout,
+			intervalGroup,
+			int(IntervalMode::Original),
+			u"按发言人原来的间隔"_q,
+			st::defaultBoxCheckbox),
+		st::boxRowPadding);
+	const auto originalWrap = layout->add(
+		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+			layout,
+			object_ptr<Ui::VerticalLayout>(layout)));
+	originalWrap->entity()->add(
+		object_ptr<Ui::FlatLabel>(
+			originalWrap->entity(),
+			rpl::single(u"这个人前后两条发言隔多久，转发时也隔多久。"_q),
+			st::boxDividerLabel),
+		st::boxRowPadding);
+	layout->add(
+		object_ptr<Ui::Radiobutton>(
+			layout,
+			intervalGroup,
+			int(IntervalMode::Custom),
+			u"自定义时间间隔"_q,
+			st::defaultBoxCheckbox),
+		st::boxRowPadding);
+	const auto customWrap = layout->add(
+		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+			layout,
+			object_ptr<Ui::VerticalLayout>(layout)));
+	const auto secondsField = customWrap->entity()->add(
+		object_ptr<Ui::InputField>(
+			customWrap->entity(),
+			st::windowFilterNameInput,
+			Ui::InputField::Mode::SingleLine,
+			rpl::single(u"秒数"_q)),
+		st::boxRowPadding);
+	if (draft->customIntervalSeconds > 0) {
+		secondsField->setText(QString::number(draft->customIntervalSeconds));
+	}
+	customWrap->entity()->add(
+		object_ptr<Ui::FlatLabel>(
+			customWrap->entity(),
+			rpl::single(u"每条之间按这个秒数发送。"_q),
+			st::boxDividerLabel),
+		st::boxRowPadding);
+	const auto showInterval = [=](int value) {
+		draft->intervalMode = IntervalMode(value);
+		originalWrap->toggle(
+			value == int(IntervalMode::Original),
+			anim::type::instant);
+		customWrap->toggle(
+			value == int(IntervalMode::Custom),
+			anim::type::instant);
+	};
+	showInterval(int(draft->intervalMode));
+	intervalGroup->setChangedCallback(showInterval);
+
+	const auto keepForward = layout->add(
 		object_ptr<Ui::Checkbox>(
-			box,
+			layout,
 			u"显示「转发自」"_q,
 			draft->sendMode == SendMode::KeepForwardedFrom,
 			st::defaultBoxCheckbox),
 		st::settingsCheckboxPadding);
-	box->addRow(
-		object_ptr<Ui::FlatLabel>(
-			box,
-			rpl::single(u"关闭后，以当前账号自己的消息发到目标群，不显示来源。来源群如果禁止转发，仍然会跳过，不会改成复制。"_q),
-			st::boxDividerLabel),
-		st::boxRowPadding);
-	const auto enabled = box->addRow(
+	const auto enabled = layout->add(
 		object_ptr<Ui::Checkbox>(
-			box,
+			layout,
 			u"开启这条规则"_q,
 			draft->enabled,
 			st::defaultBoxCheckbox),
 		st::settingsCheckboxPadding);
-	box->addRow(
-		object_ptr<Ui::FlatLabel>(
-			box,
-			rpl::single(u"开始时间含这一刻。改早了会补上更早的发言，已经转发过的不会再发。改晚了，已经发出的消息会留着，还没发出且早于新时间的则不再发。"_q),
-			st::boxDividerLabel),
-		st::boxRowPadding);
 	if (draft->id) {
-		box->addRow(
+		layout->add(
 			object_ptr<Ui::FlatLabel>(
-				box,
+				layout,
 				relay->watchProgress(draft->id),
 				st::boxDividerLabel),
 			st::boxRowPadding);
 	}
-
-	const auto save = [=] {
+	const auto save = layout->add(
+		object_ptr<Ui::RoundButton>(
+			layout,
+			rpl::single(u"保存"_q),
+			st::defaultActiveButton),
+		st::boxRowPadding);
+	save->setFullRadius(true);
+	layout->widthValue() | rpl::on_next([=](int width) {
+		save->resizeToWidth(std::max(
+			width - st::boxRowPadding.left() - st::boxRowPadding.right(),
+			1));
+	}, save->lifetime());
+	save->setClickedCallback([=] {
 		ApplyUserText(*draft, userField->getLastText());
+		draft->startMessageLink = linkField->getLastText().trimmed().toStdString();
+		if (draft->startMode == StartMode::ByMessage) {
+			const auto peer = session->data().peerLoaded(
+				PeerId(PeerIdHelper{ draft->sourcePeerId }));
+			if (peer) {
+				RememberSourceLink(*draft, peer);
+			}
+		}
+		auto secondsOk = false;
+		const auto seconds = secondsField->getLastText().trimmed().toInt(&secondsOk);
+		draft->customIntervalSeconds = secondsOk ? seconds : 0;
 		draft->sendMode = keepForward->checked()
 			? SendMode::KeepForwardedFrom
 			: SendMode::HideForwardedFrom;
 		draft->enabled = enabled->checked();
 		const auto username = NormalizeUsername(draft->sourceUsername);
-		const auto needsResolve = !username.empty()
-			&& !draft->sourceUserId;
+		const auto needsResolve = !username.empty() && !draft->sourceUserId;
 		const auto commit = [=] {
+			if (prepareSave) {
+				prepareSave();
+			}
 			const auto error = relay->saveRule(*draft);
 			if (!error.isEmpty()) {
+				if (saveFailed) {
+					saveFailed();
+				}
 				controller->showToast(error);
 				return;
 			}
-			box->closeBox();
+			controller->showToast(u"已保存"_q);
+			if (afterSave) {
+				afterSave();
+			}
 		};
 		if (!needsResolve) {
 			commit();
@@ -452,7 +672,7 @@ void EditRuleBox(
 			MTP_flags(0),
 			MTP_string(QString::fromStdString(username)),
 			MTP_string()
-		)).done(crl::guard(box.get(), [=](const MTPcontacts_ResolvedPeer &result) {
+		)).done(crl::guard(layout, [=](const MTPcontacts_ResolvedPeer &result) {
 			const auto &data = result.data();
 			session->data().processUsers(data.vusers());
 			session->data().processChats(data.vchats());
@@ -466,17 +686,18 @@ void EditRuleBox(
 			draft->sourceUserId = peerToUser(user->id).bare;
 			draft->sourceUserTitle = user->name().toStdString();
 			commit();
-		})).fail(crl::guard(box.get(), [=] {
+		})).fail(crl::guard(layout, [=] {
 			controller->showToast(u"没能解析这个用户名，将先按用户名匹配"_q);
 			commit();
 		})).send();
-	};
-	box->addButton(rpl::single(u"保存"_q), save);
-	box->addButton(rpl::single(u"取消"_q), [=] {
-		box->closeBox();
 	});
 	if (draft->id) {
-		box->addLeftButton(rpl::single(u"删除"_q), [=] {
+		AddButtonWithIcon(
+			layout,
+			rpl::single(u"删除这条规则"_q),
+			st::settingsButton,
+			{ &st::menuIconDelete }
+		)->setClickedCallback([=] {
 			controller->show(Ui::MakeConfirmBox({
 				.text = rpl::single(TextWithEntities{
 					u"删除这条转发规则？已经发出的消息不会撤回。"_q,
@@ -484,12 +705,162 @@ void EditRuleBox(
 				.confirmed = [=](Fn<void()> close) {
 					relay->deleteRule(draft->id);
 					close();
-					box->closeBox();
+					controller->showToast(u"已删除"_q);
+					if (afterSave) {
+						afterSave();
+					}
 				},
 				.confirmText = rpl::single(u"删除"_q),
 			}));
 		});
 	}
+}
+
+void EditRuleBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		RuleFields fields) {
+	if (!Controller::TryGet(&controller->session())) {
+		box->closeBox();
+		return;
+	}
+	box->setTitle(rpl::single(
+		fields.id ? u"编辑转发规则"_q : u"添加转发规则"_q));
+	FillEditor(
+		box->verticalLayout(),
+		controller,
+		std::move(fields),
+		nullptr,
+		nullptr,
+		[=] { box->closeBox(); });
+}
+
+class RelaySidePanel final : public Ui::RpWidget {
+public:
+	RelaySidePanel(
+		QWidget *parent,
+		not_null<Window::SessionController*> controller);
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	void resizeEvent(QResizeEvent *e) override;
+
+private:
+	void rebuild();
+
+	const not_null<Window::SessionController*> _controller;
+	Ui::ScrollArea *_scroll = nullptr;
+	std::uint64_t _ruleId = 0;
+	bool _creating = false;
+	bool _pause = false;
+
+};
+
+QPointer<RelaySidePanel> &OpenedRelayPanel() {
+	static auto panel = QPointer<RelaySidePanel>();
+	return panel;
+}
+
+RelaySidePanel::RelaySidePanel(
+	QWidget *parent,
+	not_null<Window::SessionController*> controller)
+: RpWidget(parent)
+, _controller(controller)
+, _scroll(Ui::CreateChild<Ui::ScrollArea>(this, st::defaultScrollArea)) {
+	if (const auto relay = Controller::TryGet(&controller->session())) {
+		const auto rules = relay->rules();
+		if (!rules.empty()) {
+			_ruleId = rules.front().id;
+		}
+		relay->structureChanges() | rpl::on_next([=] {
+			if (_pause) {
+				return;
+			}
+			crl::on_main(this, [=] { rebuild(); });
+		}, lifetime());
+	}
+	rebuild();
+}
+
+void RelaySidePanel::paintEvent(QPaintEvent *e) {
+	QPainter(this).fillRect(e->rect(), st::boxBg);
+}
+
+void RelaySidePanel::resizeEvent(QResizeEvent *e) {
+	_scroll->setGeometry(rect());
+	RpWidget::resizeEvent(e);
+}
+
+void RelaySidePanel::rebuild() {
+	auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
+	const auto layout = owned.data();
+	AddSkip(layout);
+	AddSubsectionTitle(layout, rpl::single(u"发言转发"_q));
+	AddButtonWithIcon(
+		layout,
+		rpl::single(u"关闭这一栏"_q),
+		st::settingsButton,
+		{ &st::menuIconCancel }
+	)->setClickedCallback([=] {
+		_controller->widget()->showRightColumn(nullptr);
+	});
+	const auto relay = Controller::TryGet(&_controller->session());
+	auto fields = RuleFields();
+	if (relay && !_creating) {
+		const auto rules = relay->rules();
+		if (rules.size() > 1) {
+			for (const auto &rule : rules) {
+				const auto id = rule.id;
+				AddButtonWithIcon(
+					layout,
+					rpl::single(RuleTitle(rule)),
+					st::settingsButton,
+					{ &st::menuIconForward }
+				)->setClickedCallback([=] {
+					_ruleId = id;
+					_creating = false;
+					crl::on_main(this, [=] { rebuild(); });
+				});
+			}
+		}
+		for (const auto &rule : rules) {
+			if (!_ruleId || rule.id == _ruleId) {
+				fields = rule;
+				_ruleId = rule.id;
+				break;
+			}
+		}
+	}
+	FillEditor(
+		layout,
+		_controller,
+		std::move(fields),
+		[=] { _pause = true; },
+		[=] { _pause = false; },
+		[=] {
+			_pause = false;
+			_creating = false;
+			if (const auto current = Controller::TryGet(&_controller->session())) {
+				for (const auto &rule : current->rules()) {
+					_ruleId = std::max(_ruleId, rule.id);
+				}
+			}
+			crl::on_main(this, [=] { rebuild(); });
+		});
+	if (relay && !relay->rules().empty()) {
+		AddButtonWithIcon(
+			layout,
+			rpl::single(u"添加另一条规则"_q),
+			st::settingsButton,
+			{ &st::menuIconAdd }
+		)->setClickedCallback([=] {
+			_creating = true;
+			_ruleId = 0;
+			crl::on_main(this, [=] { rebuild(); });
+		});
+	}
+	AddSkip(layout);
+	_scroll->setOwnedWidget(std::move(owned));
 }
 
 const auto kMeta = BuildHelper({
@@ -532,8 +903,16 @@ void AyuUserRelay::setupContent() {
 	AddSubsectionTitle(_content, rpl::single(u"发言转发"_q));
 	_content->add(object_ptr<Ui::FlatLabel>(
 		_content,
-		rpl::single(u"用当前登录的账号，把来源群里某一个用户的发言转发到目标群。只转这个用户的文字、图片、视频、文件、语音、贴纸和相册。其他群成员的发言不转。规则按账号分开保存，默认关闭。"_q),
+		rpl::single(u"用当前登录的账号，把来源群里某一个用户的发言转发到目标群。可以选多个目标群。只转这个用户的文字、图片、视频、文件、语音、贴纸和相册。其他群成员的发言不转。规则按账号分开保存，默认关闭。"_q),
 		st::boxDividerLabel));
+	AddButtonWithIcon(
+		_content,
+		rpl::single(u"在聊天右侧打开"_q),
+		st::settingsButton,
+		{ &st::menuIconForward }
+	)->setClickedCallback([=] {
+		OpenAyuUserRelayPanel(_controller);
+	});
 	AddSkip(_content);
 
 	if (relay) {
@@ -592,11 +971,41 @@ void AyuUserRelay::setupContent() {
 	AddSkip(_content);
 	_content->add(object_ptr<Ui::FlatLabel>(
 		_content,
-		rpl::single(u"来源群和目标群不能是同一个。目标群如果开了话题，必须选一个话题，包括「常规」。禁止转发的群和阅后即焚内容会跳过并记在进度里。"_q),
+		rpl::single(u"来源群不能出现在目标群里。目标群如果开了话题，必须选一个话题，包括「常规」。开始处可以按北京时间，或按一条消息链接。时间间隔可以跟原来的发言间隔，或自己填秒数。禁止转发的群和阅后即焚内容会跳过并记在进度里。"_q),
 		st::boxDividerLabel));
 	AddSkip(_content);
 
 	Ui::ResizeFitChild(this, _content);
+}
+
+void OpenAyuUserRelayPanel(not_null<Window::SessionController*> controller) {
+	if (OpenedRelayPanel()) {
+		controller->widget()->showRightColumn(nullptr);
+		return;
+	}
+	const auto window = controller->widget();
+	const auto panelWidth = st::columnMinimalWidthThird;
+	const auto fits = window->width() + window->maximalExtendBy()
+		>= st::windowMinWidth + panelWidth;
+	if (!fits) {
+		controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+			auto fields = RuleFields();
+			if (const auto relay = UserRelay::Controller::TryGet(
+					&controller->session())) {
+				const auto rules = relay->rules();
+				if (!rules.empty()) {
+					fields = rules.front();
+				}
+			}
+			EditRuleBox(box, controller, std::move(fields));
+		}));
+		controller->showToast(u"窗口太窄，改在弹窗里编辑。拉宽窗口后再打开右侧栏。"_q);
+		return;
+	}
+	auto panel = object_ptr<RelaySidePanel>(window, controller);
+	panel->setFixedWidth(panelWidth);
+	OpenedRelayPanel() = panel.data();
+	window->showRightColumn(std::move(panel));
 }
 
 } // namespace Settings
