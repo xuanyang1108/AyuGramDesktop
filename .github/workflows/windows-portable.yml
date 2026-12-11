@@ -102,8 +102,15 @@ jobs:
           rem 64-bit cl.exe, and only two compiles at once. A full /MP
           rem run on the GitHub runner cannot commit the precompiled header.
           set PreferredToolArchitecture=x64
-          call Telegram\build\prepare\win.bat
-          if errorlevel 1 exit /b 1
+          rem Qt's parallel install has died on this runner with no error,
+          rem after flooding the log. Keep that output in a file.
+          call Telegram\build\prepare\win.bat > "%RUNNER_TEMP%\prepare.log" 2>&1
+          if errorlevel 1 (
+            echo Prepare failed. Last lines:
+            powershell -NoProfile -Command "Get-Content -LiteralPath $env:RUNNER_TEMP\prepare.log -Tail 160"
+            exit /b 1
+          )
+          echo Prepare finished.
           cd Telegram
           if not defined TDESKTOP_API_CACHE (
             echo API cache file was not prepared.

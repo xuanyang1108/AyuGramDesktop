@@ -1610,7 +1610,7 @@ win:
     rem directory due to a race in qmake's mkpath under parallel builds; the
     rem build is incremental, so simply retrying picks up where it stopped.
     jom -j%NUMBER_OF_PROCESSORS% || jom -j%NUMBER_OF_PROCESSORS%
-    jom -j%NUMBER_OF_PROCESSORS% install
+    jom -j1 install || jom -j1 install
 """)
 else: # qt > '6'
     branch = 'v$QT' + ('-lts-lgpl' if qt.startswith('6.2.') else '')
