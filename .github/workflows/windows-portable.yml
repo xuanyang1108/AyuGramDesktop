@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# A stuck runner keeps the job marked running after the log stops.
+# A new push on this branch replaces that run.
+concurrency:
+  group: windows-portable-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   portable:
     runs-on: windows-2022
