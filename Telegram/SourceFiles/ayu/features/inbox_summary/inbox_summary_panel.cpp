@@ -109,9 +109,9 @@ protected:
 		}
 		_pressed = -1;
 	}
-	void leaveEvent(QEvent *e) override {
+	void leaveEventHook(QEvent *e) override {
 		setHover(-1);
-		RpWidget::leaveEvent(e);
+		RpWidget::leaveEventHook(e);
 	}
 
 private:
