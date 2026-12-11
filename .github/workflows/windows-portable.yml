@@ -93,9 +93,9 @@ jobs:
             exit /b 1
           )
           rem 64-bit cl.exe and two compiles at once. A wider /MP run on this
-          rem runner cannot commit the precompiled header. /Zm and a one-process
-          rem retry made the last run stall and then miss the 6 hour cap.
-          rem Debug info is omitted so the compile stays inside that cap.
+          rem runner cannot commit the precompiled header. /Zm made a run stall
+          rem until the 6 hour cap, and turning debug info off broke the
+          rem shared program database. /FS lets the two compilers share it.
           set PreferredToolArchitecture=x64
           call Telegram\build\prepare\win.bat
           if errorlevel 1 exit /b 1
@@ -106,8 +106,7 @@ jobs:
           )
           call configure.bat x64 -C "%TDESKTOP_API_CACHE%"
           if errorlevel 1 exit /b 1
-          set "_CL_=/MP2 /Zi-"
-          set "_LINK_=/DEBUG:NONE /INCREMENTAL:NO"
+          set "_CL_=/MP2 /FS"
           if exist ..\out (
             cmake --build ..\out --config Release --target Telegram -- /m:2 /nodeReuse:false
           ) else (
