@@ -640,8 +640,7 @@ Panel::MediaWell::MediaWell(
 bool Panel::MediaWell::acceptMime(const QMimeData *data) const {
 	return data
 		&& (data->hasFormat(u"application/x-td-forward"_q)
-			|| data->hasUrls()
-			|| data->hasImage());
+			|| ExternalDropPossible(data));
 }
 
 void Panel::MediaWell::dragEnterEvent(QDragEnterEvent *e) {
@@ -733,31 +732,12 @@ void Panel::MediaWell::dropEvent(QDropEvent *e) {
 				return;
 			}
 		}
-		_controller->showToast(u"没有拖到照片或视频"_q);
+	}
+	if (!TakeExternalDrop(data, _ref)) {
+		_controller->showToast(u"只能拖入照片或视频"_q);
 		return;
 	}
-	if (data->hasUrls()) {
-		for (const auto &url : data->urls()) {
-			if (!url.isLocalFile()) {
-				continue;
-			}
-			const auto copied = CopyIntoLibrary(url.toLocalFile());
-			if (!copied.isEmpty()) {
-				const auto lower = copied.toLower();
-				applyPath(
-					copied,
-					lower.endsWith(u".mp4"_q)
-						|| lower.endsWith(u".mov"_q)
-						|| lower.endsWith(u".webm"_q)
-						|| lower.endsWith(u".gif"_q));
-				return;
-			}
-		}
-	}
-	if (data->hasImage()) {
-		const auto image = qvariant_cast<QImage>(data->imageData());
-		applyPath(SaveImageToLibrary(image, u"drop"_q), false);
-	}
+	update();
 }
 
 void Panel::MediaWell::paintEvent(QPaintEvent *e) {
@@ -767,7 +747,7 @@ void Panel::MediaWell::paintEvent(QPaintEvent *e) {
 	p.setFont(st::normalFont);
 	const auto name = (_ref && !_ref->name.isEmpty())
 		? _ref->name
-		: u"把私聊里的照片或视频拖到这里"_q;
+		: u"把照片或视频拖到这里，可以来自 Telegram 或微信"_q;
 	p.drawText(
 		rect().marginsRemoved(QMargins(
 			st::mileHeaderTextGap,
@@ -780,6 +760,56 @@ void Panel::MediaWell::paintEvent(QPaintEvent *e) {
 
 namespace {
 
+void AddMediaPicker(Host &host, MediaRef *media) {
+	const auto well = host.inner->add(object_ptr<Panel::MediaWell>(
+		host.inner,
+		host.controller,
+		media));
+	const auto local = host.inner->add(
+		object_ptr<Ui::RoundButton>(
+			host.inner,
+			rpl::single(u"本地上传"_q),
+			st::defaultBoxButton),
+		st::boxRowPadding);
+	local->setClickedCallback([=, &host] {
+		const auto path = QFileDialog::getOpenFileName(
+			host.inner,
+			u"本地上传"_q,
+			QString(),
+			u"照片和视频 (*.jpg *.jpeg *.png *.gif *.webp *.bmp *.mp4 *.mov *.webm *.mkv *.avi)"_q);
+		SetMediaFile(media, path, true);
+		well->update();
+	});
+	AddNav(host.inner, u"通过 Telegram 上传"_q, [&] {
+		host.controller->showToast(
+			u"从 Telegram 或微信把照片或视频拖到上面的区域"_q);
+	});
+	const auto library = host.inner->add(object_ptr<Ui::SettingsButton>(
+		host.inner,
+		rpl::single(u"素材库"_q),
+		st::settingsButtonNoIcon));
+	library->setClickedCallback([=, &host] {
+		if (!host.menu) {
+			return;
+		}
+		*host.menu = base::make_unique_q<Ui::PopupMenu>(
+			library,
+			st::popupMenuWithIcons);
+		const auto files = LibraryFiles();
+		if (files.isEmpty()) {
+			(*host.menu)->addAction(u"素材库是空的"_q, [] {});
+		}
+		for (const auto &file : files) {
+			(*host.menu)->addAction(QFileInfo(file).fileName(), [=] {
+				SetMediaFile(media, file, false);
+				well->update();
+			});
+		}
+		(*host.menu)->popup(library->mapToGlobal(
+			QPoint(0, library->height())));
+	});
+}
+
 void FillStart(Host &host) {
 	AddToggle(host.inner, u"启用"_q, &host.config->startEnabled);
 	AddNote(host.inner, u"当前未启用时，保存不会自动打开开关。"_q);
@@ -787,68 +817,7 @@ void FillStart(Host &host) {
 		host.inner,
 		u"消息内容"_q,
 		host.config->startText);
-	const auto media = host.inner->add(
-		object_ptr<Panel::MediaWell>(
-			host.inner,
-			host.controller,
-			&host.config->startMedia));
-	const auto upload = [&](const QString &label, int kind) {
-		const auto button = host.inner->add(
-			object_ptr<Ui::RoundButton>(
-				host.inner,
-				rpl::single(label),
-				st::defaultBoxButton),
-			st::boxRowPadding);
-		button->setClickedCallback([=, &host] {
-			if (kind == 0) {
-				const auto path = QFileDialog::getOpenFileName(
-					host.inner,
-					u"本地上传"_q,
-					QString(),
-					u"照片和视频 (*.jpg *.jpeg *.png *.gif *.mp4 *.mov *.webm)"_q);
-				const auto copied = CopyIntoLibrary(path);
-				if (!copied.isEmpty()) {
-					host.config->startMedia.path = copied;
-					host.config->startMedia.name = QFileInfo(copied).fileName();
-					host.config->startMedia.video = copied.endsWith(
-						u".mp4"_q,
-						Qt::CaseInsensitive)
-						|| copied.endsWith(u".mov"_q, Qt::CaseInsensitive)
-						|| copied.endsWith(u".webm"_q, Qt::CaseInsensitive);
-					media->update();
-				}
-			} else if (kind == 1) {
-				host.controller->showToast(
-					u"从私聊把照片或视频拖到上面的区域"_q);
-			} else {
-				if (!host.menu) {
-					return;
-				}
-				*host.menu = base::make_unique_q<Ui::PopupMenu>(
-					button,
-					st::popupMenuWithIcons);
-				const auto files = LibraryFiles();
-				if (files.isEmpty()) {
-					(*host.menu)->addAction(u"素材库是空的"_q, [] {});
-				}
-				for (const auto &file : files) {
-					(*host.menu)->addAction(QFileInfo(file).fileName(), [=, &host] {
-						host.config->startMedia.path = file;
-						host.config->startMedia.name = QFileInfo(file).fileName();
-						host.config->startMedia.video = file.endsWith(
-							u".mp4"_q,
-							Qt::CaseInsensitive);
-						host.refresh();
-					});
-				}
-				(*host.menu)->popup(button->mapToGlobal(
-					QPoint(0, button->height())));
-			}
-		});
-	};
-	upload(u"本地上传"_q, 0);
-	upload(u"通过 Telegram 上传"_q, 1);
-	upload(u"素材库"_q, 2);
+	AddMediaPicker(host, &host.config->startMedia);
 	EditNamed(
 		host,
 		&host.config->startButtons,
@@ -867,50 +836,7 @@ void FillWelcome(Host &host) {
 		host.inner,
 		u"消息内容"_q,
 		host.config->welcomeText);
-	host.inner->add(object_ptr<Panel::MediaWell>(
-		host.inner,
-		host.controller,
-		&host.config->welcomeMedia));
-	AddNote(
-		host.inner,
-		u"本地文件、素材库，或从私聊拖来的照片和视频，都会进到上面这块。"_q);
-	const auto local = host.inner->add(
-		object_ptr<Ui::RoundButton>(
-			host.inner,
-			rpl::single(u"本地上传"_q),
-			st::defaultBoxButton),
-		st::boxRowPadding);
-	local->setClickedCallback([=, &host] {
-		const auto path = QFileDialog::getOpenFileName(
-			host.inner,
-			u"本地上传"_q,
-			QString(),
-			u"照片和视频 (*.jpg *.jpeg *.png *.gif *.mp4 *.mov *.webm)"_q);
-		const auto copied = CopyIntoLibrary(path);
-		if (copied.isEmpty()) {
-			return;
-		}
-		host.config->welcomeMedia.path = copied;
-		host.config->welcomeMedia.name = QFileInfo(copied).fileName();
-		const auto lower = copied.toLower();
-		host.config->welcomeMedia.video = lower.endsWith(u".mp4"_q)
-			|| lower.endsWith(u".mov"_q)
-			|| lower.endsWith(u".webm"_q);
-		host.refresh();
-	});
-	AddNav(host.inner, u"通过 Telegram 上传"_q, [&] {
-		host.controller->showToast(u"从私聊把照片或视频拖到上面的区域"_q);
-	});
-	AddNav(host.inner, u"素材库"_q, [&] {
-		const auto files = LibraryFiles();
-		if (files.isEmpty()) {
-			host.controller->showToast(u"素材库是空的"_q);
-			return;
-		}
-		host.config->welcomeMedia.path = files.front();
-		host.config->welcomeMedia.name = QFileInfo(files.front()).fileName();
-		host.refresh();
-	});
+	AddMediaPicker(host, &host.config->welcomeMedia);
 	AddChoice(host, u"定时删除"_q, &host.config->welcomeDeleteAfter, {
 		{ u"off"_q, u"关闭"_q },
 		{ u"60"_q, u"1 分钟"_q },
@@ -987,7 +913,16 @@ void FillFilters(Host &host) {
 	});
 	AddToggle(host.inner, u"同时删除该条消息"_q, &host.config->filterDelete);
 	AddToggle(host.inner, u"管理员豁免"_q, &host.config->filterAdminExempt);
-	AddPrimary(host.inner, u"保存设置"_q, [&] { host.save(); });
+	AddNote(host.inner, u"刷屏、转发或关键词命中后，可以把下面的提示发到群里。"_q);
+	const auto notice = AddText(
+		host.inner,
+		u"过滤提示"_q,
+		host.config->filterNotice);
+	AddMediaPicker(host, &host.config->filterNoticeMedia);
+	AddPrimary(host.inner, u"保存设置"_q, [=, &host] {
+		host.config->filterNotice = notice->getLastText();
+		host.save();
+	});
 }
 
 void FillSimpleText(
@@ -1041,28 +976,32 @@ void FillMembers(Host &host) {
 }
 
 void FillBroadcast(Host &host) {
-	if (!EnsureBound(host)) {
-		return;
-	}
-	const auto text = AddText(host.inner, u"消息内容"_q, QString());
+	const auto text = AddText(
+		host.inner,
+		u"消息内容"_q,
+		host.config->broadcastText);
+	AddMediaPicker(host, &host.config->broadcastMedia);
 	const auto target = AddLine(
 		host.inner,
 		u"用户 ID，留空则发到本群"_q,
 		QString());
 	AddPrimary(host.inner, u"发送"_q, [=, &host] {
-		const auto body = text->getLastText().trimmed();
-		if (body.isEmpty()) {
+		if (!EnsureBound(host)) {
 			return;
 		}
+		const auto body = text->getLastText().trimmed();
+		if (body.isEmpty() && host.config->broadcastMedia.path.isEmpty()) {
+			return;
+		}
+		host.config->broadcastText = body;
+		host.save();
 		const auto custom = target->getLastText().trimmed();
-		Runtime::Call(
+		Runtime::Send(
 			host.config->token,
-			u"sendMessage"_q,
-			QJsonObject{
-				{ u"chat_id"_q, custom.isEmpty() ? host.config->chatId : custom },
-				{ u"text"_q, body },
-			},
-			[=](QJsonObject, QString error) {
+			custom.isEmpty() ? host.config->chatId : custom,
+			body,
+			host.config->broadcastMedia,
+			[=](QString error) {
 				host.controller->showToast(
 					error.isEmpty() ? u"已发送"_q : error);
 			});
@@ -1235,7 +1174,10 @@ void FillArchives(Host &host) {
 				[](const NamedText &row) { return row.enabled; })));
 	auto index = 0;
 	for (auto &row : host.config->archives) {
-		AddToggle(host.inner, row.name, &row.enabled);
+		const auto title = row.media.name.isEmpty()
+			? row.name
+			: (row.name + u" ["_q + row.media.name + u"]"_q);
+		AddToggle(host.inner, title, &row.enabled);
 		AddNav(host.inner, u"删除 "_q + row.name, [=, &host] {
 			if (index < int(host.config->archives.size())) {
 				host.config->archives.erase(host.config->archives.begin() + index);
@@ -1246,6 +1188,7 @@ void FillArchives(Host &host) {
 	}
 	const auto name = AddLine(host.inner, u"模板名称"_q, QString());
 	const auto body = AddText(host.inner, u"自助认证、轮播、搜索说明"_q, QString());
+	AddMediaPicker(host, &host.config->archiveDraft);
 	AddPrimary(host.inner, u"新增模板"_q, [=, &host] {
 		const auto title = name->getLastText().trimmed();
 		if (title.isEmpty()) {
@@ -1255,7 +1198,9 @@ void FillArchives(Host &host) {
 			.name = title,
 			.text = body->getLastText(),
 			.enabled = true,
+			.media = host.config->archiveDraft,
 		});
+		host.config->archiveDraft = {};
 		host.save();
 		host.refresh();
 	});
@@ -1314,24 +1259,57 @@ void FillPage(Host &host, Page page) {
 	case Page::Start:
 		FillStart(host);
 		break;
-	case Page::AutoReply:
-		EditNamed(
-			host,
-			&host.config->autoReplies,
-			u"关键词"_q,
-			u"回复内容"_q);
-		AddPrimary(host.inner, u"保存"_q, [&] { host.save(); });
-		break;
-	case Page::Service:
-		FillSimpleText(
-			host,
-			&host.config->serviceChatId,
+	case Page::AutoReply: {
+		auto index = 0;
+		for (const auto &row : host.config->autoReplies) {
+			const auto label = row.name
+				+ u" → "_q
+				+ row.text
+				+ (row.media.name.isEmpty()
+					? QString()
+					: (u" ["_q + row.media.name + u"]"_q));
+			AddNav(host.inner, label, [=, &host] {
+				if (index < int(host.config->autoReplies.size())) {
+					host.config->autoReplies.erase(
+						host.config->autoReplies.begin() + index);
+					host.refresh();
+				}
+			});
+			++index;
+		}
+		const auto keyword = AddLine(host.inner, u"关键词"_q, QString());
+		const auto reply = AddText(host.inner, u"回复内容"_q, QString());
+		AddMediaPicker(host, &host.config->autoReplyDraft);
+		AddPrimary(host.inner, u"添加"_q, [=, &host] {
+			const auto word = keyword->getLastText().trimmed();
+			if (word.isEmpty()) {
+				return;
+			}
+			host.config->autoReplies.push_back({
+				.name = word,
+				.text = reply->getLastText(),
+				.enabled = true,
+				.media = host.config->autoReplyDraft,
+			});
+			host.config->autoReplyDraft = {};
+			host.save();
+			host.refresh();
+		});
+	} break;
+	case Page::Service: {
+		const auto chat = AddLine(
+			host.inner,
 			u"客服群 ID，私聊会转发到这里"_q,
-			u"保存"_q);
+			host.config->serviceChatId);
 		AddNote(
 			host.inner,
-			u"这是本群机器人的客服转发，不是远程控制客服版本的后台。"_q);
-		break;
+			u"转发到客服群时带上这块媒体。这不是远程控制客服版本的后台。"_q);
+		AddMediaPicker(host, &host.config->serviceMedia);
+		AddPrimary(host.inner, u"保存"_q, [=, &host] {
+			host.config->serviceChatId = chat->getLastText().trimmed();
+			host.save();
+		});
+	} break;
 	case Page::Broadcast:
 		FillBroadcast(host);
 		break;
@@ -1360,13 +1338,23 @@ void FillPage(Host &host, Page page) {
 		EditNamed(host, &host.config->tags, u"标签名"_q, u"用户 ID，用逗号分隔"_q);
 		AddPrimary(host.inner, u"保存"_q, [&] { host.save(); });
 		break;
-	case Page::Speech:
+	case Page::Speech: {
 		AddToggle(host.inner, u"禁止链接"_q, &host.config->blockLinks);
 		AddToggle(host.inner, u"禁止转发"_q, &host.config->blockForwards);
 		AddToggle(host.inner, u"禁止媒体"_q, &host.config->blockMedia);
-		AddNote(host.inner, u"命中后删除该消息，处罚方式沿用过滤管理。"_q);
-		AddPrimary(host.inner, u"保存"_q, [&] { host.save(); });
-		break;
+		AddNote(
+			host.inner,
+			u"命中后删除该消息，并把下面的限制提示发到群里。"_q);
+		const auto prompt = AddText(
+			host.inner,
+			u"限制提示"_q,
+			host.config->speechPrompt);
+		AddMediaPicker(host, &host.config->speechPromptMedia);
+		AddPrimary(host.inner, u"保存"_q, [=, &host] {
+			host.config->speechPrompt = prompt->getLastText();
+			host.save();
+		});
+	} break;
 	case Page::Filters:
 		FillFilters(host);
 		break;
@@ -1375,7 +1363,13 @@ void FillPage(Host &host, Page page) {
 		for (const auto &item : host.config->schedules) {
 			AddNav(
 				host.inner,
-				item.text + u" · "_q + QString::number(item.everyMinutes) + u" 分钟"_q,
+				item.text
+					+ u" · "_q
+					+ QString::number(item.everyMinutes)
+					+ u" 分钟"_q
+					+ (item.media.name.isEmpty()
+						? QString()
+						: (u" ["_q + item.media.name + u"]"_q)),
 				[=, &host] {
 					if (index < int(host.config->schedules.size())) {
 						host.config->schedules.erase(
@@ -1387,16 +1381,19 @@ void FillPage(Host &host, Page page) {
 		}
 		const auto text = AddText(host.inner, u"消息内容"_q, QString());
 		const auto minutes = AddLine(host.inner, u"间隔分钟"_q, u"60"_q);
+		AddMediaPicker(host, &host.config->scheduleDraft);
 		AddPrimary(host.inner, u"添加"_q, [=, &host] {
 			const auto body = text->getLastText().trimmed();
-			if (body.isEmpty()) {
+			if (body.isEmpty() && host.config->scheduleDraft.path.isEmpty()) {
 				return;
 			}
 			host.config->schedules.push_back({
 				.text = body,
 				.everyMinutes = std::max(1, minutes->getLastText().toInt()),
 				.enabled = true,
+				.media = host.config->scheduleDraft,
 			});
+			host.config->scheduleDraft = {};
 			host.save();
 			host.refresh();
 		});
@@ -1408,6 +1405,7 @@ void FillPage(Host &host, Page page) {
 			u"安静多少分钟后提醒"_q,
 			QString::number(host.config->coldMinutes));
 		const auto text = AddText(host.inner, u"提醒内容"_q, host.config->coldText);
+		AddMediaPicker(host, &host.config->coldMedia);
 		AddPrimary(host.inner, u"保存"_q, [=, &host] {
 			host.config->coldMinutes = std::max(1, minutes->getLastText().toInt());
 			host.config->coldText = text->getLastText();

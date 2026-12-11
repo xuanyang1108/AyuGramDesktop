@@ -23,6 +23,12 @@ public:
 		const QString &method,
 		const QJsonObject &args,
 		std::function<void(QJsonObject, QString)> done);
+	static void Send(
+		const QString &token,
+		const QString &chatId,
+		const QString &text,
+		const MediaRef &media,
+		std::function<void(QString)> done);
 
 };
 

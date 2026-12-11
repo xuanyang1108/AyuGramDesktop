@@ -9,6 +9,8 @@
 
 #include <vector>
 
+class QMimeData;
+
 namespace Main {
 class Session;
 } // namespace Main
@@ -30,6 +32,7 @@ struct NamedText {
 	QString name;
 	QString text;
 	bool enabled = true;
+	MediaRef media;
 };
 
 struct ScheduleItem {
@@ -37,6 +40,7 @@ struct ScheduleItem {
 	int everyMinutes = 60;
 	qint64 nextAt = 0;
 	bool enabled = true;
+	MediaRef media;
 };
 
 struct MemberPoints {
@@ -73,7 +77,11 @@ struct GroupConfig {
 	std::vector<TextButton> startButtons;
 
 	std::vector<NamedText> autoReplies;
+	MediaRef autoReplyDraft;
 	QString serviceChatId;
+	MediaRef serviceMedia;
+	QString broadcastText;
+	MediaRef broadcastMedia;
 	std::vector<NamedText> privateCommands;
 	std::vector<NamedText> groupCommands;
 
@@ -102,15 +110,21 @@ struct GroupConfig {
 	QString filterPenalty;
 	bool filterDelete = true;
 	bool filterAdminExempt = true;
+	QString filterNotice;
+	MediaRef filterNoticeMedia;
 
 	bool blockLinks = false;
 	bool blockForwards = false;
 	bool blockMedia = false;
+	QString speechPrompt;
+	MediaRef speechPromptMedia;
 
 	std::vector<ScheduleItem> schedules;
+	MediaRef scheduleDraft;
 	bool coldEnabled = false;
 	int coldMinutes = 30;
 	QString coldText;
+	MediaRef coldMedia;
 
 	std::vector<NamedText> rules;
 
@@ -122,6 +136,7 @@ struct GroupConfig {
 	std::vector<LedgerRow> ledger;
 
 	std::vector<NamedText> archives;
+	MediaRef archiveDraft;
 	std::vector<NamedText> templates;
 	std::vector<NamedText> tags;
 
@@ -133,6 +148,10 @@ struct GroupConfig {
 [[nodiscard]] QString CopyIntoLibrary(const QString &sourcePath);
 [[nodiscard]] QString SaveImageToLibrary(const QImage &image, const QString &stem);
 [[nodiscard]] QStringList LibraryFiles();
+[[nodiscard]] bool IsVideoMediaName(const QString &name);
+void SetMediaFile(MediaRef *ref, const QString &path, bool copyIntoLibrary);
+[[nodiscard]] bool ExternalDropPossible(const QMimeData *data);
+[[nodiscard]] bool TakeExternalDrop(const QMimeData *data, MediaRef *ref);
 
 class Store {
 public:

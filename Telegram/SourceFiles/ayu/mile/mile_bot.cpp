@@ -231,6 +231,11 @@ private:
 		const QString &text,
 		const QJsonObject &markup,
 		std::function<void(QJsonObject)> done);
+	void sendReady(
+		const QString &chatId,
+		const QString &text,
+		const MediaRef &media,
+		const QJsonObject &markup);
 	void sendMedia(
 		const QString &chatId,
 		const QString &text,
@@ -469,6 +474,18 @@ void Poller::sendText(
 	});
 }
 
+void Poller::sendReady(
+		const QString &chatId,
+		const QString &text,
+		const MediaRef &media,
+		const QJsonObject &markup) {
+	if (!media.path.isEmpty() && QFile::exists(media.path)) {
+		sendMedia(chatId, text, media, markup);
+	} else if (!text.trimmed().isEmpty()) {
+		sendText(chatId, text, markup, nullptr);
+	}
+}
+
 void Poller::sendMedia(
 		const QString &chatId,
 		const QString &text,
@@ -683,7 +700,9 @@ void Poller::handlePrivate(
 		GroupConfig chosen = config;
 		for (const auto &item : _bindings) {
 			const auto group = Store::Get(item.accountId).config(item.peerKey);
-			if (group.startEnabled && !group.startText.trimmed().isEmpty()) {
+			if (group.startEnabled
+				&& (!group.startText.trimmed().isEmpty()
+					|| !group.startMedia.path.isEmpty())) {
 				chosen = group;
 				break;
 			}
@@ -691,35 +710,29 @@ void Poller::handlePrivate(
 		if (!chosen.startEnabled) {
 			return;
 		}
-		if (!chosen.startMedia.path.isEmpty()) {
-			sendMedia(
-				chatId,
-				chosen.startText,
-				chosen.startMedia,
-				Keyboard(chosen.startButtons));
-		} else {
-			sendText(
-				chatId,
-				chosen.startText,
-				Keyboard(chosen.startButtons),
-				nullptr);
-		}
+		sendReady(
+			chatId,
+			chosen.startText,
+			chosen.startMedia,
+			Keyboard(chosen.startButtons));
 		return;
 	}
 	for (const auto &item : _bindings) {
 		const auto group = Store::Get(item.accountId).config(item.peerKey);
 		for (const auto &reply : group.autoReplies) {
-			if (ContainsWord(text, reply) && !reply.text.trimmed().isEmpty()) {
-				sendText(chatId, reply.text, {}, nullptr);
+			if (ContainsWord(text, reply)
+				&& (!reply.text.trimmed().isEmpty()
+					|| !reply.media.path.isEmpty())) {
+				sendReady(chatId, reply.text, reply.media, {});
 				return;
 			}
 		}
 		if (!group.serviceChatId.trimmed().isEmpty() && !text.trimmed().isEmpty()) {
-			sendText(
+			sendReady(
 				group.serviceChatId.trimmed(),
 				u"私聊 "_q + UserLabel(from) + u"\n"_q + text,
-				{},
-				nullptr);
+				group.serviceMedia,
+				{});
 			return;
 		}
 	}
@@ -816,7 +829,7 @@ void Poller::handleMessage(
 			const auto removeLater = (config.welcomeDeleteMode != u"none"_q)
 				&& (delay > 0);
 			if (!config.welcomeMedia.path.isEmpty()) {
-				sendMedia(chatId, text, config.welcomeMedia, markup);
+				sendReady(chatId, text, config.welcomeMedia, markup);
 			} else {
 				sendText(chatId, text, markup, [=](QJsonObject sent) {
 					const auto messageId = sent.value(u"message_id"_q).toInt();
@@ -958,6 +971,17 @@ void Poller::handleMessage(
 		if (!hit.isEmpty()) {
 			if (speech) {
 				config.filterDelete = true;
+				sendReady(
+					chatId,
+					config.speechPrompt,
+					config.speechPromptMedia,
+					{});
+			} else {
+				sendReady(
+					chatId,
+					config.filterNotice,
+					config.filterNoticeMedia,
+					{});
 			}
 			punish(config, chatId, userId, messageId, hit);
 			return;
@@ -1039,13 +1063,18 @@ void Poller::tickClock() {
 		auto changed = false;
 		if (stored.coldEnabled
 			&& stored.coldMinutes > 0
-			&& !stored.coldText.trimmed().isEmpty()) {
+			&& (!stored.coldText.trimmed().isEmpty()
+				|| !stored.coldMedia.path.isEmpty())) {
 			const auto last = _coldLast[binding.chatId];
 			if (last
 				&& !_coldSent[binding.chatId]
 				&& (now - last) >= qint64(stored.coldMinutes) * 60) {
 				_coldSent[binding.chatId] = true;
-				sendText(binding.chatId, stored.coldText, {}, nullptr);
+				sendReady(
+					binding.chatId,
+					stored.coldText,
+					stored.coldMedia,
+					{});
 				const auto stamp = QDateTime::currentDateTime().toString(
 					u"MM-dd HH:mm"_q);
 				stored.logs.push_back(stamp + u"  冷场提醒"_q);
@@ -1053,7 +1082,8 @@ void Poller::tickClock() {
 			}
 		}
 		for (auto &item : stored.schedules) {
-			if (!item.enabled || item.text.trimmed().isEmpty()) {
+			if (!item.enabled
+				|| (item.text.trimmed().isEmpty() && item.media.path.isEmpty())) {
 				continue;
 			}
 			if (item.everyMinutes < 1) {
@@ -1065,7 +1095,7 @@ void Poller::tickClock() {
 				continue;
 			}
 			if (item.nextAt <= now) {
-				sendText(stored.chatId, item.text, {}, nullptr);
+				sendReady(stored.chatId, item.text, item.media, {});
 				item.nextAt = now + qint64(item.everyMinutes) * 60;
 				changed = true;
 				const auto stamp = QDateTime::currentDateTime().toString(
@@ -1087,6 +1117,11 @@ std::map<QString, std::unique_ptr<Poller>> &Pollers() {
 QObject *Anchor() {
 	static auto anchor = new QObject();
 	return anchor;
+}
+
+QNetworkAccessManager *SharedNetwork() {
+	static auto network = new QNetworkAccessManager();
+	return network;
 }
 
 } // namespace
@@ -1133,8 +1168,95 @@ void Runtime::Call(
 		const QString &method,
 		const QJsonObject &args,
 		std::function<void(QJsonObject, QString)> done) {
-	static auto network = new QNetworkAccessManager();
-	Post(*network, Anchor(), token, method, args, std::move(done));
+	Post(*SharedNetwork(), Anchor(), token, method, args, std::move(done));
+}
+
+void Runtime::Send(
+		const QString &token,
+		const QString &chatId,
+		const QString &text,
+		const MediaRef &media,
+		std::function<void(QString)> done) {
+	if (media.path.isEmpty() || !QFile::exists(media.path)) {
+		Call(
+			token,
+			u"sendMessage"_q,
+			QJsonObject{
+				{ u"chat_id"_q, chatId },
+				{ u"text"_q, text },
+			},
+			[=](QJsonObject, QString error) {
+				if (done) {
+					done(error);
+				}
+			});
+		return;
+	}
+	const auto suffix = QFileInfo(media.path).suffix().toLower();
+	const auto method = (suffix == u"mp4"_q
+			|| suffix == u"mov"_q
+			|| suffix == u"webm"_q
+			|| suffix == u"mkv"_q
+			|| suffix == u"avi"_q)
+		? u"sendVideo"_q
+		: (suffix == u"gif"_q)
+		? u"sendAnimation"_q
+		: u"sendPhoto"_q;
+	const auto field = (method == u"sendVideo"_q)
+		? u"video"_q
+		: (method == u"sendAnimation"_q)
+		? u"animation"_q
+		: u"photo"_q;
+	auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+	const auto addField = [&](const QString &name, const QByteArray &body) {
+		auto part = QHttpPart();
+		part.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			u"form-data; name=\"%1\""_q.arg(name));
+		part.setBody(body);
+		multi->append(part);
+	};
+	addField(u"chat_id"_q, chatId.toUtf8());
+	if (!text.trimmed().isEmpty()) {
+		addField(u"caption"_q, text.toUtf8());
+	}
+	auto *file = new QFile(media.path);
+	if (!file->open(QIODevice::ReadOnly)) {
+		file->deleteLater();
+		multi->deleteLater();
+		if (done) {
+			done(u"打不开媒体文件"_q);
+		}
+		return;
+	}
+	file->setParent(multi);
+	auto part = QHttpPart();
+	part.setHeader(
+		QNetworkRequest::ContentDispositionHeader,
+		u"form-data; name=\"%1\"; filename=\"%2\""_q.arg(
+			field,
+			QFileInfo(media.path).fileName()).toUtf8());
+	part.setBodyDevice(file);
+	multi->append(part);
+	auto request = QNetworkRequest(QUrl(
+		u"https://api.telegram.org/bot%1/%2"_q.arg(token, method)));
+	request.setTransferTimeout(60000);
+	const auto reply = SharedNetwork()->post(request, multi);
+	multi->setParent(reply);
+	QObject::connect(reply, &QNetworkReply::finished, Anchor(), [=] {
+		const auto failed = (reply->error() != QNetworkReply::NoError);
+		const auto object = QJsonDocument::fromJson(reply->readAll()).object();
+		reply->deleteLater();
+		if (!done) {
+			return;
+		}
+		if (failed || !object.value(u"ok"_q).toBool()) {
+			auto description = object.value(u"description"_q).toString();
+			done(description.isEmpty() ? u"发送失败"_q : description);
+			return;
+		}
+		done({});
+	});
 }
 
 } // namespace Mile

@@ -15,6 +15,10 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QMimeData>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QUrl>
+#include <QtGui/QImage>
 
 namespace Mile {
 namespace {
@@ -90,6 +94,7 @@ std::vector<NamedText> ReadNamed(const QJsonArray &array) {
 			.name = Field(object, "name"),
 			.text = Field(object, "text"),
 			.enabled = FieldBool(object, "enabled", true),
+			.media = ReadMedia(object.value(u"media"_q).toObject()),
 		});
 	}
 	return result;
@@ -102,6 +107,7 @@ QJsonArray WriteNamed(const std::vector<NamedText> &rows) {
 			{ u"name"_q, row.name },
 			{ u"text"_q, row.text },
 			{ u"enabled"_q, row.enabled },
+			{ u"media"_q, WriteMedia(row.media) },
 		});
 	}
 	return array;
@@ -120,7 +126,11 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 	config.startMedia = ReadMedia(object.value(u"startMedia"_q).toObject());
 	config.startButtons = ReadButtons(object.value(u"startButtons"_q).toArray());
 	config.autoReplies = ReadNamed(object.value(u"autoReplies"_q).toArray());
+	config.autoReplyDraft = ReadMedia(object.value(u"autoReplyDraft"_q).toObject());
 	config.serviceChatId = Field(object, "serviceChatId");
+	config.serviceMedia = ReadMedia(object.value(u"serviceMedia"_q).toObject());
+	config.broadcastText = Field(object, "broadcastText");
+	config.broadcastMedia = ReadMedia(object.value(u"broadcastMedia"_q).toObject());
 	config.privateCommands = ReadNamed(
 		object.value(u"privateCommands"_q).toArray());
 	config.groupCommands = ReadNamed(
@@ -164,9 +174,15 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 	}
 	config.filterDelete = FieldBool(object, "filterDelete", true);
 	config.filterAdminExempt = FieldBool(object, "filterAdminExempt", true);
+	config.filterNotice = Field(object, "filterNotice");
+	config.filterNoticeMedia = ReadMedia(
+		object.value(u"filterNoticeMedia"_q).toObject());
 	config.blockLinks = FieldBool(object, "blockLinks", false);
 	config.blockForwards = FieldBool(object, "blockForwards", false);
 	config.blockMedia = FieldBool(object, "blockMedia", false);
+	config.speechPrompt = Field(object, "speechPrompt");
+	config.speechPromptMedia = ReadMedia(
+		object.value(u"speechPromptMedia"_q).toObject());
 	for (const auto &value : object.value(u"schedules"_q).toArray()) {
 		const auto row = value.toObject();
 		config.schedules.push_back({
@@ -174,11 +190,14 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 			.everyMinutes = FieldInt(row, "everyMinutes", 60),
 			.nextAt = FieldLong(row, "nextAt"),
 			.enabled = FieldBool(row, "enabled", true),
+			.media = ReadMedia(row.value(u"media"_q).toObject()),
 		});
 	}
+	config.scheduleDraft = ReadMedia(object.value(u"scheduleDraft"_q).toObject());
 	config.coldEnabled = FieldBool(object, "coldEnabled", false);
 	config.coldMinutes = FieldInt(object, "coldMinutes", 30);
 	config.coldText = Field(object, "coldText");
+	config.coldMedia = ReadMedia(object.value(u"coldMedia"_q).toObject());
 	config.rules = ReadNamed(object.value(u"rules"_q).toArray());
 	config.pointsEnabled = FieldBool(object, "pointsEnabled", false);
 	config.pointsPerMessage = FieldInt(object, "pointsPerMessage", 1);
@@ -210,6 +229,7 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 		});
 	}
 	config.archives = ReadNamed(object.value(u"archives"_q).toArray());
+	config.archiveDraft = ReadMedia(object.value(u"archiveDraft"_q).toObject());
 	config.templates = ReadNamed(object.value(u"templates"_q).toArray());
 	config.tags = ReadNamed(object.value(u"tags"_q).toArray());
 	for (const auto &value : object.value(u"logs"_q).toArray()) {
@@ -226,6 +246,7 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 			{ u"everyMinutes"_q, row.everyMinutes },
 			{ u"nextAt"_q, double(row.nextAt) },
 			{ u"enabled"_q, row.enabled },
+			{ u"media"_q, WriteMedia(row.media) },
 		});
 	}
 	auto levels = QJsonArray();
@@ -269,7 +290,11 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 		{ u"startMedia"_q, WriteMedia(config.startMedia) },
 		{ u"startButtons"_q, WriteButtons(config.startButtons) },
 		{ u"autoReplies"_q, WriteNamed(config.autoReplies) },
+		{ u"autoReplyDraft"_q, WriteMedia(config.autoReplyDraft) },
 		{ u"serviceChatId"_q, config.serviceChatId },
+		{ u"serviceMedia"_q, WriteMedia(config.serviceMedia) },
+		{ u"broadcastText"_q, config.broadcastText },
+		{ u"broadcastMedia"_q, WriteMedia(config.broadcastMedia) },
 		{ u"privateCommands"_q, WriteNamed(config.privateCommands) },
 		{ u"groupCommands"_q, WriteNamed(config.groupCommands) },
 		{ u"verifyEnabled"_q, config.verifyEnabled },
@@ -295,13 +320,19 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 		{ u"filterPenalty"_q, config.filterPenalty },
 		{ u"filterDelete"_q, config.filterDelete },
 		{ u"filterAdminExempt"_q, config.filterAdminExempt },
+		{ u"filterNotice"_q, config.filterNotice },
+		{ u"filterNoticeMedia"_q, WriteMedia(config.filterNoticeMedia) },
 		{ u"blockLinks"_q, config.blockLinks },
 		{ u"blockForwards"_q, config.blockForwards },
 		{ u"blockMedia"_q, config.blockMedia },
+		{ u"speechPrompt"_q, config.speechPrompt },
+		{ u"speechPromptMedia"_q, WriteMedia(config.speechPromptMedia) },
 		{ u"schedules"_q, schedules },
+		{ u"scheduleDraft"_q, WriteMedia(config.scheduleDraft) },
 		{ u"coldEnabled"_q, config.coldEnabled },
 		{ u"coldMinutes"_q, config.coldMinutes },
 		{ u"coldText"_q, config.coldText },
+		{ u"coldMedia"_q, WriteMedia(config.coldMedia) },
 		{ u"rules"_q, WriteNamed(config.rules) },
 		{ u"pointsEnabled"_q, config.pointsEnabled },
 		{ u"pointsPerMessage"_q, config.pointsPerMessage },
@@ -310,6 +341,7 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 		{ u"members"_q, members },
 		{ u"ledger"_q, ledger },
 		{ u"archives"_q, WriteNamed(config.archives) },
+		{ u"archiveDraft"_q, WriteMedia(config.archiveDraft) },
 		{ u"templates"_q, WriteNamed(config.templates) },
 		{ u"tags"_q, WriteNamed(config.tags) },
 		{ u"logs"_q, logs },
@@ -367,6 +399,335 @@ QStringList LibraryFiles() {
 		result.push_back(dir.absoluteFilePath(name));
 	}
 	return result;
+}
+
+namespace {
+
+constexpr auto kMaxDropBytes = 80 * 1024 * 1024;
+
+[[nodiscard]] QString WindowsMime(const QString &name) {
+	return u"application/x-qt-windows-mime;value=\"%1\""_q.arg(name);
+}
+
+[[nodiscard]] QString FromUtf16Bytes(const QByteArray &bytes) {
+	if (bytes.size() < 2) {
+		return {};
+	}
+	auto text = QString::fromUtf16(
+		reinterpret_cast<const char16_t*>(bytes.constData()),
+		bytes.size() / 2);
+	const auto end = text.indexOf(QChar(0));
+	if (end >= 0) {
+		text.truncate(end);
+	}
+	return text.trimmed();
+}
+
+[[nodiscard]] bool IsMediaName(const QString &name) {
+	const auto suffix = QFileInfo(name).suffix().toLower();
+	return suffix == u"jpg"_q
+		|| suffix == u"jpeg"_q
+		|| suffix == u"png"_q
+		|| suffix == u"gif"_q
+		|| suffix == u"webp"_q
+		|| suffix == u"bmp"_q
+		|| suffix == u"mp4"_q
+		|| suffix == u"mov"_q
+		|| suffix == u"webm"_q
+		|| suffix == u"mkv"_q
+		|| suffix == u"avi"_q;
+}
+
+[[nodiscard]] QString SniffExtension(const QByteArray &bytes) {
+	if (bytes.size() >= 3
+		&& bytes.startsWith("\xFF\xD8\xFF")) {
+		return u"jpg"_q;
+	}
+	if (bytes.size() >= 8
+		&& bytes.startsWith("\x89PNG\r\n\x1A\n")) {
+		return u"png"_q;
+	}
+	if (bytes.size() >= 6 && bytes.startsWith("GIF8")) {
+		return u"gif"_q;
+	}
+	if (bytes.size() >= 12
+		&& bytes.startsWith("RIFF")
+		&& bytes.mid(8, 4) == "WEBP") {
+		return u"webp"_q;
+	}
+	if (bytes.size() >= 2 && bytes.startsWith("BM")) {
+		return u"bmp"_q;
+	}
+	if (bytes.size() >= 12 && bytes.mid(4, 4) == "ftyp") {
+		return u"mp4"_q;
+	}
+	if (bytes.size() >= 4 && bytes.startsWith("\x1A\x45\xDF\xA3")) {
+		return u"webm"_q;
+	}
+	if (bytes.size() >= 12
+		&& bytes.startsWith("RIFF")
+		&& bytes.mid(8, 4) == "AVI ") {
+		return u"avi"_q;
+	}
+	return {};
+}
+
+[[nodiscard]] QString LibraryDir() {
+	return cWorkingDir() + u"mile/media/"_q;
+}
+
+[[nodiscard]] QString WriteLibraryFile(
+		const QByteArray &bytes,
+		QString name) {
+	if (bytes.size() < 8 || bytes.size() > kMaxDropBytes) {
+		return {};
+	}
+	const auto sniffed = SniffExtension(bytes.left(32));
+	const auto suffix = QFileInfo(name).suffix().toLower();
+	if (sniffed.isEmpty() && !IsMediaName(name)) {
+		return {};
+	}
+	if (!sniffed.isEmpty()
+		&& (suffix.isEmpty()
+			|| suffix == u"dat"_q
+			|| suffix == u"bin"_q
+			|| suffix == u"tmp"_q)) {
+		auto base = QFileInfo(name).completeBaseName();
+		if (base.isEmpty() || base == u"."_q) {
+			base = u"drop"_q;
+		}
+		name = base + u"."_q + sniffed;
+	}
+	QDir().mkpath(LibraryDir());
+	const auto dest = LibraryDir()
+		+ QString::number(QDateTime::currentMSecsSinceEpoch())
+		+ u"_"_q
+		+ QFileInfo(name).fileName();
+	QFile file(dest);
+	if (!file.open(QIODevice::WriteOnly)) {
+		return {};
+	}
+	if (file.write(bytes) != bytes.size()) {
+		file.remove();
+		return {};
+	}
+	return dest;
+}
+
+[[nodiscard]] QString DescriptorName(const QByteArray &raw, bool wide) {
+	constexpr auto kName = 4 + 72;
+	if (raw.size() < kName + (wide ? 4 : 2)) {
+		return {};
+	}
+	if (wide) {
+		return FromUtf16Bytes(raw.mid(kName));
+	}
+	auto name = QString::fromLocal8Bit(raw.constData() + kName);
+	const auto end = name.indexOf(QChar(0));
+	if (end >= 0) {
+		name.truncate(end);
+	}
+	return name.trimmed();
+}
+
+[[nodiscard]] QByteArray FileContentsBytes(const QMimeData *data) {
+	const auto base = WindowsMime(u"FileContents"_q);
+	for (const auto &format : data->formats()) {
+		if (format == base || format.startsWith(base)) {
+			const auto bytes = data->data(format);
+			if (!bytes.isEmpty()) {
+				return bytes;
+			}
+		}
+	}
+	return {};
+}
+
+[[nodiscard]] QString FirstMediaPath(const QList<QUrl> &urls) {
+	auto fallback = QString();
+	for (const auto &url : urls) {
+		if (!url.isLocalFile()) {
+			continue;
+		}
+		const auto path = url.toLocalFile();
+		if (!QFile::exists(path)) {
+			continue;
+		}
+		if (IsMediaName(path)) {
+			return path;
+		}
+		QFile file(path);
+		if (fallback.isEmpty()
+			&& file.open(QIODevice::ReadOnly)
+			&& !SniffExtension(file.read(32)).isEmpty()) {
+			fallback = path;
+		}
+	}
+	return fallback;
+}
+
+[[nodiscard]] QString HtmlFilePath(const QString &html) {
+	const auto match = QRegularExpression(
+		u"file://[^\\\"'\\s>]+"_q).match(html);
+	if (!match.hasMatch()) {
+		return {};
+	}
+	const auto path = QUrl(match.captured(0)).toLocalFile();
+	return QFile::exists(path) ? path : QString();
+}
+
+} // namespace
+
+bool IsVideoMediaName(const QString &name) {
+	const auto suffix = QFileInfo(name).suffix().toLower();
+	return suffix == u"gif"_q
+		|| suffix == u"mp4"_q
+		|| suffix == u"mov"_q
+		|| suffix == u"webm"_q
+		|| suffix == u"mkv"_q
+		|| suffix == u"avi"_q;
+}
+
+void SetMediaFile(MediaRef *ref, const QString &path, bool copyIntoLibrary) {
+	if (!ref || path.isEmpty() || !QFile::exists(path)) {
+		return;
+	}
+	const auto stored = copyIntoLibrary ? CopyIntoLibrary(path) : path;
+	if (stored.isEmpty()) {
+		return;
+	}
+	ref->path = stored;
+	ref->name = QFileInfo(stored).fileName();
+	ref->video = IsVideoMediaName(stored);
+}
+
+bool ExternalDropPossible(const QMimeData *data) {
+	if (!data) {
+		return false;
+	}
+	if (data->hasUrls() || data->hasImage()) {
+		return true;
+	}
+	if (data->hasHtml() && data->html().contains(u"file://"_q)) {
+		return true;
+	}
+	for (const auto &format : data->formats()) {
+		if (format.contains(u"FileName"_q)
+			|| format.contains(u"FileGroupDescriptor"_q)
+			|| format.contains(u"FileContents"_q)
+			|| format.contains(u"UniformResourceLocator"_q)
+			|| format.startsWith(u"image/"_q)
+			|| format.startsWith(u"video/"_q)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool TakeExternalDrop(const QMimeData *data, MediaRef *ref) {
+	if (!data || !ref) {
+		return false;
+	}
+	const auto fromPath = [&](const QString &path) {
+		if (path.isEmpty()) {
+			return false;
+		}
+		QFile file(path);
+		if (!file.open(QIODevice::ReadOnly)) {
+			return false;
+		}
+		const auto sniffed = SniffExtension(file.read(32));
+		if (!IsMediaName(path) && sniffed.isEmpty()) {
+			return false;
+		}
+		SetMediaFile(ref, path, true);
+		if (!sniffed.isEmpty()
+			&& !IsMediaName(ref->name)
+			&& !ref->path.isEmpty()) {
+			const auto renamed = ref->path + u"."_q + sniffed;
+			if (QFile::rename(ref->path, renamed)) {
+				ref->path = renamed;
+				ref->name = QFileInfo(renamed).fileName();
+				ref->video = IsVideoMediaName(renamed);
+			}
+		}
+		return !ref->path.isEmpty();
+	};
+	if (const auto path = FirstMediaPath(data->urls()); fromPath(path)) {
+		return true;
+	}
+	for (const auto &format : {
+		WindowsMime(u"FileNameW"_q),
+		WindowsMime(u"FileName"_q),
+	}) {
+		if (!data->hasFormat(format)) {
+			continue;
+		}
+		const auto raw = data->data(format);
+		const auto path = format.endsWith(u"W\""_q)
+			? FromUtf16Bytes(raw)
+			: QString::fromLocal8Bit(raw).trimmed();
+		if (fromPath(path)) {
+			return true;
+		}
+	}
+	const auto wide = data->hasFormat(WindowsMime(u"FileGroupDescriptorW"_q));
+	const auto ansi = data->hasFormat(WindowsMime(u"FileGroupDescriptor"_q));
+	if (wide || ansi) {
+		const auto raw = data->data(wide
+			? WindowsMime(u"FileGroupDescriptorW"_q)
+			: WindowsMime(u"FileGroupDescriptor"_q));
+		const auto saved = WriteLibraryFile(
+			FileContentsBytes(data),
+			DescriptorName(raw, wide));
+		if (!saved.isEmpty()) {
+			SetMediaFile(ref, saved, false);
+			return true;
+		}
+	} else if (const auto saved = WriteLibraryFile(FileContentsBytes(data), u"drop.bin"_q);
+		!saved.isEmpty()) {
+		SetMediaFile(ref, saved, false);
+		return true;
+	}
+	for (const auto &format : {
+		u"image/jpeg"_q,
+		u"image/png"_q,
+		u"image/gif"_q,
+		u"image/webp"_q,
+		u"image/bmp"_q,
+		u"video/mp4"_q,
+		u"video/webm"_q,
+	}) {
+		if (!data->hasFormat(format)) {
+			continue;
+		}
+		const auto saved = WriteLibraryFile(data->data(format), u"drop."_q + format.section(u'/' , 1));
+		if (!saved.isEmpty()) {
+			SetMediaFile(ref, saved, false);
+			return true;
+		}
+	}
+	if (data->hasHtml()) {
+		if (fromPath(HtmlFilePath(data->html()))) {
+			return true;
+		}
+	}
+	if (data->hasFormat(WindowsMime(u"UniformResourceLocatorW"_q))) {
+		const auto url = QUrl(FromUtf16Bytes(
+			data->data(WindowsMime(u"UniformResourceLocatorW"_q))));
+		if (url.isLocalFile() && fromPath(url.toLocalFile())) {
+			return true;
+		}
+	}
+	if (data->hasImage()) {
+		const auto image = qvariant_cast<QImage>(data->imageData());
+		const auto saved = SaveImageToLibrary(image, u"drop"_q);
+		if (!saved.isEmpty()) {
+			SetMediaFile(ref, saved, false);
+			return true;
+		}
+	}
+	return false;
 }
 
 Store &Store::Get(not_null<Main::Session*> session) {
