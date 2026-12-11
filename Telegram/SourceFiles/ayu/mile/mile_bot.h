@@ -1,0 +1,29 @@
+// This file is part of AyuGram Desktop.
+#pragma once
+
+#include <QtCore/QJsonObject>
+#include <QtCore/QString>
+
+#include "ayu/mile/mile_store.h"
+
+#include <functional>
+
+namespace Main {
+class Session;
+} // namespace Main
+
+namespace Mile {
+
+class Runtime {
+public:
+	static void Start(not_null<Main::Session*> session);
+	static void Sync(uint64 accountId);
+	static void Call(
+		const QString &token,
+		const QString &method,
+		const QJsonObject &args,
+		std::function<void(QJsonObject, QString)> done);
+
+};
+
+} // namespace Mile
