@@ -61,7 +61,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <kurlmimedata.h>
 
 // AyuGram includes
+#include "ayu/features/inbox_summary/inbox_summary_panel.h"
 #include "ayu/ui/ayu_logo.h"
+#include "styles/style_ayu_styles.h"
 
 
 namespace Window {
@@ -662,11 +664,39 @@ void MainWindow::updatePalette() {
 }
 
 int MainWindow::computeMinWidth() const {
-	auto result = st::windowMinWidth;
+	return st::windowMinWidth + sideColumnsWidth();
+}
+
+int MainWindow::sideColumnsWidth() const {
+	auto result = 0;
 	if (_rightColumn) {
 		result += _rightColumn->width();
 	}
+	if (_inboxColumn) {
+		result += st::inboxSummaryWidth;
+	}
 	return result;
+}
+
+void MainWindow::ensureInboxColumn() {
+	if (_inboxColumn || !isPrimary()) {
+		return;
+	}
+	_inboxColumn = object_ptr<Ayu::InboxSummary::Panel>(
+		body(),
+		&controller());
+	_inboxColumn->show();
+	const auto before = body()->width();
+	updateMinimumSize();
+	const auto grew = std::max(body()->width() - before, 0);
+	const auto still = st::inboxSummaryWidth - grew;
+	if (!isMaximized()
+		&& !(windowState() & Qt::WindowFullScreen)
+		&& still > 0) {
+		tryToExtendWidthBy(still);
+	} else {
+		updateControlsGeometry();
+	}
 }
 
 int MainWindow::computeMinHeight() const {
@@ -827,6 +857,7 @@ QRect MainWindow::countInitialGeometry(WindowPosition position) {
 void MainWindow::firstShow() {
 	updateMinimumSize();
 	if (initGeometryFromSystem()) {
+		ensureInboxColumn();
 		show();
 		return;
 	}
@@ -837,6 +868,7 @@ void MainWindow::firstShow() {
 		).arg(geometry.width()
 		).arg(geometry.height()));
 	setGeometry(geometry);
+	ensureInboxColumn();
 	show();
 }
 
@@ -884,11 +916,34 @@ void MainWindow::updateControlsGeometry() {
 		_screenReaderBar->moveToLeft(inner.x(), bodyTop);
 		bodyTop += _screenReaderBar->height();
 	}
+	const auto columnHeight = inner.height() - (bodyTop - inner.y());
 	if (_rightColumn) {
 		bodyWidth -= _rightColumn->width();
-		_rightColumn->setGeometry(bodyWidth, bodyTop, inner.width() - bodyWidth, inner.height() - (bodyTop - inner.y()));
 	}
-	_body->setGeometry(bodyLeft, bodyTop, bodyWidth, inner.height() - (bodyTop - inner.y()));
+	if (_inboxColumn) {
+		bodyWidth -= st::inboxSummaryWidth;
+	}
+	if (bodyWidth < 0) {
+		bodyWidth = 0;
+	}
+	auto sideLeft = bodyLeft + bodyWidth;
+	if (_rightColumn) {
+		const auto rightWidth = _rightColumn->width();
+		_rightColumn->setGeometry(
+			sideLeft,
+			bodyTop,
+			rightWidth,
+			columnHeight);
+		sideLeft += rightWidth;
+	}
+	if (_inboxColumn) {
+		_inboxColumn->setGeometry(
+			sideLeft,
+			bodyTop,
+			st::inboxSummaryWidth,
+			columnHeight);
+	}
+	_body->setGeometry(bodyLeft, bodyTop, bodyWidth, columnHeight);
 }
 
 void MainWindow::updateTitle() {
@@ -976,7 +1031,7 @@ void MainWindow::savePosition(Qt::WindowState state) {
 		auto r = body()->mapToGlobal(body()->rect());
 		realPosition.x = r.x();
 		realPosition.y = r.y();
-		realPosition.w = r.width() - (_rightColumn ? _rightColumn->width() : 0);
+		realPosition.w = r.width() - sideColumnsWidth();
 		realPosition.h = r.height();
 		realPosition.scale = cScale();
 		realPosition.maximized = 0;
@@ -1031,14 +1086,14 @@ WindowPosition MainWindow::countPositionForSave() {
 		const auto normal = normalGeometry();
 		result.x = normal.x() - screenGeometry.x();
 		result.y = normal.y() - screenGeometry.y();
-		result.w = normal.width();
+		result.w = normal.width() - (_inboxColumn ? st::inboxSummaryWidth : 0);
 		result.h = normal.height();
 		return result;
 	}
 	const auto rect = body()->mapToGlobal(body()->rect());
 	result.x = rect.x();
 	result.y = rect.y();
-	result.w = rect.width() - (_rightColumn ? _rightColumn->width() : 0);
+	result.w = rect.width() - sideColumnsWidth();
 	result.h = rect.height();
 	result = withScreenInPosition(result);
 	result.x -= screenGeometry.x();

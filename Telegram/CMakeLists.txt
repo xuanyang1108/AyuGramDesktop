@@ -247,6 +247,12 @@ set(ayugram_files
         ayu/features/filters/filters_cache_controller.h
         ayu/features/filters/filters_utils.cpp
         ayu/features/filters/filters_utils.h
+        ayu/features/inbox_summary/inbox_summary.cpp
+        ayu/features/inbox_summary/inbox_summary.h
+        ayu/features/inbox_summary/inbox_summary_panel.cpp
+        ayu/features/inbox_summary/inbox_summary_panel.h
+        ayu/features/inbox_summary/inbox_summary_rules.cpp
+        ayu/features/inbox_summary/inbox_summary_rules.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h

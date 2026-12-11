@@ -27,6 +27,12 @@ struct WindowPosition;
 enum class QuitReason;
 } // namespace Core
 
+namespace Ayu {
+namespace InboxSummary {
+class Panel;
+} // namespace InboxSummary
+} // namespace Ayu
+
 namespace Window {
 
 class Controller;
@@ -207,6 +213,8 @@ private:
 	[[nodiscard]] QRect countInitialGeometry(Core::WindowPosition position);
 
 	bool computeIsActive() const;
+	void ensureInboxColumn();
+	[[nodiscard]] int sideColumnsWidth() const;
 
 	not_null<Window::Controller*> _controller;
 
@@ -218,6 +226,7 @@ private:
 	object_ptr<Ui::RpWidget> _screenReaderBar;
 	object_ptr<Ui::RpWidget> _body;
 	object_ptr<Ui::RpWidget> _rightColumn = { nullptr };
+	object_ptr<Ayu::InboxSummary::Panel> _inboxColumn = { nullptr };
 
 	bool _isActive = false;
 
