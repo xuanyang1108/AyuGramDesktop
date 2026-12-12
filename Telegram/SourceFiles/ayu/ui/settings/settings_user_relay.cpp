@@ -832,6 +832,7 @@ private:
 
 	const not_null<Window::SessionController*> _controller;
 	Ui::ScrollArea *_scroll = nullptr;
+	Ui::VerticalLayout *_inner = nullptr;
 	std::uint64_t _ruleId = 0;
 	bool _creating = false;
 	bool _pause = false;
@@ -870,6 +871,9 @@ void RelaySidePanel::paintEvent(QPaintEvent *e) {
 
 void RelaySidePanel::resizeEvent(QResizeEvent *e) {
 	_scroll->setGeometry(rect());
+	if (_inner) {
+		_inner->resizeToWidth(std::max(width(), 1));
+	}
 	RpWidget::resizeEvent(e);
 }
 
@@ -942,7 +946,8 @@ void RelaySidePanel::rebuild() {
 		});
 	}
 	AddSkip(layout);
-	_scroll->setOwnedWidget(std::move(owned));
+	_inner = _scroll->setOwnedWidget(std::move(owned));
+	_inner->resizeToWidth(std::max(width(), st::columnMinimalWidthThird));
 }
 
 const auto kMeta = BuildHelper({
