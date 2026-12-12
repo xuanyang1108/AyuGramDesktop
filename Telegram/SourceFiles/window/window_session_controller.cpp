@@ -1458,7 +1458,7 @@ void SessionNavigation::showByInitialId(
 		break;
 	case SeparateType::ChatsFolder:
 		clearSectionStack(instant);
-		setActiveChatsFilter(id.filterId, instant);
+		parent->setActiveChatsFilter(id.filterId, instant);
 		break;
 	case SeparateType::Chat:
 		showThread(id.thread, msgId, instant);

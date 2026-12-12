@@ -1969,7 +1969,7 @@ bool MainWidget::mileColumnOpen() const {
 }
 
 rpl::producer<bool> MainWidget::mileColumnOpenValue() const {
-	return _mileOpenChanges.events_starting_with(_mileOpen);
+	return _mileOpenChanges.events_starting_with(bool(_mileOpen));
 }
 
 Window::SectionSlideParams MainWidget::prepareThirdSectionAnimation(Window::SectionWidget *section) {

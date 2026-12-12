@@ -12,6 +12,7 @@
 #include "boxes/peer_list_box.h"
 #include "boxes/peer_list_controllers.h"
 #include "data/data_channel.h"
+#include "data/data_user.h"
 #include "data/data_chat_participant_status.h"
 #include "history/history.h"
 #include "lang_auto.h"
@@ -72,7 +73,7 @@ void ConfirmEnable(
 		not_null<Ayu::PrivateForward::Controller*> forwarder,
 		rpl::producer<QString> text,
 		Fn<void()> apply) {
-	window->show(MakeConfirmBox({
+	window->show(Ui::MakeConfirmBox({
 		.text = std::move(text),
 		.confirmed = [=](Fn<void()> close) {
 			apply();
@@ -214,7 +215,9 @@ public:
 			for (auto i = 0; i < 6; ++i) {
 				const auto want = Allowed(_forwarder->settings(), kinds[i]);
 				if (_boxes[i]->checked() != want) {
-					_boxes[i]->setChecked(want, anim::type::instant);
+					_boxes[i]->setChecked(
+						want,
+						Ui::Checkbox::NotifyAboutChange::DontNotify);
 				}
 			}
 		}, lifetime());

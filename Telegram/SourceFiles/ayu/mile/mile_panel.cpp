@@ -35,7 +35,7 @@
 #include <QtCore/QPointer>
 #include <QtGui/QDragEnterEvent>
 #include <QtGui/QDropEvent>
-#include <QtGui/QMimeData>
+#include <QtCore/QMimeData>
 #include <QtWidgets/QFileDialog>
 
 #include <algorithm>

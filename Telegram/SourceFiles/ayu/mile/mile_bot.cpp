@@ -12,6 +12,8 @@
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
+#include "main/main_session.h"
+
 #include <algorithm>
 #include <map>
 #include <memory>
