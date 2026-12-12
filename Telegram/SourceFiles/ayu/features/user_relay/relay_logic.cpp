@@ -25,10 +25,32 @@ constexpr auto kMaxWaitMs = 60 * 60 * 1000;
 	return target.handled.contains(messageId);
 }
 
-void RememberSkip(TargetState &target, std::uint64_t messageId, SkipReason reason) {
-	if (!target.handled.insert(messageId).second) {
+[[nodiscard]] std::uint64_t SeenKey(
+		std::uint64_t sourcePeerId,
+		std::uint64_t messageId) {
+	return sourcePeerId ^ (messageId * 0x9E3779B97F4A7C15ULL);
+}
+
+void MarkSeen(TargetState &target, std::uint64_t sourcePeerId, std::uint64_t messageId) {
+	target.handled.insert(messageId);
+	if (sourcePeerId) {
+		target.handledSources.insert(SeenKey(sourcePeerId, messageId));
+	}
+}
+
+void RememberSkip(
+		TargetState &target,
+		std::uint64_t sourcePeerId,
+		std::uint64_t messageId,
+		SkipReason reason) {
+	if (sourcePeerId
+		&& target.handledSources.contains(SeenKey(sourcePeerId, messageId))) {
 		return;
 	}
+	if (!sourcePeerId && IsHandled(target, messageId)) {
+		return;
+	}
+	MarkSeen(target, sourcePeerId, messageId);
 	++target.skippedCount;
 	if (reason == SkipReason::ProtectedContent) {
 		target.lastError = "禁止转发";
@@ -60,10 +82,11 @@ void QueueAccepted(
 		bool live,
 		std::int64_t nowMs,
 		int &queued) {
-	if (AlreadyQueued(target, message.messageId)) {
+	if (AlreadyQueued(target, message.peerId, message.messageId)) {
 		return;
 	}
 	InsertPending(target, PendingItem{
+		.sourcePeerId = message.peerId,
 		.messageId = message.messageId,
 		.date = message.date,
 		.groupedId = message.groupedId,
@@ -85,13 +108,6 @@ void QueueAccepted(
 
 [[nodiscard]] bool SameTarget(const TargetFields &left, const TargetFields &right) {
 	return left.peerId == right.peerId && left.topicId == right.topicId;
-}
-
-[[nodiscard]] bool PastStart(const RuleFields &fields, const HistoryRow &row) {
-	if (fields.startMode == StartMode::ByMessage) {
-		return fields.startMessageId && row.messageId < fields.startMessageId;
-	}
-	return row.date < fields.startTime;
 }
 
 [[nodiscard]] bool StartsLater(const RuleFields &previous, const RuleFields &next) {
@@ -323,6 +339,78 @@ ParsedMessageLink ParseMessageLink(std::string text) {
 	return parsed;
 }
 
+ParsedGroupLink ParseGroupLink(std::string text) {
+	const auto asMessage = ParseMessageLink(text);
+	if (asMessage.ok) {
+		return ParsedGroupLink{
+			.ok = true,
+			.privateLink = asMessage.privateLink,
+			.username = asMessage.username,
+			.privateId = asMessage.privateId,
+		};
+	}
+	auto parsed = ParsedGroupLink();
+	text = TrimCopy(std::move(text));
+	const auto query = text.find('?');
+	if (query != std::string::npos) {
+		text.resize(query);
+	}
+	auto lower = text;
+	std::transform(
+		lower.begin(),
+		lower.end(),
+		lower.begin(),
+		[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+	const auto tme = lower.find("t.me/");
+	const auto telegram = lower.find("telegram.me/");
+	auto host = std::string::npos;
+	auto hostLength = std::size_t(0);
+	if (telegram != std::string::npos
+		&& (tme == std::string::npos || telegram <= tme)) {
+		host = telegram;
+		hostLength = std::string("telegram.me/").size();
+	} else if (tme != std::string::npos) {
+		host = tme;
+		hostLength = std::string("t.me/").size();
+	}
+	if (host == std::string::npos) {
+		return parsed;
+	}
+	auto path = text.substr(host + hostLength);
+	auto parts = std::vector<std::string>();
+	auto current = std::string();
+	for (const auto ch : path) {
+		if (ch == '/') {
+			if (!current.empty()) {
+				parts.push_back(std::move(current));
+				current.clear();
+			}
+		} else {
+			current.push_back(ch);
+		}
+	}
+	if (!current.empty()) {
+		parts.push_back(std::move(current));
+	}
+	if (!parts.empty() && NormalizeUsername(parts.front()) == "s") {
+		parts.erase(parts.begin());
+	}
+	if (parts.empty()) {
+		return parsed;
+	}
+	if (NormalizeUsername(parts.front()) == "c") {
+		if (parts.size() < 2 || !Digits(parts[1], parsed.privateId)) {
+			return parsed;
+		}
+		parsed.privateLink = true;
+		parsed.ok = true;
+		return parsed;
+	}
+	parsed.username = parts.front();
+	parsed.ok = !NormalizeUsername(parsed.username).empty();
+	return parsed;
+}
+
 bool SameSourceUser(const RuleFields &left, const RuleFields &right) {
 	const auto leftName = NormalizeUsername(left.sourceUsername);
 	const auto rightName = NormalizeUsername(right.sourceUsername);
@@ -357,6 +445,33 @@ bool TargetsOverlap(const RuleFields &left, const RuleFields &right) {
 	return false;
 }
 
+void MirrorSources(RuleFields &fields) {
+	if (fields.sources.empty() && fields.sourcePeerId) {
+		fields.sources.push_back(SourceFields{
+			.peerId = fields.sourcePeerId,
+			.title = fields.sourceTitle,
+			.username = fields.sourceLinkUsername,
+			.linkId = fields.sourceLinkId,
+		});
+	}
+	if (fields.sources.empty()) {
+		fields.sourcePeerId = 0;
+		fields.sourceTitle.clear();
+		return;
+	}
+	const auto &first = fields.sources.front();
+	fields.sourcePeerId = first.peerId;
+	if (!first.title.empty()) {
+		fields.sourceTitle = first.title;
+	}
+	if (!first.username.empty()) {
+		fields.sourceLinkUsername = first.username;
+	}
+	if (first.linkId) {
+		fields.sourceLinkId = first.linkId;
+	}
+}
+
 void MirrorTargets(RuleFields &fields) {
 	if (fields.targets.empty() && fields.targetPeerId) {
 		fields.targets.push_back(LegacyTarget(fields));
@@ -380,6 +495,10 @@ void MirrorTargets(RuleFields &fields) {
 std::string PrepareRule(RuleFields &fields) {
 	fields.sourceUsername = NormalizeUsername(fields.sourceUsername);
 	fields.sourceLinkUsername = NormalizeUsername(fields.sourceLinkUsername);
+	for (auto &source : fields.sources) {
+		source.username = NormalizeUsername(source.username);
+	}
+	MirrorSources(fields);
 	for (auto &target : fields.targets) {
 		if (!target.isForum) {
 			target.topicId = 0;
@@ -392,28 +511,34 @@ std::string PrepareRule(RuleFields &fields) {
 			return "消息链接无法识别";
 		}
 		fields.startMessageId = parsed.messageId;
-		if (fields.sourceLinkUsername.empty() && !fields.sourceLinkId) {
-			return "请先打开一次来源群，再粘贴消息链接";
-		}
-		if (parsed.privateLink) {
-			if (!fields.sourceLinkId || parsed.privateId != fields.sourceLinkId) {
-				return "这条链接不是来源群里的消息";
+		auto matched = std::uint64_t(0);
+		for (const auto &source : fields.sources) {
+			if (parsed.privateLink) {
+				if (source.linkId && source.linkId == parsed.privateId) {
+					matched = source.peerId;
+				}
+			} else if (!source.username.empty()
+				&& source.username == NormalizeUsername(parsed.username)) {
+				matched = source.peerId;
 			}
-		} else if (NormalizeUsername(parsed.username) != fields.sourceLinkUsername) {
+		}
+		if (!matched) {
 			return "这条链接不是来源群里的消息";
 		}
+		fields.startSourcePeerId = matched;
 	}
 	if (fields.intervalMode == IntervalMode::Custom
 		&& fields.customIntervalSeconds <= 0) {
 		return "请填写时间间隔的秒数";
 	}
+	MirrorSources(fields);
 	MirrorTargets(fields);
 	return Validate(fields);
 }
 
 std::string Validate(const RuleFields &fields) {
-	if (!fields.sourcePeerId) {
-		return "请选择来源群";
+	if (fields.sources.empty() && !fields.sourcePeerId) {
+		return "请添加来源群";
 	}
 	if (fields.targets.empty()) {
 		return "请选择目标群";
@@ -428,6 +553,11 @@ std::string Validate(const RuleFields &fields) {
 		}
 		if (target.peerId == fields.sourcePeerId) {
 			return "来源群和目标群不能是同一个";
+		}
+		for (const auto &source : fields.sources) {
+			if (source.peerId && source.peerId == target.peerId) {
+				return "来源群和目标群不能是同一个";
+			}
 		}
 		if (target.isForum && !target.topicId) {
 			return "目标群开了话题，请选择一个话题";
@@ -452,6 +582,13 @@ Decision Decide(
 	if (fields.sourcePeerId && fields.sourcePeerId == fields.targetPeerId) {
 		return rejected(SkipReason::SamePeer);
 	}
+	for (const auto &source : fields.sources) {
+		for (const auto &target : fields.targets) {
+			if (source.peerId && source.peerId == target.peerId) {
+				return rejected(SkipReason::SamePeer);
+			}
+		}
+	}
 	for (const auto &target : fields.targets) {
 		if (fields.sourcePeerId && fields.sourcePeerId == target.peerId) {
 			return rejected(SkipReason::SamePeer);
@@ -460,7 +597,18 @@ Decision Decide(
 	if (!fields.enabled) {
 		return rejected(SkipReason::Disabled);
 	}
-	if (message.peerId != fields.sourcePeerId) {
+	const auto listedSource = [&] {
+		if (fields.sources.empty()) {
+			return message.peerId == fields.sourcePeerId;
+		}
+		for (const auto &source : fields.sources) {
+			if (source.peerId == message.peerId) {
+				return true;
+			}
+		}
+		return false;
+	}();
+	if (!listedSource) {
 		return rejected(SkipReason::SourceMismatch);
 	}
 	if (message.ownOutput) {
@@ -474,7 +622,11 @@ Decision Decide(
 	if (!userOk) {
 		return rejected(SkipReason::UserMismatch);
 	}
-	if (fields.startMode == StartMode::ByMessage) {
+	const auto boundToMessage = fields.startMode == StartMode::ByMessage
+		&& (!fields.startSourcePeerId
+			|| message.peerId == fields.startSourcePeerId
+			|| fields.sources.size() <= 1);
+	if (boundToMessage) {
 		if (!fields.startMessageId || message.messageId < fields.startMessageId) {
 			return rejected(SkipReason::BeforeStart);
 		}
@@ -496,15 +648,30 @@ Decision Decide(
 	return Decision{ true, SkipReason::Accept, fields.sendMode };
 }
 
-bool AlreadyQueued(const TargetState &target, std::uint64_t messageId) {
-	if (IsHandled(target, messageId)) {
+bool AlreadyQueued(
+		const TargetState &target,
+		std::uint64_t sourcePeerId,
+		std::uint64_t messageId) {
+	const auto same = [&](const PendingItem &item) {
+		if (item.messageId != messageId) {
+			return false;
+		}
+		if (!sourcePeerId || !item.sourcePeerId) {
+			return true;
+		}
+		return item.sourcePeerId == sourcePeerId;
+	};
+	if (std::ranges::any_of(target.pending, same)
+		|| std::ranges::any_of(target.inFlight, same)) {
 		return true;
 	}
-	const auto same = [&](const PendingItem &item) {
-		return item.messageId == messageId;
-	};
-	return std::ranges::any_of(target.pending, same)
-		|| std::ranges::any_of(target.inFlight, same);
+	if (sourcePeerId && target.handledSources.contains(SeenKey(sourcePeerId, messageId))) {
+		return true;
+	}
+	if (!sourcePeerId && IsHandled(target, messageId)) {
+		return true;
+	}
+	return IsHandled(target, messageId) && target.handledSources.empty();
 }
 
 void InsertPending(TargetState &target, PendingItem item) {
@@ -536,11 +703,11 @@ bool EnqueueLive(
 		const auto decision = Decide(
 			fields,
 			message,
-			AlreadyQueued(target, message.messageId));
+			AlreadyQueued(target, message.peerId, message.messageId));
 		if (decision.reason == SkipReason::ProtectedContent
 			|| decision.reason == SkipReason::ViewOnce) {
 			const auto before = target.skippedCount;
-			RememberSkip(target, message.messageId, decision.reason);
+			RememberSkip(target, message.peerId, message.messageId, decision.reason);
 			changed = changed || target.skippedCount != before;
 			continue;
 		}
@@ -554,35 +721,84 @@ bool EnqueueLive(
 	return changed;
 }
 
+void SyncSources(RuleState &state) {
+	MirrorSources(state.fields);
+	auto next = std::vector<SourceState>();
+	next.reserve(state.fields.sources.size());
+	for (const auto &wanted : state.fields.sources) {
+		auto found = false;
+		for (auto &existing : state.sources) {
+			if (existing.fields.peerId != wanted.peerId) {
+				continue;
+			}
+			existing.fields = wanted;
+			next.push_back(std::move(existing));
+			found = true;
+			break;
+		}
+		if (!found) {
+			auto created = SourceState();
+			created.fields = wanted;
+			next.push_back(std::move(created));
+		}
+	}
+	state.sources = std::move(next);
+}
+
 PageResult ApplyHistoryPage(
 		RuleState &state,
+		int sourceIndex,
 		const std::vector<HistoryRow> &newestFirst,
 		bool noMorePages) {
 	auto result = PageResult();
+	SyncSources(state);
 	SyncTargets(state);
-	if (newestFirst.empty()) {
+	if (state.sources.empty()) {
 		state.scanFinished = true;
 		result.scanFinished = true;
+		return result;
+	}
+	if (sourceIndex < 0 || sourceIndex >= int(state.sources.size())) {
+		sourceIndex = 0;
+	}
+	auto &source = state.sources[sourceIndex];
+	const auto boundToMessage = state.fields.startMode == StartMode::ByMessage
+		&& (state.fields.startSourcePeerId == 0
+			|| state.fields.startSourcePeerId == source.fields.peerId
+			|| state.sources.size() <= 1);
+	if (newestFirst.empty()) {
+		source.scanFinished = true;
+		state.scanFinished = std::ranges::all_of(
+			state.sources,
+			[](const SourceState &item) { return item.scanFinished; });
+		result.scanFinished = state.scanFinished;
 		return result;
 	}
 	auto oldest = newestFirst.front().messageId;
 	auto sawOlder = false;
 	for (const auto &row : newestFirst) {
 		oldest = std::min(oldest, row.messageId);
-		if (PastStart(state.fields, row)) {
+		const auto olderThanStart = boundToMessage
+			? (state.fields.startMode == StartMode::ByMessage
+				? (state.fields.startMessageId
+					&& row.messageId < state.fields.startMessageId)
+				: row.date < state.fields.startTime)
+			: (state.fields.startTime && row.date < state.fields.startTime);
+		if (olderThanStart) {
 			sawOlder = true;
 			continue;
 		}
-		const auto message = AsMessage(state.fields, row);
+		auto message = AsMessage(state.fields, row);
+		message.peerId = source.fields.peerId;
 		for (auto &target : state.targets) {
 			const auto decision = Decide(
 				state.fields,
 				message,
-				AlreadyQueued(target, message.messageId));
+				AlreadyQueued(target, message.peerId, message.messageId));
 			if (decision.reason == SkipReason::ProtectedContent
 				|| decision.reason == SkipReason::ViewOnce) {
 				const auto before = target.skippedCount;
-				RememberSkip(target, message.messageId, decision.reason);
+				RememberSkip(target, message.peerId, message.messageId, decision.reason);
 				result.skipped += int(target.skippedCount - before);
 				continue;
 			}
@@ -592,20 +808,32 @@ PageResult ApplyHistoryPage(
 			QueueAccepted(target, message, false, 0, result.queued);
 		}
 	}
-	if (state.scanOffsetId && oldest >= state.scanOffsetId) {
+	if (source.scanOffsetId && oldest >= source.scanOffsetId) {
 		sawOlder = true;
 		noMorePages = true;
 	}
+	source.scanOffsetId = oldest;
 	state.scanOffsetId = oldest;
 	if (sawOlder || noMorePages) {
-		state.scanFinished = true;
+		source.scanFinished = true;
 	}
+	state.scanFinished = std::ranges::all_of(
+		state.sources,
+		[](const SourceState &item) { return item.scanFinished; });
 	result.scanFinished = state.scanFinished;
 	return result;
 }
 
+PageResult ApplyHistoryPage(
+		RuleState &state,
+		const std::vector<HistoryRow> &newestFirst,
+		bool noMorePages) {
+	return ApplyHistoryPage(state, 0, newestFirst, noMorePages);
+}
+
 Step TakeStep(RuleState &state, std::int64_t nowMs) {
 	auto step = Step();
+	SyncSources(state);
 	SyncTargets(state);
 	if (!state.fields.enabled) {
 		return step;
@@ -623,8 +851,16 @@ Step TakeStep(RuleState &state, std::int64_t nowMs) {
 				kMaxWaitMs));
 			return step;
 		}
-		step.kind = StepKind::Scan;
-		return step;
+		for (auto index = 0; index < int(state.sources.size()); ++index) {
+			if (state.sources[index].scanFinished) {
+				continue;
+			}
+			step.kind = StepKind::Scan;
+			step.sourceIndex = index;
+			step.sourcePeerId = state.sources[index].fields.peerId;
+			return step;
+		}
+		state.scanFinished = true;
 	}
 	auto bestWait = std::int64_t(-1);
 	for (auto index = 0; index < int(state.targets.size()); ++index) {
@@ -645,18 +881,20 @@ Step TakeStep(RuleState &state, std::int64_t nowMs) {
 		if (first.groupedId) {
 			while (count < target.pending.size()
 				&& count < 10
-				&& target.pending[count].groupedId == first.groupedId) {
+				&& target.pending[count].groupedId == first.groupedId
+			&& target.pending[count].sourcePeerId == first.sourcePeerId) {
 				++count;
 			}
 		}
 		step.kind = StepKind::Send;
+		step.sourcePeerId = first.sourcePeerId;
 		step.targetIndex = index;
 		step.batch.mode = state.fields.sendMode;
 		step.batch.ids.reserve(count);
 		for (auto taken = std::size_t(0); taken < count; ++taken) {
 			auto item = target.pending.front();
 			target.pending.erase(target.pending.begin());
-			target.handled.insert(item.messageId);
+			MarkSeen(target, item.sourcePeerId, item.messageId);
 			step.batch.ids.push_back(item.messageId);
 			target.inFlight.push_back(std::move(item));
 		}
@@ -676,6 +914,9 @@ void UndoTake(RuleState &state, int targetIndex) {
 	auto &target = state.targets[targetIndex];
 	for (auto &item : target.inFlight) {
 		target.handled.erase(item.messageId);
+		if (item.sourcePeerId) {
+			target.handledSources.erase(SeenKey(item.sourcePeerId, item.messageId));
+		}
 		InsertPending(target, std::move(item));
 	}
 	target.inFlight.clear();
@@ -734,11 +975,17 @@ void ResetProgress(RuleState &state) {
 	state.scanOffsetId = 0;
 	state.lastError.clear();
 	state.retryAtMs = 0;
+	SyncSources(state);
+	for (auto &source : state.sources) {
+		source.scanFinished = false;
+		source.scanOffsetId = 0;
+	}
 	SyncTargets(state);
 	for (auto &target : state.targets) {
 		target.pending.clear();
 		target.inFlight.clear();
 		target.handled.clear();
+		target.handledSources.clear();
 		target.forwardedCount = 0;
 		target.skippedCount = 0;
 		target.lastError.clear();
@@ -756,12 +1003,15 @@ void ApplyFields(RuleState &state, const RuleFields &next) {
 		ResetProgress(state);
 		return;
 	}
-	const auto previous = state.fields;
+	auto previous = state.fields;
+	MirrorSources(previous);
 	const auto previousTargets = previous.targets.empty() && previous.targetPeerId
 		? std::vector<TargetFields>{ LegacyTarget(previous) }
 		: previous.targets;
 	state.fields = next;
+	MirrorSources(state.fields);
 	MirrorTargets(state.fields);
+	const auto sourcesAdded = state.fields.sources.size() > previous.sources.size();
 	const auto added = TargetWasAdded(previousTargets, state.fields.targets);
 	SyncTargets(state);
 	if (StartsLater(previous, state.fields)
@@ -772,7 +1022,12 @@ void ApplyFields(RuleState &state, const RuleFields &next) {
 			});
 		}
 	}
-	if (StartsEarlier(previous, state.fields) || added) {
+	SyncSources(state);
+	if (StartsEarlier(previous, state.fields) || added || sourcesAdded) {
+		for (auto &source : state.sources) {
+			source.scanFinished = false;
+			source.scanOffsetId = 0;
+		}
 		state.scanFinished = false;
 		state.scanOffsetId = 0;
 	}

@@ -944,6 +944,11 @@ topBarMenuToggle: IconButton(topBarSearch) {
 
 	rippleAreaPosition: point(0px, 7px);
 }
+topBarRelay: IconButton(topBarMenuToggle) {
+	icon: icon {{ "menu/forward", windowActiveTextFg }};
+	iconOver: icon {{ "menu/forward", windowActiveTextFg }};
+	iconPosition: point(12px, 17px);
+}
 topBarCall: IconButton(topBarSearch) {
 	icon: icon {{ "top_bar_call", menuIconFg }};
 	iconOver: icon {{ "top_bar_call", menuIconFgOver }};

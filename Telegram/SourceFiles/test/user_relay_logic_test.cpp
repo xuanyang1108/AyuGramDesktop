@@ -344,6 +344,12 @@ void TestMessageLinks() {
 
 	Expect(!ParseMessageLink("https://example.com/1").ok, "other host");
 	Expect(!ParseMessageLink("https://t.me/TeaGroup").ok, "missing message");
+	const auto group = ParseGroupLink("https://t.me/TeaGroup");
+	Expect(group.ok && NormalizeUsername(group.username) == "teagroup", "group username link");
+	const auto privateGroup = ParseGroupLink("https://t.me/c/99");
+	Expect(privateGroup.ok && privateGroup.privateLink && privateGroup.privateId == 99, "private group link");
+	const auto fromMessage = ParseGroupLink("https://t.me/TeaGroup/321");
+	Expect(fromMessage.ok && NormalizeUsername(fromMessage.username) == "teagroup", "group from message link");
 
 	auto fields = BaseRule();
 	fields.sourceLinkUsername = "teagroup";

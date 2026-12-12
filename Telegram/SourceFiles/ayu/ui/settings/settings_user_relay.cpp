@@ -111,9 +111,12 @@ using namespace UserRelay;
 }
 
 [[nodiscard]] QString RuleTitle(const RuleFields &fields) {
-	const auto source = fields.sourceTitle.empty()
+	auto source = fields.sourceTitle.empty()
 		? u"来源群"_q
 		: QString::fromStdString(fields.sourceTitle);
+	if (fields.sources.size() > 1) {
+		source = QString::number(fields.sources.size()) + u" 个来源群"_q;
+	}
 	auto target = fields.targetTitle.empty()
 		? u"目标群"_q
 		: QString::fromStdString(fields.targetTitle);
@@ -163,39 +166,6 @@ void ApplyUserText(RuleFields &fields, const QString &raw) {
 	fields.sourceUsername = normalized;
 }
 
-void PickGroup(
-		std::shared_ptr<Ui::Show> show,
-		not_null<Main::Session*> session,
-		Fn<void(not_null<PeerData*>)> chosen,
-		const QString &title) {
-	const auto weak = std::make_shared<base::weak_qptr<Ui::BoxContent>>();
-	auto callback = [=](not_null<Data::Thread*> thread) {
-		if (const auto strong = *weak) {
-			strong->closeBox();
-		}
-		chosen(thread->peer());
-	};
-	auto filter = [](not_null<Data::Thread*> thread) {
-		if (thread->asTopic()) {
-			return false;
-		}
-		const auto peer = thread->peer();
-		return peer->isChat() || peer->isMegagroup();
-	};
-	*weak = show->show(Box<PeerListBox>(
-		std::make_unique<ChooseRecipientBoxController>(ChooseRecipientArgs{
-			.session = session,
-			.callback = std::move(callback),
-			.filter = std::move(filter),
-		}),
-		[=](not_null<PeerListBox*> box) {
-			box->setTitle(rpl::single(title));
-			box->addButton(rpl::single(u"取消"_q), [=] {
-				box->closeBox();
-			});
-		}));
-}
-
 void PickTopic(
 		std::shared_ptr<Ui::Show> show,
 		not_null<PeerData*> peer,
@@ -239,11 +209,50 @@ public:
 
 };
 
-void RememberSourceLink(RuleFields &fields, not_null<PeerData*> peer) {
-	fields.sourceLinkUsername = peer->username().toStdString();
-	fields.sourceLinkId = peer->isChannel()
-		? std::uint64_t(peerToChannel(peer->id).bare)
-		: 0;
+void ResolveGroupLink(
+		not_null<Window::SessionController*> controller,
+		not_null<Main::Session*> session,
+		not_null<QWidget*> guard,
+		const QString &text,
+		Fn<void(not_null<PeerData*>)> done) {
+	const auto parsed = ParseGroupLink(text.trimmed().toStdString());
+	if (!parsed.ok) {
+		controller->showToast(u"群链接无法识别"_q);
+		return;
+	}
+	const auto accept = [=](not_null<PeerData*> peer) {
+		if (!peer->isChat() && !peer->isMegagroup()) {
+			controller->showToast(u"请添加群，不是频道或用户"_q);
+			return;
+		}
+		done(peer);
+	};
+	if (!parsed.username.empty()) {
+		session->api().request(MTPcontacts_ResolveUsername(
+			MTP_flags(0),
+			MTP_string(QString::fromStdString(NormalizeUsername(parsed.username))),
+			MTP_string()
+		)).done(crl::guard(guard, [=](const MTPcontacts_ResolvedPeer &result) {
+			const auto &data = result.data();
+			session->data().processUsers(data.vusers());
+			session->data().processChats(data.vchats());
+			const auto peer = session->data().peerLoaded(peerFromMTP(data.vpeer()));
+			if (!peer) {
+				controller->showToast(u"没能打开这个群链接"_q);
+				return;
+			}
+			accept(peer);
+		})).fail(crl::guard(guard, [=] {
+			controller->showToast(u"没能打开这个群链接"_q);
+		})).send();
+		return;
+	}
+	const auto peerId = peerFromChannel(ChannelId{ parsed.privateId });
+	if (const auto peer = session->data().peerLoaded(peerId)) {
+		accept(peer);
+		return;
+	}
+	controller->showToast(u"请先在对话列表里打开过这个群"_q);
 }
 
 void FillEditor(
@@ -256,6 +265,14 @@ void FillEditor(
 	const auto relay = Controller::TryGet(&controller->session());
 	if (!relay) {
 		return;
+	}
+	if (fields.sources.empty() && fields.sourcePeerId) {
+		fields.sources.push_back(SourceFields{
+			.peerId = fields.sourcePeerId,
+			.title = fields.sourceTitle,
+			.username = fields.sourceLinkUsername,
+			.linkId = fields.sourceLinkId,
+		});
 	}
 	if (fields.targets.empty() && fields.targetPeerId) {
 		fields.targets.push_back(TargetFields{
@@ -270,8 +287,6 @@ void FillEditor(
 		fields.startTime = QDateTime::currentSecsSinceEpoch();
 	}
 	const auto draft = layout->lifetime().make_state<RuleFields>(std::move(fields));
-	const auto sourceText = layout->lifetime().make_state<rpl::variable<QString>>(
-		PeerLabel(draft->sourceTitle));
 	const auto userText = layout->lifetime().make_state<rpl::variable<QString>>(
 		UserLabel(*draft));
 	const auto startText = layout->lifetime().make_state<rpl::variable<QString>>(
@@ -285,19 +300,62 @@ void FillEditor(
 			rpl::single(u"来源群"_q),
 			st::boxDividerLabel),
 		st::boxRowPadding);
+	const auto sourceField = layout->add(
+		object_ptr<Ui::InputField>(
+			layout,
+			st::windowFilterNameInput,
+			Ui::InputField::Mode::SingleLine,
+			rpl::single(u"输入群链接"_q)),
+		st::boxRowPadding);
+	const auto sourcesHost = layout->add(object_ptr<RowList>(layout));
+	const auto rebuildSources = layout->lifetime().make_state<Fn<void()>>();
+	*rebuildSources = [=] {
+		sourcesHost->clearRows();
+		for (auto index = 0; index < int(draft->sources.size()); ++index) {
+			const auto title = draft->sources[index].title.empty()
+				? u"来源群"_q
+				: QString::fromStdString(draft->sources[index].title);
+			AddButtonWithIcon(
+				sourcesHost,
+				rpl::single(title),
+				st::settingsButton,
+				{ &st::menuIconGroups }
+			)->setClickedCallback([=] {
+				if (index < int(draft->sources.size())) {
+					draft->sources.erase(draft->sources.begin() + index);
+				}
+				crl::on_main(layout, [=] { (*rebuildSources)(); });
+			});
+		}
+	};
+	const auto addSource = [=] {
+		ResolveGroupLink(controller, session, layout, sourceField->getLastText(), [=](
+				not_null<PeerData*> peer) {
+			for (const auto &source : draft->sources) {
+				if (source.peerId == peer->id.value) {
+					controller->showToast(u"这个来源群已经加过了"_q);
+					return;
+				}
+			}
+			auto added = SourceFields();
+			added.peerId = peer->id.value;
+			added.title = peer->name().toStdString();
+			added.username = NormalizeUsername(peer->username().toStdString());
+			if (peer->isChannel()) {
+				added.linkId = peerToChannel(peer->id).bare;
+			}
+			draft->sources.push_back(std::move(added));
+			sourceField->setText(QString());
+			(*rebuildSources)();
+		});
+	};
 	AddButtonWithIcon(
 		layout,
-		sourceText->value(),
+		rpl::single(u"添加"_q),
 		st::settingsButton,
-		{ &st::menuIconGroups }
-	)->setClickedCallback([=] {
-		PickGroup(show, session, [=](not_null<PeerData*> peer) {
-			draft->sourcePeerId = peer->id.value;
-			draft->sourceTitle = peer->name().toStdString();
-			RememberSourceLink(*draft, peer);
-			*sourceText = QString::fromStdString(draft->sourceTitle);
-		}, u"选择来源群"_q);
-	});
+		{ &st::menuIconAdd }
+	)->setClickedCallback(addSource);
+	(*rebuildSources)();
 
 	layout->add(
 		object_ptr<Ui::FlatLabel>(
@@ -319,10 +377,13 @@ void FillEditor(
 		st::settingsButton,
 		{ &st::menuIconProfile }
 	)->setClickedCallback([=] {
+		const auto sourceId = draft->sources.empty()
+			? draft->sourcePeerId
+			: draft->sources.front().peerId;
 		const auto peer = session->data().peerLoaded(
-			PeerId(PeerIdHelper{ draft->sourcePeerId }));
+			PeerId(PeerIdHelper{ sourceId }));
 		if (!peer) {
-			controller->showToast(u"请先选择来源群"_q);
+			controller->showToast(u"请先添加来源群"_q);
 			return;
 		}
 		const auto holder = std::make_shared<QPointer<Ui::BoxContent>>();
@@ -356,6 +417,13 @@ void FillEditor(
 			layout,
 			rpl::single(u"目标群"_q),
 			st::boxDividerLabel),
+		st::boxRowPadding);
+	const auto targetField = layout->add(
+		object_ptr<Ui::InputField>(
+			layout,
+			st::windowFilterNameInput,
+			Ui::InputField::Mode::SingleLine,
+			rpl::single(u"输入群链接"_q)),
 		st::boxRowPadding);
 	const auto targetsHost = layout->add(object_ptr<RowList>(layout));
 	const auto rebuildTargets = layout->lifetime().make_state<Fn<void()>>();
@@ -414,32 +482,40 @@ void FillEditor(
 				crl::on_main(layout, [=] { (*rebuildTargets)(); });
 			});
 		}
-		AddButtonWithIcon(
-			targetsHost,
-			rpl::single(u"选择目标群"_q),
-			st::settingsButton,
-			{ &st::menuIconAdd }
-		)->setClickedCallback([=] {
-			PickGroup(show, session, [=](not_null<PeerData*> peer) {
-				if (peer->id.value == draft->sourcePeerId) {
+	};
+	AddButtonWithIcon(
+		layout,
+		rpl::single(u"添加"_q),
+		st::settingsButton,
+		{ &st::menuIconAdd }
+	)->setClickedCallback([=] {
+		ResolveGroupLink(controller, session, layout, targetField->getLastText(), [=](
+				not_null<PeerData*> peer) {
+			for (const auto &source : draft->sources) {
+				if (source.peerId == peer->id.value) {
 					controller->showToast(u"来源群不能作为目标群"_q);
 					return;
 				}
-				for (const auto &target : draft->targets) {
-					if (target.peerId == peer->id.value) {
-						controller->showToast(u"这个目标群已经加过了"_q);
-						return;
-					}
+			}
+			for (const auto &target : draft->targets) {
+				if (target.peerId == peer->id.value) {
+					controller->showToast(u"这个目标群已经加过了"_q);
+					return;
 				}
-				auto added = TargetFields();
-				added.peerId = peer->id.value;
-				added.title = peer->name().toStdString();
-				added.isForum = peer->isForum();
-				draft->targets.push_back(std::move(added));
-				crl::on_main(layout, [=] { (*rebuildTargets)(); });
-			}, u"选择目标群"_q);
+			}
+			auto added = TargetFields();
+			added.peerId = peer->id.value;
+			added.title = peer->name().toStdString();
+			added.isForum = peer->isForum();
+			const auto forum = added.isForum;
+			draft->targets.push_back(std::move(added));
+			targetField->setText(QString());
+			if (forum) {
+				controller->showToast(u"这个群有话题，请点标签选择话题"_q);
+			}
+			(*rebuildTargets)();
 		});
-	};
+	});
 	(*rebuildTargets)();
 
 	layout->add(
@@ -632,11 +708,16 @@ void FillEditor(
 	save->setClickedCallback([=] {
 		ApplyUserText(*draft, userField->getLastText());
 		draft->startMessageLink = linkField->getLastText().trimmed().toStdString();
-		if (draft->startMode == StartMode::ByMessage) {
+		for (auto &source : draft->sources) {
 			const auto peer = session->data().peerLoaded(
-				PeerId(PeerIdHelper{ draft->sourcePeerId }));
-			if (peer) {
-				RememberSourceLink(*draft, peer);
+				PeerId(PeerIdHelper{ source.peerId }));
+			if (!peer) {
+				continue;
+			}
+			source.title = peer->name().toStdString();
+			source.username = NormalizeUsername(peer->username().toStdString());
+			if (peer->isChannel()) {
+				source.linkId = peerToChannel(peer->id).bare;
 			}
 		}
 		auto secondsOk = false;

@@ -72,6 +72,7 @@ using json = nlohmann::json;
 
 [[nodiscard]] PendingItem ReadPending(const json &node) {
 	return PendingItem{
+		.sourcePeerId = ReadU64(node, "source"),
 		.messageId = ReadU64(node, "id"),
 		.date = node.value("date", std::int64_t(0)),
 		.groupedId = ReadU64(node, "group"),
@@ -82,6 +83,7 @@ using json = nlohmann::json;
 
 [[nodiscard]] json WritePending(const PendingItem &item) {
 	return json{
+		{ "source", U64(item.sourcePeerId) },
 		{ "id", U64(item.messageId) },
 		{ "date", item.date },
 		{ "group", U64(item.groupedId) },
@@ -207,7 +209,7 @@ void ReadTargetProgress(TargetState &target, const json &node) {
 		}
 		for (const auto &itemNode : list) {
 			auto item = ReadPending(itemNode);
-			if (item.messageId && !AlreadyQueued(target, item.messageId)) {
+			if (item.messageId && !AlreadyQueued(target, item.sourcePeerId, item.messageId)) {
 				InsertPending(target, item);
 			}
 		}
@@ -548,8 +550,15 @@ void Controller::pump() {
 		} else if (action.kind == StepKind::Idle) {
 			continue;
 		}
+		const auto sourceIndex = (action.sourceIndex >= 0
+			&& action.sourceIndex < int(state.sources.size()))
+			? action.sourceIndex
+			: 0;
+		const auto sourceId = state.sources.empty()
+			? state.fields.sourcePeerId
+			: state.sources[sourceIndex].fields.peerId;
 		const auto source = _session->data().peerLoaded(
-			PeerId(PeerIdHelper{ state.fields.sourcePeerId }));
+			PeerId(PeerIdHelper{ sourceId }));
 		if (action.kind == StepKind::Scan) {
 			if (!source) {
 				waitMs = waitMs ? std::min(waitMs, 2000) : 2000;
@@ -557,7 +566,10 @@ void Controller::pump() {
 			}
 			_cursor = (index + 1) % count;
 			const auto ruleId = state.fields.id;
-			const auto offsetId = int(state.scanOffsetId);
+			const auto scanSourceId = sourceId;
+			const auto offsetId = int(state.sources.empty()
+				? state.scanOffsetId
+				: state.sources[sourceIndex].scanOffsetId);
 			_requestId = _session->api().request(MTPmessages_GetHistory(
 				source->input(),
 				MTP_int(offsetId),
@@ -571,14 +583,14 @@ void Controller::pump() {
 				_requestId = 0;
 				const auto rule = find(ruleId);
 				const auto loaded = _session->data().peerLoaded(
-					PeerId(PeerIdHelper{ rule ? rule->fields.sourcePeerId : 0 }));
+					PeerId(PeerIdHelper{ scanSourceId }));
 				if (rule && loaded) {
 					const auto page = ParsePage(_session, loaded, result);
 					if (!page.recognized) {
 						rule->lastError = "历史读取失败";
 						rule->retryAtMs = NowMs() + 5000;
 					} else {
-						ApplyHistoryPage(*rule, page.rows, page.noMore);
+						ApplyHistoryPage(*rule, sourceIndex, page.rows, page.noMore);
 					}
 					bumpProgress();
 					saveNow();
@@ -603,7 +615,12 @@ void Controller::pump() {
 			continue;
 		}
 		const auto targetFields = state.targets[action.targetIndex].fields;
-		if (!source) {
+		const auto forwardFromId = action.sourcePeerId
+			? action.sourcePeerId
+			: sourceId;
+		const auto forwardFrom = _session->data().peerLoaded(
+			PeerId(PeerIdHelper{ forwardFromId }));
+		if (!forwardFrom) {
 			UndoTake(state, action.targetIndex);
 			waitMs = waitMs ? std::min(waitMs, 2000) : 2000;
 			continue;
@@ -640,7 +657,7 @@ void Controller::pump() {
 		const auto topMsgId = useTopic ? topicRoot : 0;
 		_requestId = _session->api().request(MTPmessages_ForwardMessages(
 			MTP_flags(flags),
-			source->input(),
+			forwardFrom->input(),
 			MTP_vector<MTPint>(ids),
 			MTP_vector<MTPlong>(randomIds),
 			targetPeer->input(),
@@ -752,6 +769,7 @@ void Controller::load() {
 			fields.startTime = node.value("startTime", std::int64_t(0));
 			fields.startMessageId = ReadU64(node, "startMessageId");
 			fields.startMessageLink = node.value("startMessageLink", std::string());
+			fields.startSourcePeerId = ReadU64(node, "startSourcePeerId");
 			fields.sourceLinkId = ReadU64(node, "sourceLinkId");
 			fields.sourceLinkUsername = node.value("sourceLinkUsername", std::string());
 			fields.intervalMode = (node.value("intervalMode", 0) == int(IntervalMode::Custom))
@@ -769,6 +787,33 @@ void Controller::load() {
 			state.scanOffsetId = ReadU64(node, "scanOffsetId");
 			state.lastError = node.value("lastError", std::string());
 			state.retryAtMs = node.value("retryAtMs", std::int64_t(0));
+			if (node.contains("sources") && node["sources"].is_array()) {
+				for (const auto &sourceNode : node["sources"]) {
+					auto source = SourceState();
+					source.fields.peerId = ReadU64(sourceNode, "peerId");
+					source.fields.title = sourceNode.value("title", std::string());
+					source.fields.username = sourceNode.value("username", std::string());
+					source.fields.linkId = ReadU64(sourceNode, "linkId");
+					source.scanFinished = sourceNode.value("scanFinished", false);
+					source.scanOffsetId = ReadU64(sourceNode, "scanOffsetId");
+					if (source.fields.peerId) {
+						state.sources.push_back(std::move(source));
+					}
+				}
+			}
+			if (state.sources.empty() && fields.sourcePeerId) {
+				auto source = SourceState();
+				source.fields.peerId = fields.sourcePeerId;
+				source.fields.title = fields.sourceTitle;
+				source.fields.username = fields.sourceLinkUsername;
+				source.fields.linkId = fields.sourceLinkId;
+				source.scanFinished = node.value("scanFinished", false);
+				source.scanOffsetId = ReadU64(node, "scanOffsetId");
+				state.sources.push_back(std::move(source));
+			}
+			for (const auto &source : state.sources) {
+				fields.sources.push_back(source.fields);
+			}
 			const auto storedTargets = node.contains("targets")
 				&& node["targets"].is_array()
 				&& !node["targets"].empty();
@@ -798,7 +843,21 @@ void Controller::load() {
 			for (const auto &target : state.targets) {
 				fields.targets.push_back(target.fields);
 			}
+			MirrorSources(fields);
 			MirrorTargets(fields);
+			const auto fallbackSource = fields.sourcePeerId;
+			for (auto &target : state.targets) {
+				for (auto &item : target.pending) {
+					if (!item.sourcePeerId) {
+						item.sourcePeerId = fallbackSource;
+					}
+				}
+				for (auto &item : target.inFlight) {
+					if (!item.sourcePeerId) {
+						item.sourcePeerId = fallbackSource;
+					}
+				}
+			}
 			if (fields.id) {
 				_rules.push_back(std::move(state));
 			}
@@ -824,6 +883,17 @@ void Controller::saveNow() {
 	auto rules = json::array();
 	for (const auto &state : _rules) {
 		const auto &fields = state.fields;
+		auto sources = json::array();
+		for (const auto &source : state.sources) {
+			sources.push_back({
+				{ "peerId", U64(source.fields.peerId) },
+				{ "title", source.fields.title },
+				{ "username", source.fields.username },
+				{ "linkId", U64(source.fields.linkId) },
+				{ "scanFinished", source.scanFinished },
+				{ "scanOffsetId", U64(source.scanOffsetId) },
+			});
+		}
 		auto targets = json::array();
 		for (const auto &target : state.targets) {
 			targets.push_back(WriteTarget(target));
@@ -841,6 +911,7 @@ void Controller::saveNow() {
 			{ "startTime", fields.startTime },
 			{ "startMessageId", U64(fields.startMessageId) },
 			{ "startMessageLink", fields.startMessageLink },
+			{ "startSourcePeerId", U64(fields.startSourcePeerId) },
 			{ "sourceLinkId", U64(fields.sourceLinkId) },
 			{ "sourceLinkUsername", fields.sourceLinkUsername },
 			{ "intervalMode", int(fields.intervalMode) },
@@ -854,6 +925,7 @@ void Controller::saveNow() {
 			{ "scanOffsetId", U64(state.scanOffsetId) },
 			{ "lastError", state.lastError },
 			{ "retryAtMs", state.retryAtMs },
+			{ "sources", std::move(sources) },
 			{ "targets", std::move(targets) },
 		});
 	}

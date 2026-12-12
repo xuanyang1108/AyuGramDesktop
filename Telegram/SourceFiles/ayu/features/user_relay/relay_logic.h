@@ -53,6 +53,13 @@ enum class StepKind : std::uint8_t {
 	Send,
 };
 
+struct SourceFields {
+	std::uint64_t peerId = 0;
+	std::string title;
+	std::string username;
+	std::uint64_t linkId = 0;
+};
+
 struct TargetFields {
 	std::uint64_t peerId = 0;
 	std::int32_t topicId = 0;
@@ -83,6 +90,8 @@ struct RuleFields {
 	std::string sourceUserTitle;
 	std::string targetTitle;
 	std::string targetTopicTitle;
+	std::uint64_t startSourcePeerId = 0;
+	std::vector<SourceFields> sources;
 	std::vector<TargetFields> targets;
 };
 
@@ -119,6 +128,13 @@ struct ParsedMessageLink {
 	std::int32_t topicId = 0;
 };
 
+struct ParsedGroupLink {
+	bool ok = false;
+	bool privateLink = false;
+	std::string username;
+	std::uint64_t privateId = 0;
+};
+
 struct Decision {
 	bool accept = false;
 	SkipReason reason = SkipReason::Accept;
@@ -126,6 +142,7 @@ struct Decision {
 };
 
 struct PendingItem {
+	std::uint64_t sourcePeerId = 0;
 	std::uint64_t messageId = 0;
 	std::int64_t date = 0;
 	std::uint64_t groupedId = 0;
@@ -133,11 +150,18 @@ struct PendingItem {
 	std::int64_t queuedAtMs = 0;
 };
 
+struct SourceState {
+	SourceFields fields;
+	bool scanFinished = false;
+	std::uint64_t scanOffsetId = 0;
+};
+
 struct TargetState {
 	TargetFields fields;
 	std::vector<PendingItem> pending;
 	std::vector<PendingItem> inFlight;
 	std::unordered_set<std::uint64_t> handled;
+	std::unordered_set<std::uint64_t> handledSources;
 	std::int64_t forwardedCount = 0;
 	std::int64_t skippedCount = 0;
 	std::string lastError;
@@ -150,6 +174,7 @@ struct RuleState {
 	RuleFields fields;
 	bool scanFinished = false;
 	std::uint64_t scanOffsetId = 0;
+	std::vector<SourceState> sources;
 	std::vector<TargetState> targets;
 	std::string lastError;
 	std::int64_t retryAtMs = 0;
@@ -169,18 +194,22 @@ struct SendBatch {
 struct Step {
 	StepKind kind = StepKind::Idle;
 	int waitMs = 0;
+	int sourceIndex = 0;
+	std::uint64_t sourcePeerId = 0;
 	int targetIndex = -1;
 	SendBatch batch;
 };
 
 [[nodiscard]] std::string NormalizeUsername(std::string username);
 [[nodiscard]] ParsedMessageLink ParseMessageLink(std::string text);
+[[nodiscard]] ParsedGroupLink ParseGroupLink(std::string text);
 [[nodiscard]] bool SameSourceUser(
 	const RuleFields &left,
 	const RuleFields &right);
 [[nodiscard]] bool TargetsOverlap(
 	const RuleFields &left,
 	const RuleFields &right);
+void MirrorSources(RuleFields &fields);
 void MirrorTargets(RuleFields &fields);
 [[nodiscard]] std::string PrepareRule(RuleFields &fields);
 [[nodiscard]] std::string Validate(const RuleFields &fields);
@@ -191,9 +220,15 @@ void MirrorTargets(RuleFields &fields);
 
 [[nodiscard]] bool AlreadyQueued(
 	const TargetState &target,
+	std::uint64_t sourcePeerId,
 	std::uint64_t messageId);
 void InsertPending(TargetState &target, PendingItem item);
 bool EnqueueLive(RuleState &state, const MessageView &message, std::int64_t nowMs);
+PageResult ApplyHistoryPage(
+	RuleState &state,
+	int sourceIndex,
+	const std::vector<HistoryRow> &newestFirst,
+	bool noMorePages);
 PageResult ApplyHistoryPage(
 	RuleState &state,
 	const std::vector<HistoryRow> &newestFirst,

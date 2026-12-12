@@ -74,6 +74,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/ui/settings/settings_user_relay.h"
 #include "boxes/peers/edit_participants_box.h"
 #include "data/data_chat_filters.h"
 #include "history/admin_log/history_admin_log_section.h"
@@ -138,6 +139,7 @@ TopBarWidget::TopBarWidget(
 , _search(this, st::topBarSearch)
 , _infoToggle(this, st::topBarInfo)
 , _menuToggle(this, st::topBarMenuToggle)
+, _relayToggle(this, st::topBarRelay)
 , _recentActions(this, st::topBarRecentActions)
 , _admins(this, st::topBarAdmins)
 , _titlePeerText(st::windowMinWidth / 3)
@@ -173,6 +175,9 @@ TopBarWidget::TopBarWidget(
 	});
 	_groupCall->setClickedCallback([=] { groupCall(); });
 	_menuToggle->addClickHandler([=](auto) { showPeerMenu(); });
+	_relayToggle->setClickedCallback([=] {
+		Settings::OpenAyuUserRelayPanel(_controller);
+	});
 	_menuToggle->setAcceptBoth(true, true);
 	_infoToggle->setClickedCallback([=] { toggleInfoSection(); });
 
@@ -298,6 +303,7 @@ TopBarWidget::TopBarWidget(
 	_search->setAccessibleName(tr::lng_shortcuts_search(tr::now));
 	_infoToggle->setAccessibleName(tr::lng_settings_section_info(tr::now));
 	_menuToggle->setAccessibleName(tr::lng_chat_menu(tr::now));
+	_relayToggle->setAccessibleName(u"设置转发"_q);
 	_back->setAccessibleName(tr::lng_go_back(tr::now));
 	_cancelChoose->setAccessibleName(tr::lng_cancel(tr::now));
 }
@@ -1312,6 +1318,10 @@ void TopBarWidget::updateControlsGeometry() {
 	}
 
 	_rightTaken = 0;
+	_relayToggle->moveToRight(_rightTaken, otherButtonsTop);
+	if (!_relayToggle->isHidden()) {
+		_rightTaken += _relayToggle->width() + st::topBarSkip;
+	}
 	_menuToggle->moveToRight(_rightTaken, otherButtonsTop);
 	if (_menuToggle->isHidden()) {
 		_rightTaken += (_menuToggle->width() - _search->width());
@@ -1449,6 +1459,10 @@ void TopBarWidget::updateControlsVisibility() {
 		updateSearchJumpToDateVisibility();
 	}
 	_menuToggle->setVisible(hasMenu
+		&& !_chooseForReportReason
+		&& (_narrowRatio < 1.));
+	_relayToggle->setVisible(hasMenu
+		&& !showSelectedState()
 		&& !_chooseForReportReason
 		&& (_narrowRatio < 1.));
 	_infoToggle->setVisible(hasInfo
