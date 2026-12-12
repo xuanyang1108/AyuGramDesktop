@@ -317,6 +317,10 @@ void Entry::notifyUnreadStateChange(const UnreadState &wasState) {
 				}
 			}
 		}
+	} else if (const auto topic = asTopic()) {
+		session().changes().topicUpdated(
+			topic,
+			Data::TopicUpdate::Flag::UnreadView);
 	} else if (const auto sublist = asSublist()) {
 		session().changes().sublistUpdated(
 			sublist,

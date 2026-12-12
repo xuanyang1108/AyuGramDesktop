@@ -11,7 +11,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/flat_set.h"
 #include "base/weak_ptr.h"
 #include "core/application.h"
+#include "data/data_changes.h"
 #include "data/data_channel.h"
+#include "data/data_forum_topic.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -91,10 +93,27 @@ constexpr auto kMaxEntries = 300;
 	return candidate;
 }
 
-[[nodiscard]] bool SameMessage(const Entry &entry, const Entry &other) {
-	return entry.sessionId == other.sessionId
-		&& entry.peerId == other.peerId
-		&& entry.msgId == other.msgId;
+void SyncHead(Entry &entry) {
+	std::sort(
+		entry.messages.begin(),
+		entry.messages.end(),
+		[](const TrackedMessage &a, const TrackedMessage &b) {
+			if (a.date != b.date) {
+				return a.date > b.date;
+			}
+			return a.id > b.id;
+		});
+	entry.msgId = entry.messages.front().id;
+	entry.date = entry.messages.front().date;
+	entry.unread = int(entry.messages.size());
+}
+
+[[nodiscard]] bool StillUnread(
+		not_null<History*> history,
+		MsgId id) {
+	const auto item = history->session().data().message(
+		FullMsgId(history->peer->id, id));
+	return item && item->unread(item->notificationThread());
 }
 
 } // namespace
@@ -160,6 +179,17 @@ void Store::watchSession(not_null<Main::Session*> session) {
 	) | rpl::on_next([=](not_null<HistoryItem*> item) {
 		refresh(item);
 	}, session->lifetime());
+	// WHY: reading a chat updates the history, not each message.
+	session->changes().historyUpdates(
+		Data::HistoryUpdate::Flag::UnreadView
+	) | rpl::on_next([=](const Data::HistoryUpdate &update) {
+		recheckUnread(sessionId, update.history);
+	}, session->lifetime());
+	session->changes().topicUpdates(
+		Data::TopicUpdate::Flag::UnreadView
+	) | rpl::on_next([=](const Data::TopicUpdate &update) {
+		recheckUnread(sessionId, update.topic->history());
+	}, session->lifetime());
 	session->lifetime().add([=] {
 		_watchedSessions.remove(sessionId);
 		dropSession(sessionId);
@@ -175,36 +205,39 @@ void Store::ingest(not_null<HistoryItem*> item) {
 		return;
 	}
 	const auto history = item->history();
-	auto entry = Entry{
-		.sessionId = history->session().uniqueId(),
-		.peerId = history->peer->id,
-		.msgId = item->id,
-		.date = item->date(),
-		.mention = (kind == Kind::Mention),
-	};
-	const auto existing = std::find_if(
-		_entries.begin(),
-		_entries.end(),
-		[&](const Entry &row) { return SameMessage(row, entry); });
-	if (existing != _entries.end()) {
-		existing->mention = entry.mention;
-		existing->date = entry.date;
-		scheduleNotify();
+	if (!item->unread(item->notificationThread())) {
 		return;
 	}
-	const auto place = std::find_if(
+	const auto sessionId = history->session().uniqueId();
+	const auto peerId = history->peer->id;
+	auto row = std::find_if(
 		_entries.begin(),
 		_entries.end(),
-		[&](const Entry &row) {
-			if (row.date != entry.date) {
-				return row.date < entry.date;
-			}
-			return row.msgId < entry.msgId;
+		[&](const Entry &entry) {
+			return entry.sessionId == sessionId && entry.peerId == peerId;
 		});
-	_entries.insert(place, entry);
-	if (int(_entries.size()) > kMaxEntries) {
-		_entries.pop_back();
+	if (row == _entries.end()) {
+		_entries.push_back({
+			.sessionId = sessionId,
+			.peerId = peerId,
+			.mention = (kind == Kind::Mention),
+		});
+		row = _entries.end() - 1;
 	}
+	const auto message = std::find_if(
+		row->messages.begin(),
+		row->messages.end(),
+		[&](const TrackedMessage &tracked) {
+			return tracked.id == item->id;
+		});
+	if (message == row->messages.end()) {
+		row->messages.push_back({ item->id, item->date() });
+	} else {
+		message->date = item->date();
+	}
+	SyncHead(*row);
+	sortEntries();
+	trimMessages();
 	scheduleNotify();
 }
 
@@ -213,14 +246,27 @@ void Store::remove(uint64 sessionId, FullMsgId id) {
 		_entries.begin(),
 		_entries.end(),
 		[&](const Entry &entry) {
-			return entry.sessionId == sessionId
-				&& entry.peerId == id.peer
-				&& entry.msgId == id.msg;
+			return entry.sessionId == sessionId && entry.peerId == id.peer;
 		});
 	if (row == _entries.end()) {
 		return;
 	}
-	_entries.erase(row);
+	const auto message = std::find_if(
+		row->messages.begin(),
+		row->messages.end(),
+		[&](const TrackedMessage &tracked) {
+			return tracked.id == id.msg;
+		});
+	if (message == row->messages.end()) {
+		return;
+	}
+	row->messages.erase(message);
+	if (row->messages.empty()) {
+		_entries.erase(row);
+	} else {
+		SyncHead(*row);
+		sortEntries();
+	}
 	scheduleNotify();
 }
 
@@ -240,18 +286,88 @@ void Store::dropSession(uint64 sessionId) {
 }
 
 void Store::refresh(not_null<HistoryItem*> item) {
-	const auto sessionId = item->history()->session().uniqueId();
-	const auto id = item->fullId();
+	recheckUnread(
+		item->history()->session().uniqueId(),
+		item->history(),
+		item->id);
+}
+
+void Store::recheckUnread(
+		uint64 sessionId,
+		not_null<History*> history,
+		MsgId edited) {
 	const auto row = std::find_if(
 		_entries.begin(),
 		_entries.end(),
 		[&](const Entry &entry) {
 			return entry.sessionId == sessionId
-				&& entry.peerId == id.peer
-				&& entry.msgId == id.msg;
+				&& entry.peerId == history->peer->id;
 		});
-	if (row != _entries.end()) {
+	if (row == _entries.end()) {
+		return;
+	}
+	const auto before = row->messages.size();
+	const auto editedTracked = edited
+		&& std::any_of(
+			row->messages.begin(),
+			row->messages.end(),
+			[&](const TrackedMessage &message) {
+				return message.id == edited;
+			});
+	row->messages.erase(
+		std::remove_if(
+			row->messages.begin(),
+			row->messages.end(),
+			[&](const TrackedMessage &message) {
+				return !StillUnread(history, message.id);
+			}),
+		row->messages.end());
+	if (row->messages.empty()) {
+		_entries.erase(row);
 		scheduleNotify();
+		return;
+	}
+	if (row->messages.size() != before) {
+		SyncHead(*row);
+		sortEntries();
+		scheduleNotify();
+		return;
+	}
+	if (editedTracked) {
+		scheduleNotify();
+	}
+}
+
+void Store::sortEntries() {
+	std::sort(
+		_entries.begin(),
+		_entries.end(),
+		[](const Entry &a, const Entry &b) {
+			if (a.date != b.date) {
+				return a.date > b.date;
+			}
+			return a.msgId > b.msgId;
+		});
+}
+
+void Store::trimMessages() {
+	auto count = 0;
+	for (const auto &entry : _entries) {
+		count += int(entry.messages.size());
+	}
+	while (count > kMaxEntries && !_entries.empty()) {
+		auto &oldest = _entries.back();
+		if (oldest.messages.empty()) {
+			_entries.pop_back();
+			continue;
+		}
+		oldest.messages.pop_back();
+		--count;
+		if (oldest.messages.empty()) {
+			_entries.pop_back();
+		} else {
+			SyncHead(oldest);
+		}
 	}
 }
 

@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "mainwidget.h"
 #include "ui/painter.h"
+#include "ui/unread_badge_paint.h"
 #include "ui/userpic_view.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/text/format_values.h"
@@ -80,7 +81,7 @@ protected:
 			return;
 		}
 		if (_rows.empty()) {
-			paintNote(p, u"暂无新消息"_q);
+			paintNote(p, u"暂无未读信息"_q);
 			return;
 		}
 		const auto rowHeight = st::defaultDialogRow.height;
@@ -212,11 +213,23 @@ private:
 			+ (st::inboxSummaryTagPadY * 2);
 		const auto timeWidth = st::dialogsDateFont->width(timeText);
 		const auto timeLeft = rightLimit - timeWidth;
+		auto badgeStyle = Ui::UnreadBadgeStyle();
+		badgeStyle.align = style::al_left;
+		const auto badgeText = (row.unread > 0)
+			? QString::number(row.unread)
+			: QString();
+		const auto badgeSize = badgeText.isEmpty()
+			? QSize()
+			: Ui::CountUnreadBadgeSize(badgeText, badgeStyle);
+		const auto badgeExtra = badgeText.isEmpty()
+			? 0
+			: (st::inboxSummaryBadgeSkip + badgeSize.width());
 		auto nameAvailable = timeLeft
 			- st::dialogsDateSkip
 			- nameLeft
 			- st::inboxSummaryTagSkip
-			- tagWidth;
+			- tagWidth
+			- badgeExtra;
 		if (nameAvailable < 0) {
 			nameAvailable = 0;
 		}
@@ -250,6 +263,18 @@ private:
 				+ st::inboxSummaryTagPadY
 				+ st::inboxSummaryTagFont->ascent,
 			tagText);
+		if (!badgeText.isEmpty()) {
+			const auto badgeLeft = tagRect.right()
+				+ st::inboxSummaryBadgeSkip;
+			const auto badgeTop = nameTop
+				+ ((st::semiboldFont->height - badgeSize.height()) / 2);
+			Ui::PaintUnreadBadge(
+				p,
+				badgeText,
+				badgeLeft,
+				badgeTop,
+				badgeStyle);
+		}
 		p.setPen(st::dialogsDateFg);
 		p.setFont(st::dialogsDateFont);
 		p.drawText(
@@ -388,7 +413,7 @@ void Panel::paintEvent(QPaintEvent *e) {
 	p.drawText(
 		st::inboxSummaryTitleLeft,
 		st::inboxSummaryTitleTop + st::inboxSummaryTitleFont->ascent,
-		u"新消息汇总"_q);
+		u"未读信息"_q);
 	const auto header = headerHeight();
 	p.fillRect(
 		0,

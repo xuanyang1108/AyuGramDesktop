@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <vector>
 
+class History;
 class HistoryItem;
 
 namespace Main {
@@ -26,12 +27,19 @@ class Session;
 
 namespace Ayu::InboxSummary {
 
+struct TrackedMessage {
+	MsgId id = 0;
+	TimeId date = 0;
+};
+
 struct Entry {
 	uint64 sessionId = 0;
 	PeerId peerId = 0;
 	MsgId msgId = 0;
 	TimeId date = 0;
+	int unread = 0;
 	bool mention = false;
+	std::vector<TrackedMessage> messages;
 };
 
 class Store final : public base::has_weak_ptr {
@@ -50,6 +58,12 @@ private:
 	void remove(uint64 sessionId, FullMsgId id);
 	void dropSession(uint64 sessionId);
 	void refresh(not_null<HistoryItem*> item);
+	void recheckUnread(
+		uint64 sessionId,
+		not_null<History*> history,
+		MsgId edited = {});
+	void sortEntries();
+	void trimMessages();
 	void scheduleNotify();
 
 	std::vector<Entry> _entries;

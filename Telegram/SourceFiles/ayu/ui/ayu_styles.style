@@ -140,3 +140,10 @@ inboxSummaryPrivateTagBg: windowBgActive;
 inboxSummaryPrivateTagFg: windowFgActive;
 inboxSummaryMentionTagBg: historyPeer8NameFg;
 inboxSummaryMentionTagFg: windowFgActive;
+inboxSummaryBadgeSkip: 4px;
+
+inboxAccountPhoto: 32px;
+inboxAccountGap: 6px;
+inboxAccountSkip: 8px;
+inboxAccountNameMax: 96px;
+inboxAccountSearchMin: 120px;

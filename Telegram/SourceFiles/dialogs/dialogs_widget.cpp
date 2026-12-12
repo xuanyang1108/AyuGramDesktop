@@ -49,6 +49,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/jump_down_button.h"
 #include "ui/controls/swipe_handler.h"
 #include "ui/painter.h"
+#include "ui/rp_widget.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
 #include "ui/ui_utility.h"
@@ -112,6 +113,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "base/platform/base_platform_haptic.h"
+#include "styles/style_ayu_styles.h"
 
 
 namespace Dialogs {
@@ -872,6 +874,7 @@ Widget::Widget(
 
 	setupFrozenAccountBar();
 	setupTopBarSuggestions();
+	setupActiveAccount();
 #ifdef _DEBUG
 	setupTopBarSuggestionTestHotkeys();
 #endif // _DEBUG
@@ -4639,6 +4642,62 @@ void Widget::updateSearchFromVisibility(bool fast) {
 	}
 }
 
+void Widget::setupActiveAccount() {
+	if (_layout != Layout::Main) {
+		return;
+	}
+	_activeAccount.create(_searchControls);
+	_activeAccount->paintRequest(
+	) | rpl::on_next([=](QRect) {
+		paintActiveAccount();
+	}, _activeAccount->lifetime());
+	session().changes().peerUpdates(
+		session().user(),
+		Data::PeerUpdate::Flag::Name | Data::PeerUpdate::Flag::Photo
+	) | rpl::on_next([=] {
+		updateControlsGeometry();
+		_activeAccount->update();
+	}, lifetime());
+	updateControlsGeometry();
+}
+
+void Widget::paintActiveAccount() {
+	auto p = Painter(_activeAccount);
+	const auto user = session().user();
+	const auto photo = st::inboxAccountPhoto;
+	user->paintUserpicLeft(
+		p,
+		_activeAccountUserpic,
+		0,
+		0,
+		_activeAccount->width(),
+		photo);
+	const auto nameLeft = photo + st::inboxAccountGap;
+	const auto available = _activeAccount->width() - nameLeft;
+	if (available <= 0) {
+		return;
+	}
+	const auto name = st::semiboldFont->elided(user->name(), available);
+	p.setPen(st::dialogsNameFg);
+	p.setFont(st::semiboldFont);
+	const auto textTop = std::max(
+		(photo - st::semiboldFont->height) / 2,
+		0);
+	p.drawText(
+		nameLeft,
+		textTop + st::semiboldFont->ascent,
+		name);
+}
+
+int Widget::activeAccountWidth() const {
+	const auto name = st::semiboldFont->elided(
+		session().user()->name(),
+		st::inboxAccountNameMax);
+	return st::inboxAccountPhoto
+		+ st::inboxAccountGap
+		+ st::semiboldFont->width(name);
+}
+
 void Widget::updateControlsGeometry() {
 	if (width() < _narrowWidth) {
 		return;
@@ -4660,10 +4719,35 @@ void Widget::updateControlsGeometry() {
 		+ st::dialogsFilterPadding.x();
 	const auto filterRight = st::dialogsFilterSkip
 		+ st::dialogsFilterPadding.x();
-	const auto filterWidth = std::max(ratiow, smallw)
+	auto filterWidth = std::max(ratiow, smallw)
 		- filterLeft
 		- filterRight;
 	const auto filterAreaHeight = st::topBarHeight;
+	const auto menuEdge = filterLeft;
+	const auto showAccountChip = _activeAccount
+		&& !_subsectionTopBar
+		&& (narrowRatio <= 0.);
+	auto chipWidth = 0;
+	if (showAccountChip) {
+		const auto room = filterWidth - st::inboxAccountSearchMin;
+		if (room >= st::inboxAccountPhoto) {
+			chipWidth = std::min(activeAccountWidth(), room);
+		}
+	}
+	if (chipWidth > 0) {
+		const auto chipTop = (filterAreaHeight - st::inboxAccountPhoto) / 2;
+		_activeAccount->setGeometry(
+			filterLeft,
+			chipTop,
+			chipWidth,
+			st::inboxAccountPhoto);
+		_activeAccount->show();
+		_activeAccount->raise();
+		filterLeft += chipWidth + st::inboxAccountSkip;
+		filterWidth -= chipWidth + st::inboxAccountSkip;
+	} else if (_activeAccount) {
+		_activeAccount->hide();
+	}
 	_searchControls->setGeometry(0, filterAreaTop, ratiow, filterAreaHeight);
 	if (_subsectionTopBar) {
 		_subsectionTopBar->setGeometryWithNarrowRatio(
@@ -4688,7 +4772,7 @@ void Widget::updateControlsGeometry() {
 	_mainMenu.under->setGeometry(
 		0,
 		0,
-		filterLeft,
+		anim::interpolate(menuEdge, _narrowWidth, narrowRatio),
 		_mainMenu.toggle->y()
 			+ _mainMenu.toggle->height()
 			+ st::dialogsFilterPadding.y());
