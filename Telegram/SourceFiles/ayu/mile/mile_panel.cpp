@@ -32,6 +32,8 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonObject>
 #include <QtCore/QPointer>
 #include <QtGui/QDragEnterEvent>
 #include <QtGui/QDropEvent>
@@ -291,6 +293,42 @@ void EditNamed(
 			.name = title,
 			.text = text ? text->getLastText().trimmed() : QString(),
 			.enabled = true,
+		});
+		host.refresh();
+	});
+	AddNote(host.inner, u"点一条即可删除。"_q);
+}
+
+void EditButtons(
+		Host &host,
+		std::vector<TextButton> *rows,
+		const QString &textHolder,
+		const QString &urlHolder) {
+	auto index = 0;
+	for (const auto &row : *rows) {
+		const auto caption = row.url.isEmpty()
+			? row.text
+			: (row.text + u" → "_q + row.url);
+		AddNav(host.inner, caption, [=, &host] {
+			if (index >= 0 && index < int(rows->size())) {
+				rows->erase(rows->begin() + index);
+				host.refresh();
+			}
+		});
+		++index;
+	}
+	const auto text = AddLine(host.inner, textHolder, QString());
+	const auto url = urlHolder.isEmpty()
+		? nullptr
+		: AddLine(host.inner, urlHolder, QString()).get();
+	AddPrimary(host.inner, u"添加"_q, [=, &host] {
+		const auto title = text->getLastText().trimmed();
+		if (title.isEmpty()) {
+			return;
+		}
+		rows->push_back({
+			.text = title,
+			.url = url ? url->getLastText().trimmed() : QString(),
 		});
 		host.refresh();
 	});
@@ -818,7 +856,7 @@ void FillStart(Host &host) {
 		u"消息内容"_q,
 		host.config->startText);
 	AddMediaPicker(host, &host.config->startMedia);
-	EditNamed(
+	EditButtons(
 		host,
 		&host.config->startButtons,
 		u"按钮文字"_q,
