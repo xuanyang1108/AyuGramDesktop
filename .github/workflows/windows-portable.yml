@@ -84,6 +84,22 @@ jobs:
         with:
           python-version: "3.10"
 
+      - name: Use the MSYS diffutils package
+        shell: pwsh
+        working-directory: tdesktop
+        run: |
+          $path = "Telegram\build\prepare\prepare.py"
+          $text = [System.IO.File]::ReadAllText((Resolve-Path $path))
+          $old = "mingw-w64-x86_64-diffutils"
+          if (-not $text.Contains($old)) {
+            Write-Error "prepare.py no longer lists $old."
+            exit 1
+          }
+          $text = $text.Replace($old, "diffutils")
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          [System.IO.File]::WriteAllText((Resolve-Path $path), $text, $utf8)
+          Write-Host "Replaced $old with the msys diffutils package."
+
       - name: Build portable exe
         shell: cmd
         working-directory: tdesktop
