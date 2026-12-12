@@ -105,6 +105,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/features/forward/ayu_forward.h"
+#include "ayu/mile/mile_panel.h"
 
 
 namespace {
@@ -292,6 +293,8 @@ MainWidget::MainWidget(
 	if (_dialogs) {
 		setupConnectingWidget();
 	}
+	_milePanel.create(this, _controller);
+	_milePanel->hide();
 
 	_history->cancelRequests(
 	) | rpl::on_next([=] {
@@ -1910,6 +1913,65 @@ void MainWidget::updateColumnLayout() {
 	updateWindowAdaptiveLayout();
 }
 
+void MainWidget::toggleMileColumn() {
+	const auto peer = _history->peer();
+	const auto group = (peer && !peer->isUser()) ? peer : nullptr;
+	if (!_mileOpen) {
+		if (group) {
+			_milePeerId = group->id;
+		}
+		setMileColumnOpen(true);
+	} else if (group && group->id != _milePeerId) {
+		_milePeerId = group->id;
+		if (_milePanel) {
+			_milePanel->setPeer(group);
+		}
+	} else {
+		setMileColumnOpen(false);
+	}
+}
+
+void MainWidget::setMileColumnOpen(bool open) {
+	if (_mileOpen == open) {
+		return;
+	}
+	_mileOpen = open;
+	_mileOpenChanges.fire_copy(open);
+	auto &window = *_controller->widget();
+	if (open) {
+		_mileExtendedBy = window.tryToExtendWidthBy(st::columnMinimalWidthThird);
+		if (const auto peer = _milePeerId
+				? session().data().peerLoaded(_milePeerId)
+				: nullptr) {
+			_milePanel->setPeer(peer);
+		} else {
+			_milePanel->setPeer(nullptr);
+		}
+		_milePanel->show();
+	} else {
+		_milePanel->hide();
+		if (_mileExtendedBy > 0
+			&& !window.isFullScreen()
+			&& !window.isMaximized()) {
+			window.resize(window.width() - _mileExtendedBy, window.height());
+		}
+		_mileExtendedBy = 0;
+	}
+	_controller->updateColumnLayout();
+}
+
+int MainWidget::mileColumnWidth() const {
+	return _mileOpen ? st::columnMinimalWidthThird : 0;
+}
+
+bool MainWidget::mileColumnOpen() const {
+	return _mileOpen;
+}
+
+rpl::producer<bool> MainWidget::mileColumnOpenValue() const {
+	return _mileOpenChanges.events_starting_with(bool(_mileOpen));
+}
+
 Window::SectionSlideParams MainWidget::prepareThirdSectionAnimation(Window::SectionWidget *section) {
 	Expects(_thirdSection != nullptr);
 
@@ -2430,6 +2492,9 @@ void MainWidget::orderWidgets() {
 	if (_thirdShadow) {
 		_thirdShadow->raise();
 	}
+	if (_milePanel) {
+		_milePanel->raise();
+	}
 	if (_firstColumnResizeArea) {
 		_firstColumnResizeArea->raise();
 	}
@@ -2575,6 +2640,9 @@ void MainWidget::hideAll() {
 	if (_thirdSection) {
 		_thirdSection->hide();
 	}
+	if (_milePanel) {
+		_milePanel->hide();
+	}
 	if (_sideShadow) {
 		_sideShadow->hide();
 	}
@@ -2640,6 +2708,9 @@ void MainWidget::showAll() {
 			_thirdShadow->show();
 		}
 	}
+	if (_milePanel && _mileOpen) {
+		_milePanel->show();
+	}
 	if (_player) {
 		_player->setVisible(true);
 		_playerHeight = _player->contentHeight();
@@ -2671,6 +2742,7 @@ void MainWidget::updateControlsGeometry() {
 	if (!width()) {
 		return;
 	}
+	const auto mileWidth = mileColumnWidth();
 	updateWindowAdaptiveLayout();
 	if (_dialogs) {
 		const auto nochat = !_controller->mainSectionShown();
@@ -2722,7 +2794,7 @@ void MainWidget::updateControlsGeometry() {
 	auto dialogsWidth = _dialogs
 		? int(base::SafeRound(_a_dialogsWidth.value(_dialogsWidth)))
 		: isOneColumn()
-		? width()
+		? (width() - mileWidth)
 		: 0;
 	if (isOneColumn()) {
 		if (_callTopBar) {
@@ -2753,20 +2825,28 @@ void MainWidget::updateControlsGeometry() {
 		if (_hider) _hider->setGeometry(0, 0, dialogsWidth, height());
 	} else {
 		auto thirdSectionWidth = _thirdSection ? _thirdColumnWidth : 0;
+		const auto rightSkip = thirdSectionWidth + mileWidth;
 		if (_thirdSection) {
 			auto thirdSectionTop = getThirdSectionTop();
 			_thirdSection->setGeometry(
-				width() - thirdSectionWidth,
+				width() - rightSkip,
 				thirdSectionTop,
 				thirdSectionWidth,
 				height() - thirdSectionTop);
+		}
+		if (_milePanel && mileWidth) {
+			_milePanel->setGeometry(
+				width() - mileWidth,
+				0,
+				mileWidth,
+				height());
 		}
 		const auto shadowTop = _controller->window().verticalShadowTop();
 		const auto shadowHeight = height() - shadowTop;
 		if (_dialogs) {
 			accumulate_min(
 				dialogsWidth,
-				width() - st::columnMinimalWidthMain);
+				width() - mileWidth - st::columnMinimalWidthMain);
 			_dialogs->setGeometryToLeft(0, 0, dialogsWidth, height());
 		}
 		if (_sideShadow) {
@@ -2778,14 +2858,15 @@ void MainWidget::updateControlsGeometry() {
 		}
 		if (_thirdShadow) {
 			_thirdShadow->setGeometryToLeft(
-				width() - thirdSectionWidth - st::lineWidth,
+				width() - rightSkip - st::lineWidth,
 				shadowTop,
 				st::lineWidth,
 				shadowHeight);
 		}
 		const auto mainSectionWidth = width()
 			- dialogsWidth
-			- thirdSectionWidth;
+			- thirdSectionWidth
+			- mileWidth;
 		if (_callTopBar) {
 			_callTopBar->resizeToWidth(mainSectionWidth);
 			_callTopBar->moveToLeft(dialogsWidth, 0);
@@ -2813,6 +2894,9 @@ void MainWidget::updateControlsGeometry() {
 				mainSectionWidth,
 				height());
 		}
+	}
+	if (_milePanel && mileWidth) {
+		_milePanel->setGeometry(width() - mileWidth, 0, mileWidth, height());
 	}
 	if (_mainSection) {
 		const auto mainSectionGeometry = QRect(

@@ -132,6 +132,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/mile/mile_bot.h"
 
 
 namespace Window {
@@ -1455,6 +1456,10 @@ void SessionNavigation::showByInitialId(
 	case SeparateType::Primary:
 		clearSectionStack(instant);
 		break;
+	case SeparateType::ChatsFolder:
+		clearSectionStack(instant);
+		parent->setActiveChatsFilter(id.filterId, instant);
+		break;
 	case SeparateType::Chat:
 		showThread(id.thread, msgId, instant);
 		break;
@@ -1578,7 +1583,10 @@ SessionController::SessionController(
 		uiShow(),
 		GifPauseReason::TabbedPanel))
 , _invitePeekTimer([=] { checkInvitePeek(); })
-, _activeChatsFilter(session->data().chatsFilters().defaultId())
+, _activeChatsFilter(
+	(window->id().type == SeparateType::ChatsFolder)
+		? FilterId(window->id().filterId)
+		: session->data().chatsFilters().defaultId())
 , _openedFolder(window->id().folder())
 , _openedCommunity(window->id().community())
 , _defaultChatTheme(std::make_shared<Ui::ChatTheme>())
@@ -1586,6 +1594,7 @@ SessionController::SessionController(
 	init();
 
 	_chatStyleTheme = _defaultChatTheme;
+	Mile::Runtime::Start(session);
 	_chatStyle->apply(_defaultChatTheme.get());
 
 	pushDefaultChatBackground();
@@ -2025,7 +2034,9 @@ void SessionController::setupShortcuts() {
 }
 
 void SessionController::toggleFiltersMenu(bool enabled) {
-	if (!_isPrimary || (!enabled == !_filters)) {
+	const auto allow = _isPrimary
+		|| (windowId().type == SeparateType::ChatsFolder);
+	if (!allow || (!enabled == !_filters)) {
 		return;
 	} else if (enabled) {
 		_filters = std::make_unique<FiltersMenu>(
@@ -2047,6 +2058,10 @@ void SessionController::checkOpenedFilter() {
 		const auto &list = session().data().chatsFilters().list();
 		const auto i = ranges::find(list, filterId, &Data::ChatFilter::id);
 		if (i == end(list)) {
+			if (windowId().type == SeparateType::ChatsFolder
+				&& !session().data().chatsFilters().loaded()) {
+				return;
+			}
 			setActiveChatsFilter(
 				0,
 				{ anim::type::normal, anim::activation::background });
@@ -2631,7 +2646,12 @@ int SessionController::minimalThreeColumnWidth() const {
 auto SessionController::computeColumnLayout() const -> ColumnLayout {
 	auto layout = Adaptive::WindowLayout::OneColumn;
 
-	auto bodyWidth = widget()->bodyWidget()->width() - filtersWidth();
+	const auto mileWidth = widget()->sessionContent()
+		? widget()->sessionContent()->mileColumnWidth()
+		: 0;
+	auto bodyWidth = widget()->bodyWidget()->width()
+		- filtersWidth()
+		- mileWidth;
 	auto dialogsWidth = 0, chatWidth = 0, thirdWidth = 0;
 
 	auto useOneColumnLayout = [&] {
@@ -3156,6 +3176,11 @@ void SessionController::showPeerHistory(
 		PeerId peerId,
 		const SectionShow &params,
 		MsgId msgId) {
+	if (!peerId
+		&& activeChatCurrent().peer()
+		&& Core::App().settings().thirdSectionInfoEnabled()) {
+		closeThirdSection();
+	}
 	if (const auto peer = session().data().peerLoaded(peerId)) {
 		if (const auto channel = peer->asChannel()) {
 			if (channel->isCommunity()) {
@@ -3317,7 +3342,7 @@ FilterId SessionController::activeChatsFilterCurrent() const {
 void SessionController::setActiveChatsFilter(
 		FilterId id,
 		const SectionShow &params) {
-	if (!isPrimary()) {
+	if (!isPrimary() && windowId().type != SeparateType::ChatsFolder) {
 		return;
 	}
 	const auto changed = (activeChatsFilterCurrent() != id);

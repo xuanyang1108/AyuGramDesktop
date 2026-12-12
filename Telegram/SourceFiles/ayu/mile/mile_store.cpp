@@ -1,0 +1,857 @@
+// This file is part of AyuGram Desktop.
+#include "ayu/mile/mile_store.h"
+
+#include "data/data_peer_id.h"
+#include "main/main_session.h"
+#include "settings.h"
+
+#include <map>
+#include <memory>
+
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QMimeData>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QUrl>
+#include <QtGui/QImage>
+
+namespace Mile {
+namespace {
+
+QString Field(const QJsonObject &object, const char *key) {
+	return object.value(QLatin1String(key)).toString();
+}
+
+int FieldInt(const QJsonObject &object, const char *key, int fallback) {
+	const auto value = object.value(QLatin1String(key));
+	return value.isDouble() ? value.toInt() : fallback;
+}
+
+bool FieldBool(const QJsonObject &object, const char *key, bool fallback) {
+	const auto value = object.value(QLatin1String(key));
+	return value.isBool() ? value.toBool() : fallback;
+}
+
+qint64 FieldLong(const QJsonObject &object, const char *key) {
+	const auto value = object.value(QLatin1String(key));
+	if (value.isString()) {
+		return value.toString().toLongLong();
+	}
+	return qint64(value.toDouble());
+}
+
+MediaRef ReadMedia(const QJsonObject &object) {
+	auto result = MediaRef();
+	result.path = Field(object, "path");
+	result.name = Field(object, "name");
+	result.video = FieldBool(object, "video", false);
+	return result;
+}
+
+QJsonObject WriteMedia(const MediaRef &media) {
+	return QJsonObject{
+		{ u"path"_q, media.path },
+		{ u"name"_q, media.name },
+		{ u"video"_q, media.video },
+	};
+}
+
+std::vector<TextButton> ReadButtons(const QJsonArray &array) {
+	auto result = std::vector<TextButton>();
+	result.reserve(array.size());
+	for (const auto &value : array) {
+		const auto object = value.toObject();
+		result.push_back({
+			.text = Field(object, "text"),
+			.url = Field(object, "url"),
+		});
+	}
+	return result;
+}
+
+QJsonArray WriteButtons(const std::vector<TextButton> &buttons) {
+	auto array = QJsonArray();
+	for (const auto &button : buttons) {
+		array.append(QJsonObject{
+			{ u"text"_q, button.text },
+			{ u"url"_q, button.url },
+		});
+	}
+	return array;
+}
+
+std::vector<NamedText> ReadNamed(const QJsonArray &array) {
+	auto result = std::vector<NamedText>();
+	result.reserve(array.size());
+	for (const auto &value : array) {
+		const auto object = value.toObject();
+		result.push_back({
+			.name = Field(object, "name"),
+			.text = Field(object, "text"),
+			.enabled = FieldBool(object, "enabled", true),
+			.media = ReadMedia(object.value(u"media"_q).toObject()),
+		});
+	}
+	return result;
+}
+
+QJsonArray WriteNamed(const std::vector<NamedText> &rows) {
+	auto array = QJsonArray();
+	for (const auto &row : rows) {
+		array.append(QJsonObject{
+			{ u"name"_q, row.name },
+			{ u"text"_q, row.text },
+			{ u"enabled"_q, row.enabled },
+			{ u"media"_q, WriteMedia(row.media) },
+		});
+	}
+	return array;
+}
+
+GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
+	auto config = GroupConfig();
+	config.peerKey = peerKey;
+	config.chatId = Field(object, "chatId");
+	config.token = Field(object, "token");
+	config.botName = Field(object, "botName");
+	config.botUsername = Field(object, "botUsername");
+	config.bound = FieldBool(object, "bound", false);
+	config.startText = Field(object, "startText");
+	config.startEnabled = FieldBool(object, "startEnabled", false);
+	config.startMedia = ReadMedia(object.value(u"startMedia"_q).toObject());
+	config.startButtons = ReadButtons(object.value(u"startButtons"_q).toArray());
+	config.autoReplies = ReadNamed(object.value(u"autoReplies"_q).toArray());
+	config.autoReplyDraft = ReadMedia(object.value(u"autoReplyDraft"_q).toObject());
+	config.serviceChatId = Field(object, "serviceChatId");
+	config.serviceMedia = ReadMedia(object.value(u"serviceMedia"_q).toObject());
+	config.broadcastText = Field(object, "broadcastText");
+	config.broadcastMedia = ReadMedia(object.value(u"broadcastMedia"_q).toObject());
+	config.privateCommands = ReadNamed(
+		object.value(u"privateCommands"_q).toArray());
+	config.groupCommands = ReadNamed(
+		object.value(u"groupCommands"_q).toArray());
+	config.verifyEnabled = FieldBool(object, "verifyEnabled", false);
+	config.verifyJoinRequest = FieldBool(object, "verifyJoinRequest", false);
+	config.verifySeconds = FieldInt(object, "verifySeconds", 180);
+	config.verifyFail = Field(object, "verifyFail");
+	if (config.verifyFail.isEmpty()) {
+		config.verifyFail = u"kick"_q;
+	}
+	config.verifyNeedUsername = FieldBool(object, "verifyNeedUsername", false);
+	config.verifyNeedPremium = FieldBool(object, "verifyNeedPremium", false);
+	config.verifyBioNoLink = FieldBool(object, "verifyBioNoLink", false);
+	config.verifyPrompt = Field(object, "verifyPrompt");
+	config.verifyBanText = Field(object, "verifyBanText");
+	config.verifyPendingText = Field(object, "verifyPendingText");
+	config.welcomeEnabled = FieldBool(object, "welcomeEnabled", false);
+	config.welcomeText = Field(object, "welcomeText");
+	if (config.welcomeText.isEmpty()) {
+		config.welcomeText = u"{用户名字} {用户名} {ID}"_q;
+	}
+	config.welcomeMedia = ReadMedia(object.value(u"welcomeMedia"_q).toObject());
+	config.welcomeButtons = ReadButtons(
+		object.value(u"welcomeButtons"_q).toArray());
+	config.welcomeDeleteAfter = Field(object, "welcomeDeleteAfter");
+	if (config.welcomeDeleteAfter.isEmpty()) {
+		config.welcomeDeleteAfter = u"off"_q;
+	}
+	config.welcomeDeleteMode = Field(object, "welcomeDeleteMode");
+	if (config.welcomeDeleteMode.isEmpty()) {
+		config.welcomeDeleteMode = u"none"_q;
+	}
+	config.keywords = ReadNamed(object.value(u"keywords"_q).toArray());
+	config.filterMedia = FieldBool(object, "filterMedia", false);
+	config.filterForward = FieldBool(object, "filterForward", false);
+	config.filterFlood = FieldBool(object, "filterFlood", false);
+	config.filterPenalty = Field(object, "filterPenalty");
+	if (config.filterPenalty.isEmpty()) {
+		config.filterPenalty = u"none"_q;
+	}
+	config.filterDelete = FieldBool(object, "filterDelete", true);
+	config.filterAdminExempt = FieldBool(object, "filterAdminExempt", true);
+	config.filterNotice = Field(object, "filterNotice");
+	config.filterNoticeMedia = ReadMedia(
+		object.value(u"filterNoticeMedia"_q).toObject());
+	config.blockLinks = FieldBool(object, "blockLinks", false);
+	config.blockForwards = FieldBool(object, "blockForwards", false);
+	config.blockMedia = FieldBool(object, "blockMedia", false);
+	config.speechPrompt = Field(object, "speechPrompt");
+	config.speechPromptMedia = ReadMedia(
+		object.value(u"speechPromptMedia"_q).toObject());
+	for (const auto &value : object.value(u"schedules"_q).toArray()) {
+		const auto row = value.toObject();
+		config.schedules.push_back({
+			.text = Field(row, "text"),
+			.everyMinutes = FieldInt(row, "everyMinutes", 60),
+			.nextAt = FieldLong(row, "nextAt"),
+			.enabled = FieldBool(row, "enabled", true),
+			.media = ReadMedia(row.value(u"media"_q).toObject()),
+		});
+	}
+	config.scheduleDraft = ReadMedia(object.value(u"scheduleDraft"_q).toObject());
+	config.coldEnabled = FieldBool(object, "coldEnabled", false);
+	config.coldMinutes = FieldInt(object, "coldMinutes", 30);
+	config.coldText = Field(object, "coldText");
+	config.coldMedia = ReadMedia(object.value(u"coldMedia"_q).toObject());
+	config.rules = ReadNamed(object.value(u"rules"_q).toArray());
+	config.pointsEnabled = FieldBool(object, "pointsEnabled", false);
+	config.pointsPerMessage = FieldInt(object, "pointsPerMessage", 1);
+	config.pointsCheckin = FieldInt(object, "pointsCheckin", 10);
+	for (const auto &value : object.value(u"levels"_q).toArray()) {
+		const auto row = value.toObject();
+		config.levels.push_back({
+			.name = Field(row, "name"),
+			.minPoints = FieldInt(row, "minPoints", 0),
+		});
+	}
+	for (const auto &value : object.value(u"members"_q).toArray()) {
+		const auto row = value.toObject();
+		config.members.push_back({
+			.userId = FieldLong(row, "userId"),
+			.name = Field(row, "name"),
+			.points = FieldInt(row, "points", 0),
+			.lastCheckin = FieldLong(row, "lastCheckin"),
+		});
+	}
+	for (const auto &value : object.value(u"ledger"_q).toArray()) {
+		const auto row = value.toObject();
+		config.ledger.push_back({
+			.userId = FieldLong(row, "userId"),
+			.name = Field(row, "name"),
+			.delta = FieldInt(row, "delta", 0),
+			.reason = Field(row, "reason"),
+			.at = FieldLong(row, "at"),
+		});
+	}
+	config.archives = ReadNamed(object.value(u"archives"_q).toArray());
+	config.archiveDraft = ReadMedia(object.value(u"archiveDraft"_q).toObject());
+	config.templates = ReadNamed(object.value(u"templates"_q).toArray());
+	config.tags = ReadNamed(object.value(u"tags"_q).toArray());
+	for (const auto &value : object.value(u"logs"_q).toArray()) {
+		config.logs.push_back(value.toString());
+	}
+	return config;
+}
+
+QJsonObject WriteConfig(const GroupConfig &config) {
+	auto schedules = QJsonArray();
+	for (const auto &row : config.schedules) {
+		schedules.append(QJsonObject{
+			{ u"text"_q, row.text },
+			{ u"everyMinutes"_q, row.everyMinutes },
+			{ u"nextAt"_q, double(row.nextAt) },
+			{ u"enabled"_q, row.enabled },
+			{ u"media"_q, WriteMedia(row.media) },
+		});
+	}
+	auto levels = QJsonArray();
+	for (const auto &row : config.levels) {
+		levels.append(QJsonObject{
+			{ u"name"_q, row.name },
+			{ u"minPoints"_q, row.minPoints },
+		});
+	}
+	auto members = QJsonArray();
+	for (const auto &row : config.members) {
+		members.append(QJsonObject{
+			{ u"userId"_q, double(row.userId) },
+			{ u"name"_q, row.name },
+			{ u"points"_q, row.points },
+			{ u"lastCheckin"_q, double(row.lastCheckin) },
+		});
+	}
+	auto ledger = QJsonArray();
+	for (const auto &row : config.ledger) {
+		ledger.append(QJsonObject{
+			{ u"userId"_q, double(row.userId) },
+			{ u"name"_q, row.name },
+			{ u"delta"_q, row.delta },
+			{ u"reason"_q, row.reason },
+			{ u"at"_q, double(row.at) },
+		});
+	}
+	auto logs = QJsonArray();
+	for (const auto &line : config.logs) {
+		logs.append(line);
+	}
+	return QJsonObject{
+		{ u"chatId"_q, config.chatId },
+		{ u"token"_q, config.token },
+		{ u"botName"_q, config.botName },
+		{ u"botUsername"_q, config.botUsername },
+		{ u"bound"_q, config.bound },
+		{ u"startText"_q, config.startText },
+		{ u"startEnabled"_q, config.startEnabled },
+		{ u"startMedia"_q, WriteMedia(config.startMedia) },
+		{ u"startButtons"_q, WriteButtons(config.startButtons) },
+		{ u"autoReplies"_q, WriteNamed(config.autoReplies) },
+		{ u"autoReplyDraft"_q, WriteMedia(config.autoReplyDraft) },
+		{ u"serviceChatId"_q, config.serviceChatId },
+		{ u"serviceMedia"_q, WriteMedia(config.serviceMedia) },
+		{ u"broadcastText"_q, config.broadcastText },
+		{ u"broadcastMedia"_q, WriteMedia(config.broadcastMedia) },
+		{ u"privateCommands"_q, WriteNamed(config.privateCommands) },
+		{ u"groupCommands"_q, WriteNamed(config.groupCommands) },
+		{ u"verifyEnabled"_q, config.verifyEnabled },
+		{ u"verifyJoinRequest"_q, config.verifyJoinRequest },
+		{ u"verifySeconds"_q, config.verifySeconds },
+		{ u"verifyFail"_q, config.verifyFail },
+		{ u"verifyNeedUsername"_q, config.verifyNeedUsername },
+		{ u"verifyNeedPremium"_q, config.verifyNeedPremium },
+		{ u"verifyBioNoLink"_q, config.verifyBioNoLink },
+		{ u"verifyPrompt"_q, config.verifyPrompt },
+		{ u"verifyBanText"_q, config.verifyBanText },
+		{ u"verifyPendingText"_q, config.verifyPendingText },
+		{ u"welcomeEnabled"_q, config.welcomeEnabled },
+		{ u"welcomeText"_q, config.welcomeText },
+		{ u"welcomeMedia"_q, WriteMedia(config.welcomeMedia) },
+		{ u"welcomeButtons"_q, WriteButtons(config.welcomeButtons) },
+		{ u"welcomeDeleteAfter"_q, config.welcomeDeleteAfter },
+		{ u"welcomeDeleteMode"_q, config.welcomeDeleteMode },
+		{ u"keywords"_q, WriteNamed(config.keywords) },
+		{ u"filterMedia"_q, config.filterMedia },
+		{ u"filterForward"_q, config.filterForward },
+		{ u"filterFlood"_q, config.filterFlood },
+		{ u"filterPenalty"_q, config.filterPenalty },
+		{ u"filterDelete"_q, config.filterDelete },
+		{ u"filterAdminExempt"_q, config.filterAdminExempt },
+		{ u"filterNotice"_q, config.filterNotice },
+		{ u"filterNoticeMedia"_q, WriteMedia(config.filterNoticeMedia) },
+		{ u"blockLinks"_q, config.blockLinks },
+		{ u"blockForwards"_q, config.blockForwards },
+		{ u"blockMedia"_q, config.blockMedia },
+		{ u"speechPrompt"_q, config.speechPrompt },
+		{ u"speechPromptMedia"_q, WriteMedia(config.speechPromptMedia) },
+		{ u"schedules"_q, schedules },
+		{ u"scheduleDraft"_q, WriteMedia(config.scheduleDraft) },
+		{ u"coldEnabled"_q, config.coldEnabled },
+		{ u"coldMinutes"_q, config.coldMinutes },
+		{ u"coldText"_q, config.coldText },
+		{ u"coldMedia"_q, WriteMedia(config.coldMedia) },
+		{ u"rules"_q, WriteNamed(config.rules) },
+		{ u"pointsEnabled"_q, config.pointsEnabled },
+		{ u"pointsPerMessage"_q, config.pointsPerMessage },
+		{ u"pointsCheckin"_q, config.pointsCheckin },
+		{ u"levels"_q, levels },
+		{ u"members"_q, members },
+		{ u"ledger"_q, ledger },
+		{ u"archives"_q, WriteNamed(config.archives) },
+		{ u"archiveDraft"_q, WriteMedia(config.archiveDraft) },
+		{ u"templates"_q, WriteNamed(config.templates) },
+		{ u"tags"_q, WriteNamed(config.tags) },
+		{ u"logs"_q, logs },
+	};
+}
+
+} // namespace
+
+QString BotChatId(not_null<PeerData*> peer) {
+	if (peer->isChannel()) {
+		const auto bare = qint64(peerToChannel(peer->id).bare);
+		return u"-"_q + QString::number(qint64(1000000000000LL) + bare);
+	} else if (peer->isChat()) {
+		return u"-"_q + QString::number(qint64(peerToChat(peer->id).bare));
+	}
+	return QString::number(qint64(peerToUser(peer->id).bare));
+}
+
+uint64 PeerKey(not_null<PeerData*> peer) {
+	return uint64(peer->id.value);
+}
+
+QString CopyIntoLibrary(const QString &sourcePath) {
+	if (sourcePath.isEmpty() || !QFile::exists(sourcePath)) {
+		return QString();
+	}
+	const auto dir = cWorkingDir() + u"mile/media/"_q;
+	QDir().mkpath(dir);
+	const auto name = QString::number(QDateTime::currentMSecsSinceEpoch())
+		+ u"_"_q
+		+ QFileInfo(sourcePath).fileName();
+	const auto dest = dir + name;
+	return QFile::copy(sourcePath, dest) ? dest : QString();
+}
+
+QString SaveImageToLibrary(const QImage &image, const QString &stem) {
+	if (image.isNull()) {
+		return QString();
+	}
+	const auto dir = cWorkingDir() + u"mile/media/"_q;
+	QDir().mkpath(dir);
+	const auto dest = dir
+		+ QString::number(QDateTime::currentMSecsSinceEpoch())
+		+ u"_"_q
+		+ stem
+		+ u".png"_q;
+	return image.save(dest, "PNG") ? dest : QString();
+}
+
+QStringList LibraryFiles() {
+	const auto dir = QDir(cWorkingDir() + u"mile/media/"_q);
+	auto names = dir.entryList(QDir::Files, QDir::Time);
+	auto result = QStringList();
+	for (const auto &name : names) {
+		result.push_back(dir.absoluteFilePath(name));
+	}
+	return result;
+}
+
+namespace {
+
+constexpr auto kMaxDropBytes = 80 * 1024 * 1024;
+
+[[nodiscard]] QString WindowsMime(const QString &name) {
+	return u"application/x-qt-windows-mime;value=\"%1\""_q.arg(name);
+}
+
+[[nodiscard]] QString FromUtf16Bytes(const QByteArray &bytes) {
+	if (bytes.size() < 2) {
+		return {};
+	}
+	auto text = QString::fromUtf16(
+		reinterpret_cast<const char16_t*>(bytes.constData()),
+		bytes.size() / 2);
+	const auto end = text.indexOf(QChar(0));
+	if (end >= 0) {
+		text.truncate(end);
+	}
+	return text.trimmed();
+}
+
+[[nodiscard]] bool IsMediaName(const QString &name) {
+	const auto suffix = QFileInfo(name).suffix().toLower();
+	return suffix == u"jpg"_q
+		|| suffix == u"jpeg"_q
+		|| suffix == u"png"_q
+		|| suffix == u"gif"_q
+		|| suffix == u"webp"_q
+		|| suffix == u"bmp"_q
+		|| suffix == u"mp4"_q
+		|| suffix == u"mov"_q
+		|| suffix == u"webm"_q
+		|| suffix == u"mkv"_q
+		|| suffix == u"avi"_q;
+}
+
+[[nodiscard]] QString SniffExtension(const QByteArray &bytes) {
+	if (bytes.size() >= 3
+		&& bytes.startsWith("\xFF\xD8\xFF")) {
+		return u"jpg"_q;
+	}
+	if (bytes.size() >= 8
+		&& bytes.startsWith("\x89PNG\r\n\x1A\n")) {
+		return u"png"_q;
+	}
+	if (bytes.size() >= 6 && bytes.startsWith("GIF8")) {
+		return u"gif"_q;
+	}
+	if (bytes.size() >= 12
+		&& bytes.startsWith("RIFF")
+		&& bytes.mid(8, 4) == "WEBP") {
+		return u"webp"_q;
+	}
+	if (bytes.size() >= 2 && bytes.startsWith("BM")) {
+		return u"bmp"_q;
+	}
+	if (bytes.size() >= 12 && bytes.mid(4, 4) == "ftyp") {
+		return u"mp4"_q;
+	}
+	if (bytes.size() >= 4 && bytes.startsWith("\x1A\x45\xDF\xA3")) {
+		return u"webm"_q;
+	}
+	if (bytes.size() >= 12
+		&& bytes.startsWith("RIFF")
+		&& bytes.mid(8, 4) == "AVI ") {
+		return u"avi"_q;
+	}
+	return {};
+}
+
+[[nodiscard]] QString LibraryDir() {
+	return cWorkingDir() + u"mile/media/"_q;
+}
+
+[[nodiscard]] QString WriteLibraryFile(
+		const QByteArray &bytes,
+		QString name) {
+	if (bytes.size() < 8 || bytes.size() > kMaxDropBytes) {
+		return {};
+	}
+	const auto sniffed = SniffExtension(bytes.left(32));
+	const auto suffix = QFileInfo(name).suffix().toLower();
+	if (sniffed.isEmpty() && !IsMediaName(name)) {
+		return {};
+	}
+	if (!sniffed.isEmpty()
+		&& (suffix.isEmpty()
+			|| suffix == u"dat"_q
+			|| suffix == u"bin"_q
+			|| suffix == u"tmp"_q)) {
+		auto base = QFileInfo(name).completeBaseName();
+		if (base.isEmpty() || base == u"."_q) {
+			base = u"drop"_q;
+		}
+		name = base + u"."_q + sniffed;
+	}
+	QDir().mkpath(LibraryDir());
+	const auto dest = LibraryDir()
+		+ QString::number(QDateTime::currentMSecsSinceEpoch())
+		+ u"_"_q
+		+ QFileInfo(name).fileName();
+	QFile file(dest);
+	if (!file.open(QIODevice::WriteOnly)) {
+		return {};
+	}
+	if (file.write(bytes) != bytes.size()) {
+		file.remove();
+		return {};
+	}
+	return dest;
+}
+
+[[nodiscard]] QString DescriptorName(const QByteArray &raw, bool wide) {
+	constexpr auto kName = 4 + 72;
+	if (raw.size() < kName + (wide ? 4 : 2)) {
+		return {};
+	}
+	if (wide) {
+		return FromUtf16Bytes(raw.mid(kName));
+	}
+	auto name = QString::fromLocal8Bit(raw.constData() + kName);
+	const auto end = name.indexOf(QChar(0));
+	if (end >= 0) {
+		name.truncate(end);
+	}
+	return name.trimmed();
+}
+
+[[nodiscard]] QByteArray FileContentsBytes(const QMimeData *data) {
+	const auto base = WindowsMime(u"FileContents"_q);
+	for (const auto &format : data->formats()) {
+		if (format == base || format.startsWith(base)) {
+			const auto bytes = data->data(format);
+			if (!bytes.isEmpty()) {
+				return bytes;
+			}
+		}
+	}
+	return {};
+}
+
+[[nodiscard]] QString FirstMediaPath(const QList<QUrl> &urls) {
+	auto fallback = QString();
+	for (const auto &url : urls) {
+		if (!url.isLocalFile()) {
+			continue;
+		}
+		const auto path = url.toLocalFile();
+		if (!QFile::exists(path)) {
+			continue;
+		}
+		if (IsMediaName(path)) {
+			return path;
+		}
+		QFile file(path);
+		if (fallback.isEmpty()
+			&& file.open(QIODevice::ReadOnly)
+			&& !SniffExtension(file.read(32)).isEmpty()) {
+			fallback = path;
+		}
+	}
+	return fallback;
+}
+
+[[nodiscard]] QString HtmlFilePath(const QString &html) {
+	const auto match = QRegularExpression(
+		u"file://[^\\\"'\\s>]+"_q).match(html);
+	if (!match.hasMatch()) {
+		return {};
+	}
+	const auto path = QUrl(match.captured(0)).toLocalFile();
+	return QFile::exists(path) ? path : QString();
+}
+
+} // namespace
+
+bool IsVideoMediaName(const QString &name) {
+	const auto suffix = QFileInfo(name).suffix().toLower();
+	return suffix == u"gif"_q
+		|| suffix == u"mp4"_q
+		|| suffix == u"mov"_q
+		|| suffix == u"webm"_q
+		|| suffix == u"mkv"_q
+		|| suffix == u"avi"_q;
+}
+
+void SetMediaFile(MediaRef *ref, const QString &path, bool copyIntoLibrary) {
+	if (!ref || path.isEmpty() || !QFile::exists(path)) {
+		return;
+	}
+	const auto stored = copyIntoLibrary ? CopyIntoLibrary(path) : path;
+	if (stored.isEmpty()) {
+		return;
+	}
+	ref->path = stored;
+	ref->name = QFileInfo(stored).fileName();
+	ref->video = IsVideoMediaName(stored);
+}
+
+bool ExternalDropPossible(const QMimeData *data) {
+	if (!data) {
+		return false;
+	}
+	if (data->hasUrls() || data->hasImage()) {
+		return true;
+	}
+	if (data->hasHtml() && data->html().contains(u"file://"_q)) {
+		return true;
+	}
+	for (const auto &format : data->formats()) {
+		if (format.contains(u"FileName"_q)
+			|| format.contains(u"FileGroupDescriptor"_q)
+			|| format.contains(u"FileContents"_q)
+			|| format.contains(u"UniformResourceLocator"_q)
+			|| format.startsWith(u"image/"_q)
+			|| format.startsWith(u"video/"_q)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool TakeExternalDrop(const QMimeData *data, MediaRef *ref) {
+	if (!data || !ref) {
+		return false;
+	}
+	const auto fromPath = [&](const QString &path) {
+		if (path.isEmpty()) {
+			return false;
+		}
+		QFile file(path);
+		if (!file.open(QIODevice::ReadOnly)) {
+			return false;
+		}
+		const auto sniffed = SniffExtension(file.read(32));
+		if (!IsMediaName(path) && sniffed.isEmpty()) {
+			return false;
+		}
+		SetMediaFile(ref, path, true);
+		if (!sniffed.isEmpty()
+			&& !IsMediaName(ref->name)
+			&& !ref->path.isEmpty()) {
+			const auto renamed = ref->path + u"."_q + sniffed;
+			if (QFile::rename(ref->path, renamed)) {
+				ref->path = renamed;
+				ref->name = QFileInfo(renamed).fileName();
+				ref->video = IsVideoMediaName(renamed);
+			}
+		}
+		return !ref->path.isEmpty();
+	};
+	if (const auto path = FirstMediaPath(data->urls()); fromPath(path)) {
+		return true;
+	}
+	for (const auto &format : {
+		WindowsMime(u"FileNameW"_q),
+		WindowsMime(u"FileName"_q),
+	}) {
+		if (!data->hasFormat(format)) {
+			continue;
+		}
+		const auto raw = data->data(format);
+		const auto path = format.endsWith(u"W\""_q)
+			? FromUtf16Bytes(raw)
+			: QString::fromLocal8Bit(raw).trimmed();
+		if (fromPath(path)) {
+			return true;
+		}
+	}
+	const auto wide = data->hasFormat(WindowsMime(u"FileGroupDescriptorW"_q));
+	const auto ansi = data->hasFormat(WindowsMime(u"FileGroupDescriptor"_q));
+	if (wide || ansi) {
+		const auto raw = data->data(wide
+			? WindowsMime(u"FileGroupDescriptorW"_q)
+			: WindowsMime(u"FileGroupDescriptor"_q));
+		const auto saved = WriteLibraryFile(
+			FileContentsBytes(data),
+			DescriptorName(raw, wide));
+		if (!saved.isEmpty()) {
+			SetMediaFile(ref, saved, false);
+			return true;
+		}
+	} else if (const auto saved = WriteLibraryFile(FileContentsBytes(data), u"drop.bin"_q);
+		!saved.isEmpty()) {
+		SetMediaFile(ref, saved, false);
+		return true;
+	}
+	for (const auto &format : {
+		u"image/jpeg"_q,
+		u"image/png"_q,
+		u"image/gif"_q,
+		u"image/webp"_q,
+		u"image/bmp"_q,
+		u"video/mp4"_q,
+		u"video/webm"_q,
+	}) {
+		if (!data->hasFormat(format)) {
+			continue;
+		}
+		const auto saved = WriteLibraryFile(data->data(format), u"drop."_q + format.section(u'/' , 1));
+		if (!saved.isEmpty()) {
+			SetMediaFile(ref, saved, false);
+			return true;
+		}
+	}
+	if (data->hasHtml()) {
+		if (fromPath(HtmlFilePath(data->html()))) {
+			return true;
+		}
+	}
+	if (data->hasFormat(WindowsMime(u"UniformResourceLocatorW"_q))) {
+		const auto url = QUrl(FromUtf16Bytes(
+			data->data(WindowsMime(u"UniformResourceLocatorW"_q))));
+		if (url.isLocalFile() && fromPath(url.toLocalFile())) {
+			return true;
+		}
+	}
+	if (data->hasImage()) {
+		const auto image = qvariant_cast<QImage>(data->imageData());
+		const auto saved = SaveImageToLibrary(image, u"drop"_q);
+		if (!saved.isEmpty()) {
+			SetMediaFile(ref, saved, false);
+			return true;
+		}
+	}
+	return false;
+}
+
+Store &Store::Get(not_null<Main::Session*> session) {
+	return Get(uint64(session->userId().bare));
+}
+
+Store &Store::Get(uint64 accountId) {
+	static auto stores = std::map<uint64, std::unique_ptr<Store>>();
+	auto &store = stores[accountId];
+	if (!store) {
+		store = std::unique_ptr<Store>(new Store(accountId));
+	}
+	return *store;
+}
+
+Store::Store(uint64 accountId)
+: _accountId(accountId) {
+	load();
+}
+
+uint64 Store::accountId() const {
+	return _accountId;
+}
+
+QString Store::path() const {
+	return cWorkingDir()
+		+ u"mile/"_q
+		+ QString::number(_accountId)
+		+ u".json"_q;
+}
+
+void Store::load() {
+	QFile file(path());
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	const auto root = QJsonDocument::fromJson(file.readAll()).object();
+	const auto groups = root.value(u"groups"_q).toObject();
+	_groups.clear();
+	for (auto i = groups.begin(); i != groups.end(); ++i) {
+		_groups.push_back(ReadConfig(
+			i.key().toULongLong(),
+			i.value().toObject()));
+	}
+}
+
+void Store::save() const {
+	const auto filePath = path();
+	QDir().mkpath(QFileInfo(filePath).absolutePath());
+	auto groups = QJsonObject();
+	for (const auto &config : _groups) {
+		groups.insert(QString::number(config.peerKey), WriteConfig(config));
+	}
+	QFile file(filePath);
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		return;
+	}
+	file.write(QJsonDocument(QJsonObject{
+		{ u"groups"_q, groups },
+	}).toJson(QJsonDocument::Compact));
+}
+
+GroupConfig Store::config(uint64 peerKey) const {
+	for (const auto &config : _groups) {
+		if (config.peerKey == peerKey) {
+			return config;
+		}
+	}
+	auto created = GroupConfig();
+	created.peerKey = peerKey;
+	created.verifyFail = u"kick"_q;
+	created.verifySeconds = 180;
+	created.welcomeText = u"{用户名字} {用户名} {ID}"_q;
+	created.welcomeDeleteAfter = u"off"_q;
+	created.welcomeDeleteMode = u"none"_q;
+	created.filterPenalty = u"none"_q;
+	created.filterDelete = true;
+	created.filterAdminExempt = true;
+	created.coldMinutes = 30;
+	created.pointsPerMessage = 1;
+	created.pointsCheckin = 10;
+	return created;
+}
+
+void Store::write(uint64 peerKey, const GroupConfig &config) {
+	auto stored = config;
+	stored.peerKey = peerKey;
+	if (stored.logs.size() > 200) {
+		stored.logs.erase(
+			stored.logs.begin(),
+			stored.logs.end() - 200);
+	}
+	if (stored.ledger.size() > 200) {
+		stored.ledger.erase(
+			stored.ledger.begin(),
+			stored.ledger.end() - 200);
+	}
+	for (auto &group : _groups) {
+		if (group.peerKey == peerKey) {
+			group = std::move(stored);
+			save();
+			return;
+		}
+	}
+	_groups.push_back(std::move(stored));
+	save();
+}
+
+void Store::addLog(uint64 peerKey, const QString &text) {
+	auto config = this->config(peerKey);
+	const auto stamp = QDateTime::currentDateTime().toString(
+		u"MM-dd HH:mm"_q);
+	config.logs.push_back(stamp + u"  "_q + text);
+	write(peerKey, config);
+}
+
+std::vector<GroupConfig> Store::bound() const {
+	auto result = std::vector<GroupConfig>();
+	for (const auto &config : _groups) {
+		if (config.bound && !config.token.isEmpty()) {
+			result.push_back(config);
+		}
+	}
+	return result;
+}
+
+} // namespace Mile

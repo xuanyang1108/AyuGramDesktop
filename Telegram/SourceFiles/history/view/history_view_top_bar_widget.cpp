@@ -138,6 +138,7 @@ TopBarWidget::TopBarWidget(
 , _search(this, st::topBarSearch)
 , _infoToggle(this, st::topBarInfo)
 , _menuToggle(this, st::topBarMenuToggle)
+, _mileToggle(this, st::topBarMileManage)
 , _recentActions(this, st::topBarRecentActions)
 , _admins(this, st::topBarAdmins)
 , _titlePeerText(st::windowMinWidth / 3)
@@ -174,6 +175,9 @@ TopBarWidget::TopBarWidget(
 	_groupCall->setClickedCallback([=] { groupCall(); });
 	_menuToggle->addClickHandler([=](auto) { showPeerMenu(); });
 	_menuToggle->setAcceptBoth(true, true);
+	_mileToggle->setClickedCallback([=] {
+		_controller->content()->toggleMileColumn();
+	});
 	_infoToggle->setClickedCallback([=] { toggleInfoSection(); });
 
 	_recentActions->setClickedCallback([=]
@@ -298,6 +302,14 @@ TopBarWidget::TopBarWidget(
 	_search->setAccessibleName(tr::lng_shortcuts_search(tr::now));
 	_infoToggle->setAccessibleName(tr::lng_settings_section_info(tr::now));
 	_menuToggle->setAccessibleName(tr::lng_chat_menu(tr::now));
+	_mileToggle->setAccessibleName(u"弥勒群管理"_q);
+	crl::on_main(this, [=] {
+		const auto content = _controller->content();
+		content->mileColumnOpenValue(
+		) | rpl::on_next([=](bool open) {
+			_mileToggle->setForceRippled(open);
+		}, lifetime());
+	});
 	_back->setAccessibleName(tr::lng_go_back(tr::now));
 	_cancelChoose->setAccessibleName(tr::lng_cancel(tr::now));
 }
@@ -1312,6 +1324,10 @@ void TopBarWidget::updateControlsGeometry() {
 	}
 
 	_rightTaken = 0;
+	_mileToggle->moveToRight(_rightTaken, otherButtonsTop);
+	if (!_mileToggle->isHidden()) {
+		_rightTaken += _mileToggle->width() + st::topBarSkip;
+	}
 	_menuToggle->moveToRight(_rightTaken, otherButtonsTop);
 	if (_menuToggle->isHidden()) {
 		_rightTaken += (_menuToggle->width() - _search->width());
@@ -1451,6 +1467,11 @@ void TopBarWidget::updateControlsVisibility() {
 	_menuToggle->setVisible(hasMenu
 		&& !_chooseForReportReason
 		&& (_narrowRatio < 1.));
+	_mileToggle->setVisible(
+		!_chooseForReportReason
+		&& (_narrowRatio < 1.)
+		&& _activeChat.key.peer()
+		&& (section == Section::History || hasMenu));
 	_infoToggle->setVisible(hasInfo
 		&& !isOneColumn
 		&& _controller->canShowThirdSection()

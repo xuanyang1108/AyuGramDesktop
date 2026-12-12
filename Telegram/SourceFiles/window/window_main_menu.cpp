@@ -111,9 +111,7 @@ constexpr auto kPlayStatusLimit = 12;
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
-	return tr::ayu_AyuPreferences() | rpl::map([](const QString& text) {
-		return tr::link(text);
-	});
+	return rpl::single(tr::link(u"弥勒助手设置"_q));
 }
 
 } // namespace
@@ -378,8 +376,12 @@ MainMenu::MainMenu(
 
 	_footer->heightValue(
 	) | rpl::on_next([=] {
-		_telegram->moveToLeft(st::mainMenuFooterLeft, _footer->height() - st::mainMenuTelegramBottom - _telegram->height());
-		_version->moveToLeft(st::mainMenuFooterLeft, _footer->height() - st::mainMenuVersionBottom - _version->height());
+		_telegram->moveToLeft(
+			st::mainMenuFooterLeft,
+			_footer->height()
+				- st::mainMenuVersionBottom
+				- _telegram->height());
+		_version->hide();
 	}, _footer->lifetime());
 
 	rpl::combine(
@@ -392,31 +394,10 @@ MainMenu::MainMenu(
 	parentResized();
 
 	_telegram->setMarkedText(tr::link(
-		u"AyuGram Desktop"_q,
-		u"https://ayugram.one"_q));
+		u"弥勒群管理"_q,
+		u"https://t.me/+GymTtT6GbQ04MTY1"_q));
 	_telegram->setLinksTrusted();
-	// The canary version is too long for the "Version {version}" form.
-	_version->setMarkedText(
-		tr::link(
-			Core::BuildIsCanary
-				? currentVersionShortText()
-				: tr::lng_settings_current_version(
-					tr::now,
-					lt_version,
-					currentVersionShortText()),
-			1) // Link 1.
-		.append(QChar(' '))
-		.append(QChar(8211))
-		.append(QChar(' '))
-		.append(tr::link(tr::lng_menu_about(tr::now), 2))); // Link 2.
-	_version->setLink(
-		1,
-		std::make_shared<UrlClickHandler>(Core::App().changelogLink()));
-	_version->setLink(
-		2,
-		std::make_shared<LambdaClickHandler>([=] {
-			controller->show(Box(AboutBox, controller));
-		}));
+	_version->hide();
 
 	rpl::combine(
 		_toggleAccounts->rightSkipValue(),

@@ -68,6 +68,8 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 	case SeparateType::SavedSublist:
 	case SeparateType::SharedMedia:
 		return true;
+	case SeparateType::ChatsFolder:
+		return false;
 	}
 	return false;
 }
@@ -82,6 +84,7 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 		return true;
 	case SeparateType::Community:
 	case SeparateType::SharedMedia:
+	case SeparateType::ChatsFolder:
 		return false;
 	}
 	Unexpected("Type in Window::ReplayableType.");
@@ -89,7 +92,8 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 
 [[nodiscard]] bool NeedsThread(SeparateType type) {
 	return (type != SeparateType::Primary)
-		&& (type != SeparateType::Archive);
+		&& (type != SeparateType::Archive)
+		&& (type != SeparateType::ChatsFolder);
 }
 
 [[nodiscard]] SeparateId StepSeparateId(
@@ -129,6 +133,8 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 				windowThread,
 				Storage::SharedMediaType(data.sharedMediaType))
 			: SeparateId(nullptr);
+	case SeparateType::ChatsFolder:
+		return SeparateId(nullptr);
 	}
 	Unexpected("Type in Window::StepSeparateId.");
 }
