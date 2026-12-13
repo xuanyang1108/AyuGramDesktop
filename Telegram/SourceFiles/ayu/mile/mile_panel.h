@@ -27,9 +27,9 @@ public:
 
 	void setPeer(PeerData *peer);
 	[[nodiscard]] PeerData *peer() const;
+	void showPunish(PeerData *peer);
 
 	class MediaWell;
-	class SectionTitle;
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -43,7 +43,6 @@ private:
 	PeerData *_peer = nullptr;
 	GroupConfig _config;
 	int _page = 0;
-	bool _sectionsOpen[5] = {};
 
 	class Header;
 	object_ptr<Header> _header;

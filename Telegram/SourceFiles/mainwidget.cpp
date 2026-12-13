@@ -1960,6 +1960,16 @@ void MainWidget::setMileColumnOpen(bool open) {
 	_controller->updateColumnLayout();
 }
 
+void MainWidget::openMilePunish(not_null<PeerData*> peer) {
+	_milePeerId = peer->id;
+	if (!_mileOpen) {
+		setMileColumnOpen(true);
+	}
+	if (_milePanel) {
+		_milePanel->showPunish(peer);
+	}
+}
+
 int MainWidget::mileColumnWidth() const {
 	return _mileOpen ? st::columnMinimalWidthThird : 0;
 }

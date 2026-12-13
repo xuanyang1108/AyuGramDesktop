@@ -21,7 +21,9 @@
 #include "styles/style_settings.h"
 #include "styles/style_widgets.h"
 #include "styles/style_window.h"
+#include "ui/grouped_layout.h"
 #include "ui/painter.h"
+#include "media/clip/media_clip_reader.h"
 #include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
@@ -37,10 +39,13 @@
 #include <QtCore/QPointer>
 #include <QtGui/QDragEnterEvent>
 #include <QtGui/QDropEvent>
-#include <QtCore/QMimeData>
+#include <QtGui/QImage>
+#include <QtGui/QImageReader>
+#include <QtGui/QPainterPath>
 #include <QtWidgets/QFileDialog>
 
 #include <algorithm>
+#include <variant>
 
 #include <QtCore/QTimer>
 
@@ -490,21 +495,35 @@ public:
 	MediaWell(
 		QWidget *parent,
 		not_null<Window::SessionController*> controller,
-		MediaRef *ref);
+		std::vector<MediaRef> *files);
+
+	void reload();
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
 	void dragEnterEvent(QDragEnterEvent *e) override;
 	void dragMoveEvent(QDragMoveEvent *e) override;
 	void dropEvent(QDropEvent *e) override;
+	void resizeEvent(QResizeEvent *e) override;
 
 private:
-	void applyPath(const QString &path, bool video);
+	struct Frame {
+		QString path;
+		QImage image;
+		bool video = false;
+		QSize size;
+	};
+
+	void appendPath(const QString &path, bool video);
 	void takeItem(not_null<HistoryItem*> item);
+	void refreshFrames();
+	void relayout();
 	bool acceptMime(const QMimeData *data) const;
+	[[nodiscard]] QImage frameFor(const MediaRef &file) const;
 
 	const not_null<Window::SessionController*> _controller;
-	MediaRef *_ref = nullptr;
+	std::vector<MediaRef> *_files = nullptr;
+	std::vector<Frame> _frames;
 	QString _waitingPath;
 	bool _waitingVideo = false;
 	std::shared_ptr<Data::PhotoMedia> _waitingView;
@@ -650,16 +669,15 @@ void Panel::Header::paintEvent(QPaintEvent *e) {
 Panel::MediaWell::MediaWell(
 	QWidget *parent,
 	not_null<Window::SessionController*> controller,
-	MediaRef *ref)
+	std::vector<MediaRef> *files)
 : RpWidget(parent)
 , _controller(controller)
-, _ref(ref) {
+, _files(files) {
 	setAcceptDrops(true);
-	setFixedHeight(st::mileFieldHeight);
 	_controller->session().downloaderTaskFinished(
 	) | rpl::on_next([=] {
 		if (!_waitingPath.isEmpty() && QFile::exists(_waitingPath)) {
-			applyPath(_waitingPath, _waitingVideo);
+			appendPath(_waitingPath, _waitingVideo);
 			_waitingPath.clear();
 		} else if (_waitingView) {
 			const auto dest = cWorkingDir()
@@ -668,11 +686,18 @@ Panel::MediaWell::MediaWell(
 				+ u"_photo.png"_q;
 			QDir().mkpath(cWorkingDir() + u"mile/media/"_q);
 			if (_waitingView->saveToFile(dest)) {
-				applyPath(dest, false);
+				appendPath(dest, false);
 				_waitingView = nullptr;
 			}
 		}
 	}, _wait);
+	reload();
+}
+
+void Panel::MediaWell::reload() {
+	refreshFrames();
+	relayout();
+	update();
 }
 
 bool Panel::MediaWell::acceptMime(const QMimeData *data) const {
@@ -693,14 +718,101 @@ void Panel::MediaWell::dragMoveEvent(QDragMoveEvent *e) {
 	}
 }
 
-void Panel::MediaWell::applyPath(const QString &path, bool video) {
-	if (!_ref || path.isEmpty()) {
+QImage Panel::MediaWell::frameFor(const MediaRef &file) const {
+	if (file.path.isEmpty() || !QFile::exists(file.path)) {
+		return {};
+	}
+	if (!file.video) {
+		auto image = QImage(file.path);
+		if (image.width() > 800 || image.height() > 800) {
+			image = image.scaled(
+				800,
+				800,
+				Qt::KeepAspectRatio,
+				Qt::SmoothTransformation);
+		}
+		return image;
+	}
+	const auto prepared = Media::Clip::PrepareForSending(file.path, QByteArray());
+	if (const auto video = std::get_if<Ui::PreparedFileInformation::Video>(
+			&prepared.media)) {
+		return video->thumbnail;
+	}
+	return {};
+}
+
+void Panel::MediaWell::appendPath(const QString &path, bool video) {
+	if (!_files || path.isEmpty()) {
 		return;
 	}
-	_ref->path = path;
-	_ref->name = QFileInfo(path).fileName();
-	_ref->video = video;
-	update();
+	auto ref = MediaRef();
+	SetMediaFile(&ref, path, false);
+	ref.video = video || ref.video;
+	const auto image = frameFor(ref);
+	if (!image.isNull()) {
+		ref.width = image.width();
+		ref.height = image.height();
+	}
+	_files->push_back(ref);
+	reload();
+}
+
+void Panel::MediaWell::refreshFrames() {
+	_frames.clear();
+	if (!_files) {
+		return;
+	}
+	_frames.reserve(_files->size());
+	for (auto &file : *_files) {
+		auto image = frameFor(file);
+		if (!image.isNull() && (file.width <= 0 || file.height <= 0)) {
+			file.width = image.width();
+			file.height = image.height();
+		}
+		_frames.push_back({
+			.path = file.path,
+			.image = std::move(image),
+			.video = file.video,
+			.size = QSize(
+				(file.width > 0) ? file.width : 4,
+				(file.height > 0) ? file.height : 3),
+		});
+	}
+}
+
+void Panel::MediaWell::relayout() {
+	const auto pad = st::mileHeaderPhotoLeft;
+	const auto inner = std::max(width() - pad * 2, st::mileButtonHeight);
+	auto height = st::milePreviewMin;
+	if (!_frames.empty()) {
+		height = 0;
+		for (auto offset = 0; offset < int(_frames.size()); offset += 10) {
+			const auto count = std::min(10, int(_frames.size()) - offset);
+			auto sizes = std::vector<QSize>();
+			sizes.reserve(count);
+			for (auto i = 0; i < count; ++i) {
+				const auto size = _frames[offset + i].size;
+				sizes.push_back(size.isEmpty() ? QSize(4, 3) : size);
+			}
+			const auto layout = Ui::LayoutMediaGroup(
+				sizes,
+				inner,
+				std::max(inner / 2, 1),
+				st::mileAlbumSpacing);
+			auto groupHeight = 0;
+			for (const auto &item : layout) {
+				groupHeight = std::max(
+					groupHeight,
+					item.geometry.y() + item.geometry.height());
+			}
+			height += groupHeight + st::mileAlbumSpacing;
+		}
+		if (_frames.size() == 1) {
+			height += st::mileNameLine;
+		}
+		height += pad;
+	}
+	setFixedHeight(std::max(height, st::milePreviewMin));
 }
 
 void Panel::MediaWell::takeItem(not_null<HistoryItem*> item) {
@@ -720,7 +832,7 @@ void Panel::MediaWell::takeItem(not_null<HistoryItem*> item) {
 		}
 		const auto existing = document->filepath(true);
 		if (!existing.isEmpty()) {
-			applyPath(CopyIntoLibrary(existing), video);
+			appendPath(CopyIntoLibrary(existing), video);
 			return;
 		}
 		const auto dest = cWorkingDir()
@@ -745,7 +857,7 @@ void Panel::MediaWell::takeItem(not_null<HistoryItem*> item) {
 			+ u"_photo.png"_q;
 		QDir().mkpath(cWorkingDir() + u"mile/media/"_q);
 		if (_waitingView->saveToFile(dest)) {
-			applyPath(dest, false);
+			appendPath(dest, false);
 			_waitingView = nullptr;
 			return;
 		}
@@ -756,49 +868,130 @@ void Panel::MediaWell::takeItem(not_null<HistoryItem*> item) {
 	_controller->showToast(u"只能拖入照片或视频"_q);
 }
 
+void Panel::MediaWell::resizeEvent(QResizeEvent *e) {
+	RpWidget::resizeEvent(e);
+	if (e->oldSize().width() != width()) {
+		relayout();
+	}
+}
+
 void Panel::MediaWell::dropEvent(QDropEvent *e) {
 	const auto data = e->mimeData();
-	if (!data) {
+	if (!data || !_files) {
 		return;
 	}
 	e->acceptProposedAction();
+	auto added = 0;
 	if (data->hasFormat(u"application/x-td-forward"_q)) {
 		const auto ids = _controller->session().data().takeMimeForwardIds();
 		for (const auto &id : ids) {
 			if (const auto item = _controller->session().data().message(id)) {
+				const auto before = _files ? int(_files->size()) : 0;
 				takeItem(item);
-				return;
+				added += _files ? int(_files->size()) - before : 0;
 			}
 		}
+	} else {
+		added += AppendDroppedMedia(data, _files);
 	}
-	if (!TakeExternalDrop(data, _ref)) {
+	if (!added) {
 		_controller->showToast(u"只能拖入照片或视频"_q);
 		return;
 	}
-	update();
+	reload();
 }
 
 void Panel::MediaWell::paintEvent(QPaintEvent *e) {
 	Painter p(this);
-	p.fillRect(rect(), st::windowBgOver);
-	p.setPen(st::windowSubTextFg);
-	p.setFont(st::normalFont);
-	const auto name = (_ref && !_ref->name.isEmpty())
-		? _ref->name
-		: u"把照片或视频拖到这里，可以来自 Telegram 或微信"_q;
-	p.drawText(
-		rect().marginsRemoved(QMargins(
-			st::mileHeaderTextGap,
-			0,
-			st::mileHeaderTextGap,
-			0)),
-		Qt::AlignCenter,
-		st::normalFont->elided(name, width() - st::mileHeaderTextGap * 2));
+	auto hq = PainterHighQualityEnabler(p);
+	const auto pad = st::mileHeaderPhotoLeft;
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::windowBgOver);
+	p.drawRoundedRect(rect(), st::mileButtonRadius, st::mileButtonRadius);
+	if (_frames.empty()) {
+		p.setPen(st::windowSubTextFg);
+		p.setFont(st::normalFont);
+		p.drawText(
+			rect().marginsRemoved(QMargins(pad, 0, pad, 0)),
+			Qt::AlignCenter,
+			u"把照片或视频拖到这里，可以来自 Telegram 或微信"_q);
+		return;
+	}
+	auto top = pad / 2;
+	const auto inner = std::max(width() - pad * 2, 1);
+	for (auto offset = 0; offset < int(_frames.size()); offset += 10) {
+		const auto count = std::min(10, int(_frames.size()) - offset);
+		auto sizes = std::vector<QSize>();
+		sizes.reserve(count);
+		for (auto i = 0; i < count; ++i) {
+			const auto size = _frames[offset + i].size;
+			sizes.push_back(size.isEmpty() ? QSize(4, 3) : size);
+		}
+		const auto layout = Ui::LayoutMediaGroup(
+			sizes,
+			inner,
+			std::max(inner / 2, 1),
+			st::mileAlbumSpacing);
+		for (auto i = 0; i < count; ++i) {
+			const auto rect = layout[i].geometry.translated(pad, top);
+			const auto &frame = _frames[offset + i];
+			p.setBrush(st::windowBg);
+			p.setPen(Qt::NoPen);
+			p.drawRect(rect);
+			if (!frame.image.isNull()) {
+				const auto scaled = frame.image.scaled(
+					rect.size(),
+					Qt::KeepAspectRatioByExpanding,
+					Qt::SmoothTransformation);
+				const auto source = QRect(
+					(scaled.width() - rect.width()) / 2,
+					(scaled.height() - rect.height()) / 2,
+					rect.width(),
+					rect.height());
+				p.drawImage(rect, scaled, source);
+			}
+			if (frame.video) {
+				const auto side = st::milePlaySize;
+				const auto mark = QRect(
+					rect.x() + (rect.width() - side) / 2,
+					rect.y() + (rect.height() - side) / 2,
+					side,
+					side);
+				p.setBrush(st::toastBg);
+				p.drawEllipse(mark);
+				auto triangle = QPainterPath();
+				const auto inset = side / 3;
+				triangle.moveTo(mark.left() + inset, mark.top() + inset / 2);
+				triangle.lineTo(mark.right() - inset / 2, mark.center().y());
+				triangle.lineTo(mark.left() + inset, mark.bottom() - inset / 2);
+				triangle.closeSubpath();
+				p.setBrush(st::toastFg);
+				p.drawPath(triangle);
+			}
+		}
+		auto groupHeight = 0;
+		for (const auto &item : layout) {
+			groupHeight = std::max(
+				groupHeight,
+				item.geometry.y() + item.geometry.height());
+		}
+		top += groupHeight + st::mileAlbumSpacing;
+	}
+	if (_frames.size() == 1 && _files && !_files->empty()) {
+		p.setPen(st::windowSubTextFg);
+		p.setFont(st::normalFont);
+		p.drawText(
+			QRect(pad, height() - st::mileNameLine, width() - pad * 2, st::mileNameLine),
+			Qt::AlignCenter,
+			st::normalFont->elided(
+				_files->front().name,
+				width() - pad * 2));
+	}
 }
 
 namespace {
 
-void AddMediaPicker(Host &host, MediaRef *media) {
+void AddMediaPicker(Host &host, std::vector<MediaRef> *media) {
 	const auto well = host.inner->add(object_ptr<Panel::MediaWell>(
 		host.inner,
 		host.controller,
@@ -810,13 +1003,19 @@ void AddMediaPicker(Host &host, MediaRef *media) {
 			st::defaultBoxButton),
 		st::boxRowPadding);
 	local->setClickedCallback([=, &host] {
-		const auto path = QFileDialog::getOpenFileName(
+		const auto paths = QFileDialog::getOpenFileNames(
 			host.inner,
 			u"本地上传"_q,
 			QString(),
 			u"照片和视频 (*.jpg *.jpeg *.png *.gif *.webp *.bmp *.mp4 *.mov *.webm *.mkv *.avi)"_q);
-		SetMediaFile(media, path, true);
-		well->update();
+		for (const auto &path : paths) {
+			auto ref = MediaRef();
+			SetMediaFile(&ref, path, true);
+			if (!ref.path.isEmpty()) {
+				media->push_back(std::move(ref));
+			}
+		}
+		well->reload();
 	});
 	AddNav(host.inner, u"通过 Telegram 上传"_q, [&] {
 		host.controller->showToast(
@@ -839,8 +1038,12 @@ void AddMediaPicker(Host &host, MediaRef *media) {
 		}
 		for (const auto &file : files) {
 			(*host.menu)->addAction(QFileInfo(file).fileName(), [=] {
-				SetMediaFile(media, file, false);
-				well->update();
+				auto ref = MediaRef();
+				SetMediaFile(&ref, file, false);
+				if (!ref.path.isEmpty()) {
+					media->push_back(std::move(ref));
+				}
+				well->reload();
 			});
 		}
 		(*host.menu)->popup(library->mapToGlobal(
@@ -1028,7 +1231,7 @@ void FillBroadcast(Host &host) {
 			return;
 		}
 		const auto body = text->getLastText().trimmed();
-		if (body.isEmpty() && host.config->broadcastMedia.path.isEmpty()) {
+		if (body.isEmpty() && !HasMedia(host.config->broadcastMedia)) {
 			return;
 		}
 		host.config->broadcastText = body;
@@ -1212,9 +1415,9 @@ void FillArchives(Host &host) {
 				[](const NamedText &row) { return row.enabled; })));
 	auto index = 0;
 	for (auto &row : host.config->archives) {
-		const auto title = row.media.name.isEmpty()
+		const auto title = MediaLabel(row.media).isEmpty()
 			? row.name
-			: (row.name + u" ["_q + row.media.name + u"]"_q);
+			: (row.name + u" ["_q + MediaLabel(row.media) + u"]"_q);
 		AddToggle(host.inner, title, &row.enabled);
 		AddNav(host.inner, u"删除 "_q + row.name, [=, &host] {
 			if (index < int(host.config->archives.size())) {
@@ -1303,9 +1506,9 @@ void FillPage(Host &host, Page page) {
 			const auto label = row.name
 				+ u" → "_q
 				+ row.text
-				+ (row.media.name.isEmpty()
+				+ (MediaLabel(row.media).isEmpty()
 					? QString()
-					: (u" ["_q + row.media.name + u"]"_q));
+					: (u" ["_q + MediaLabel(row.media) + u"]"_q));
 			AddNav(host.inner, label, [=, &host] {
 				if (index < int(host.config->autoReplies.size())) {
 					host.config->autoReplies.erase(
@@ -1405,9 +1608,9 @@ void FillPage(Host &host, Page page) {
 					+ u" · "_q
 					+ QString::number(item.everyMinutes)
 					+ u" 分钟"_q
-					+ (item.media.name.isEmpty()
+					+ (MediaLabel(item.media).isEmpty()
 						? QString()
-						: (u" ["_q + item.media.name + u"]"_q)),
+						: (u" ["_q + MediaLabel(item.media) + u"]"_q)),
 				[=, &host] {
 					if (index < int(host.config->schedules.size())) {
 						host.config->schedules.erase(
@@ -1422,7 +1625,7 @@ void FillPage(Host &host, Page page) {
 		AddMediaPicker(host, &host.config->scheduleDraft);
 		AddPrimary(host.inner, u"添加"_q, [=, &host] {
 			const auto body = text->getLastText().trimmed();
-			if (body.isEmpty() && host.config->scheduleDraft.path.isEmpty()) {
+			if (body.isEmpty() && !HasMedia(host.config->scheduleDraft)) {
 				return;
 			}
 			host.config->schedules.push_back({
@@ -1506,24 +1709,19 @@ void FillPage(Host &host, Page page) {
 
 } // namespace
 
-class Panel::SectionTitle final : public Ui::AbstractButton {
+class GroupTitle final : public Ui::RpWidget {
 public:
-	SectionTitle(
-		QWidget *parent,
-		const QString &title,
-		const QColor &dot,
-		bool open)
-	: AbstractButton(parent)
+	GroupTitle(QWidget *parent, const QString &title, const QColor &dot)
+	: RpWidget(parent)
 	, _title(title)
-	, _dot(dot)
-	, _open(open) {
-		setFixedHeight(st::mileSectionHeight);
+	, _dot(dot) {
+		setFixedHeight(st::mileGroupTitleHeight);
 	}
 
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		Painter p(this);
-		p.fillRect(rect(), _open ? st::windowBgOver : st::windowBg);
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(_dot);
 		const auto dot = st::mileDotSize;
@@ -1532,32 +1730,96 @@ protected:
 			(height() - dot) / 2,
 			dot,
 			dot);
-		p.setPen(st::windowFg);
+		p.setPen(st::windowSubTextFg);
 		p.setFont(st::semiboldFont);
 		const auto left = st::mileHeaderPhotoLeft + dot + st::mileHeaderTextGap;
 		p.drawText(
 			left,
 			0,
-			width() - left - st::mileHeaderPhotoLeft * 2,
+			width() - left - st::mileHeaderPhotoLeft,
 			height(),
 			Qt::AlignVCenter | Qt::AlignLeft,
 			_title);
-		p.setPen(st::windowSubTextFg);
-		p.drawText(
-			width() - st::mileHeaderPhotoLeft * 2,
-			0,
-			st::mileHeaderPhotoLeft,
-			height(),
-			Qt::AlignCenter,
-			_open ? u"▾"_q : u"▸"_q);
 	}
 
 private:
 	QString _title;
 	QColor _dot;
-	bool _open = false;
 
 };
+
+class MileButton final : public Ui::AbstractButton {
+public:
+	MileButton(QWidget *parent, const QString &text, Fn<void()> click)
+	: AbstractButton(parent)
+	, _text(text) {
+		setClickedCallback(std::move(click));
+		setCursor(style::cur_pointer);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Painter p(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(isOver() ? st::lightButtonBgOver : st::lightButtonBg);
+		p.drawRoundedRect(
+			rect(),
+			st::mileButtonRadius,
+			st::mileButtonRadius);
+		p.setPen(st::windowFg);
+		p.setFont(st::semiboldFont);
+		p.drawText(rect(), Qt::AlignCenter, st::semiboldFont->elided(
+			_text,
+			width() - st::mileButtonGap * 2));
+	}
+
+private:
+	QString _text;
+
+};
+
+void AddButtonRows(
+		not_null<Ui::VerticalLayout*> inner,
+		const std::vector<std::pair<QString, Page>> &rows,
+		Fn<void(Page)> open) {
+	for (auto i = 0; i < int(rows.size()); i += 2) {
+		const auto alone = (i + 1 >= int(rows.size()));
+		const auto row = inner->add(object_ptr<Ui::RpWidget>(inner));
+		row->setFixedHeight(st::mileButtonHeight + st::mileButtonGap);
+		const auto leftPage = rows[i].second;
+		const auto left = new MileButton(row, rows[i].first, [=] {
+			open(leftPage);
+		});
+		const auto right = alone
+			? nullptr
+			: new MileButton(row, rows[i + 1].first, [=] {
+				open(rows[i + 1].second);
+			});
+		left->show();
+		if (right) {
+			right->show();
+		}
+		row->sizeValue(
+		) | rpl::on_next([=](QSize size) {
+			const auto pad = st::mileHeaderPhotoLeft;
+			const auto gap = st::mileButtonGap;
+			const auto height = st::mileButtonHeight;
+			const auto innerWidth = std::max(0, size.width() - pad * 2);
+			if (!right) {
+				left->setGeometry(pad, 0, innerWidth, height);
+				return;
+			}
+			const auto width = (innerWidth - gap) / 2;
+			left->setGeometry(pad, 0, width, height);
+			right->setGeometry(
+				pad + width + gap,
+				0,
+				innerWidth - width - gap,
+				height);
+		}, row->lifetime());
+	}
+}
 
 
 Panel::~Panel() = default;
@@ -1585,9 +1847,6 @@ void Panel::setPeer(PeerData *peer) {
 	}
 	_peer = peer;
 	_page = int(Page::Home);
-	for (auto &open : _sectionsOpen) {
-		open = false;
-	}
 	if (peer) {
 		_config = Store::Get(&_controller->session()).config(PeerKey(peer));
 		_config.peerKey = PeerKey(peer);
@@ -1597,6 +1856,19 @@ void Panel::setPeer(PeerData *peer) {
 	}
 	_header->showPeer(peer);
 	rebuild();
+}
+
+void Panel::showPunish(PeerData *peer) {
+	if (!peer) {
+		return;
+	}
+	if (peer != _peer) {
+		_peer = peer;
+		_config = Store::Get(&_controller->session()).config(PeerKey(peer));
+		_config.peerKey = PeerKey(peer);
+		_config.chatId = BotChatId(peer);
+	}
+	openPage(int(Page::Punish));
 }
 
 PeerData *Panel::peer() const {
@@ -1680,7 +1952,11 @@ void Panel::rebuild() {
 					{ u"机器人管理员"_q, Page::BotAdmins },
 					{ u"机器人群/频道权限"_q, Page::BotRights },
 					{ u"机器人操作记录"_q, Page::Log },
-					{ u"私信管理"_q, Page::PrivateHub },
+					{ u"机器人 Start 消息"_q, Page::Start },
+					{ u"机器人自动回复"_q, Page::AutoReply },
+					{ u"机器人客服组"_q, Page::Service },
+					{ u"主动消息"_q, Page::Broadcast },
+					{ u"私聊命令"_q, Page::PrivateCommands },
 				},
 			},
 			{
@@ -1728,40 +2004,19 @@ void Panel::rebuild() {
 				},
 			},
 		};
-		auto index = 0;
 		for (const auto &section : sections) {
-			const auto header = _inner->add(object_ptr<SectionTitle>(
+			_inner->add(object_ptr<GroupTitle>(
 				_inner,
 				section.title,
-				section.dot,
-				_sectionsOpen[index]));
-			const auto sectionIndex = index;
-			header->setClickedCallback([=] {
-				_sectionsOpen[sectionIndex] = !_sectionsOpen[sectionIndex];
-				QTimer::singleShot(0, this, [=] { rebuild(); });
-			});
-			if (_sectionsOpen[index]) {
-				for (const auto &row : section.rows) {
-					AddNav(_inner, row.title, [=] {
-						const auto next = int(row.page);
-						QTimer::singleShot(0, this, [=] { openPage(next); });
-					});
-				}
+				section.dot));
+			auto pairs = std::vector<std::pair<QString, Page>>();
+			pairs.reserve(section.rows.size());
+			for (const auto &row : section.rows) {
+				pairs.push_back({ row.title, row.page });
 			}
-			++index;
-		}
-	} else if (page == Page::PrivateHub) {
-		const auto entries = {
-			std::pair{ u"机器人 Start 消息"_q, Page::Start },
-			std::pair{ u"机器人自动回复"_q, Page::AutoReply },
-			std::pair{ u"机器人客服组"_q, Page::Service },
-			std::pair{ u"主动消息"_q, Page::Broadcast },
-			std::pair{ u"私聊命令"_q, Page::PrivateCommands },
-		};
-		for (const auto &entry : entries) {
-			AddNav(_inner, entry.first, [=] {
-				const auto next = int(entry.second);
-				QTimer::singleShot(0, this, [=] { openPage(next); });
+			AddButtonRows(_inner, pairs, [=](Page next) {
+				const auto page = int(next);
+				QTimer::singleShot(0, this, [=] { openPage(page); });
 			});
 		}
 	} else {

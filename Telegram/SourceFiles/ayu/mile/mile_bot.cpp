@@ -236,13 +236,19 @@ private:
 	void sendReady(
 		const QString &chatId,
 		const QString &text,
-		const MediaRef &media,
+		const std::vector<MediaRef> &media,
 		const QJsonObject &markup);
 	void sendMedia(
 		const QString &chatId,
 		const QString &text,
 		const MediaRef &media,
 		const QJsonObject &markup);
+	void sendAlbum(
+		const QString &chatId,
+		const QString &text,
+		const std::vector<MediaRef> &files,
+		int offset,
+		int count);
 	void restrictUser(
 		const QString &chatId,
 		qint64 userId,
@@ -479,12 +485,31 @@ void Poller::sendText(
 void Poller::sendReady(
 		const QString &chatId,
 		const QString &text,
-		const MediaRef &media,
+		const std::vector<MediaRef> &media,
 		const QJsonObject &markup) {
-	if (!media.path.isEmpty() && QFile::exists(media.path)) {
-		sendMedia(chatId, text, media, markup);
-	} else if (!text.trimmed().isEmpty()) {
-		sendText(chatId, text, markup, nullptr);
+	auto files = std::vector<MediaRef>();
+	for (const auto &file : media) {
+		if (!file.path.isEmpty() && QFile::exists(file.path)) {
+			files.push_back(file);
+		}
+	}
+	if (files.empty()) {
+		if (!text.trimmed().isEmpty() || !markup.isEmpty()) {
+			sendText(chatId, text, markup, nullptr);
+		}
+		return;
+	}
+	if (files.size() == 1 || !markup.isEmpty()) {
+		sendMedia(chatId, text, files.front(), markup);
+		if (files.size() == 1) {
+			return;
+		}
+		files.erase(files.begin());
+		text.clear();
+	}
+	for (auto offset = 0; offset < int(files.size()); offset += 10) {
+		const auto count = std::min(10, int(files.size()) - offset);
+		sendAlbum(chatId, (offset == 0) ? text : QString(), files, offset, count);
 	}
 }
 
@@ -544,6 +569,68 @@ void Poller::sendMedia(
 	multi->append(part);
 	auto request = QNetworkRequest(QUrl(
 		u"https://api.telegram.org/bot%1/%2"_q.arg(token, method)));
+	request.setTransferTimeout(60000);
+	const auto reply = _network.post(request, multi);
+	multi->setParent(reply);
+	QObject::connect(reply, &QNetworkReply::finished, this, [=] {
+		reply->deleteLater();
+	});
+}
+
+void Poller::sendAlbum(
+		const QString &chatId,
+		const QString &text,
+		const std::vector<MediaRef> &files,
+		int offset,
+		int count) {
+	if (count < 1 || offset < 0 || offset >= int(files.size())) {
+		return;
+	}
+	count = std::min(count, int(files.size()) - offset);
+	auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+	const auto addField = [&](const QString &name, const QByteArray &body) {
+		auto part = QHttpPart();
+		part.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			u"form-data; name=\"%1\""_q.arg(name));
+		part.setBody(body);
+		multi->append(part);
+	};
+	auto media = QJsonArray();
+	for (auto i = 0; i < count; ++i) {
+		const auto &file = files[offset + i];
+		const auto suffix = QFileInfo(file.path).suffix().toLower();
+		const auto type = (suffix == u"gif"_q)
+			? u"animation"_q
+			: (file.video ? u"video"_q : u"photo"_q);
+		const auto attach = u"file"_q + QString::number(i);
+		auto item = QJsonObject{
+			{ u"type"_q, type },
+			{ u"media"_q, u"attach://"_q + attach },
+		};
+		if (i == 0 && !text.trimmed().isEmpty()) {
+			item.insert(u"caption"_q, text);
+		}
+		media.append(item);
+		auto *source = new QFile(file.path);
+		if (!source->open(QIODevice::ReadOnly)) {
+			source->deleteLater();
+			continue;
+		}
+		source->setParent(multi);
+		auto part = QHttpPart();
+		part.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			u"form-data; name=\"%1\"; filename=\"%2\""_q.arg(
+				attach,
+				QFileInfo(file.path).fileName()).toUtf8());
+		part.setBodyDevice(source);
+		multi->append(part);
+	}
+	addField(u"chat_id"_q, chatId.toUtf8());
+	addField(u"media"_q, QJsonDocument(media).toJson(QJsonDocument::Compact));
+	auto request = QNetworkRequest(QUrl(
+		u"https://api.telegram.org/bot%1/sendMediaGroup"_q.arg(token)));
 	request.setTransferTimeout(60000);
 	const auto reply = _network.post(request, multi);
 	multi->setParent(reply);
@@ -704,7 +791,7 @@ void Poller::handlePrivate(
 			const auto group = Store::Get(item.accountId).config(item.peerKey);
 			if (group.startEnabled
 				&& (!group.startText.trimmed().isEmpty()
-					|| !group.startMedia.path.isEmpty())) {
+					|| !HasMedia(group.startMedia))) {
 				chosen = group;
 				break;
 			}
@@ -724,7 +811,7 @@ void Poller::handlePrivate(
 		for (const auto &reply : group.autoReplies) {
 			if (ContainsWord(text, reply)
 				&& (!reply.text.trimmed().isEmpty()
-					|| !reply.media.path.isEmpty())) {
+					|| !HasMedia(reply.media))) {
 				sendReady(chatId, reply.text, reply.media, {});
 				return;
 			}
@@ -830,7 +917,7 @@ void Poller::handleMessage(
 			const auto delay = config.welcomeDeleteAfter.toInt();
 			const auto removeLater = (config.welcomeDeleteMode != u"none"_q)
 				&& (delay > 0);
-			if (!config.welcomeMedia.path.isEmpty()) {
+			if (HasMedia(config.welcomeMedia)) {
 				sendReady(chatId, text, config.welcomeMedia, markup);
 			} else {
 				sendText(chatId, text, markup, [=](QJsonObject sent) {
@@ -1066,7 +1153,7 @@ void Poller::tickClock() {
 		if (stored.coldEnabled
 			&& stored.coldMinutes > 0
 			&& (!stored.coldText.trimmed().isEmpty()
-				|| !stored.coldMedia.path.isEmpty())) {
+				|| HasMedia(stored.coldMedia))) {
 			const auto last = _coldLast[binding.chatId];
 			if (last
 				&& !_coldSent[binding.chatId]
@@ -1085,7 +1172,7 @@ void Poller::tickClock() {
 		}
 		for (auto &item : stored.schedules) {
 			if (!item.enabled
-				|| (item.text.trimmed().isEmpty() && item.media.path.isEmpty())) {
+				|| (item.text.trimmed().isEmpty() && !HasMedia(item.media))) {
 				continue;
 			}
 			if (item.everyMinutes < 1) {
@@ -1177,9 +1264,9 @@ void Runtime::Send(
 		const QString &token,
 		const QString &chatId,
 		const QString &text,
-		const MediaRef &media,
+		const std::vector<MediaRef> &media,
 		std::function<void(QString)> done) {
-	if (media.path.isEmpty() || !QFile::exists(media.path)) {
+	if (!HasMedia(media)) {
 		Call(
 			token,
 			u"sendMessage"_q,
@@ -1194,21 +1281,87 @@ void Runtime::Send(
 			});
 		return;
 	}
-	const auto suffix = QFileInfo(media.path).suffix().toLower();
-	const auto method = (suffix == u"mp4"_q
-			|| suffix == u"mov"_q
-			|| suffix == u"webm"_q
-			|| suffix == u"mkv"_q
-			|| suffix == u"avi"_q)
-		? u"sendVideo"_q
-		: (suffix == u"gif"_q)
-		? u"sendAnimation"_q
-		: u"sendPhoto"_q;
-	const auto field = (method == u"sendVideo"_q)
-		? u"video"_q
-		: (method == u"sendAnimation"_q)
-		? u"animation"_q
-		: u"photo"_q;
+	auto files = std::vector<MediaRef>();
+	for (const auto &file : media) {
+		if (!file.path.isEmpty() && QFile::exists(file.path)) {
+			files.push_back(file);
+		}
+	}
+	if (files.empty()) {
+		if (done) {
+			done(u"打不开媒体文件"_q);
+		}
+		return;
+	}
+	if (files.size() == 1) {
+		const auto &chosen = files.front();
+		const auto suffix = QFileInfo(chosen.path).suffix().toLower();
+		const auto method = (suffix == u"mp4"_q
+				|| suffix == u"mov"_q
+				|| suffix == u"webm"_q
+				|| suffix == u"mkv"_q
+				|| suffix == u"avi"_q)
+			? u"sendVideo"_q
+			: (suffix == u"gif"_q)
+			? u"sendAnimation"_q
+			: u"sendPhoto"_q;
+		const auto field = (method == u"sendVideo"_q)
+			? u"video"_q
+			: (method == u"sendAnimation"_q)
+			? u"animation"_q
+			: u"photo"_q;
+		auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+		const auto addField = [&](const QString &name, const QByteArray &body) {
+			auto part = QHttpPart();
+			part.setHeader(
+				QNetworkRequest::ContentDispositionHeader,
+				u"form-data; name=\"%1\""_q.arg(name));
+			part.setBody(body);
+			multi->append(part);
+		};
+		addField(u"chat_id"_q, chatId.toUtf8());
+		if (!text.trimmed().isEmpty()) {
+			addField(u"caption"_q, text.toUtf8());
+		}
+		auto *source = new QFile(chosen.path);
+		if (!source->open(QIODevice::ReadOnly)) {
+			source->deleteLater();
+			multi->deleteLater();
+			if (done) {
+				done(u"打不开媒体文件"_q);
+			}
+			return;
+		}
+		source->setParent(multi);
+		auto part = QHttpPart();
+		part.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			u"form-data; name=\"%1\"; filename=\"%2\""_q.arg(
+				field,
+				QFileInfo(chosen.path).fileName()).toUtf8());
+		part.setBodyDevice(source);
+		multi->append(part);
+		auto request = QNetworkRequest(QUrl(
+			u"https://api.telegram.org/bot%1/%2"_q.arg(token, method)));
+		request.setTransferTimeout(60000);
+		const auto reply = SharedNetwork()->post(request, multi);
+		multi->setParent(reply);
+		QObject::connect(reply, &QNetworkReply::finished, Anchor(), [=] {
+			const auto failed = (reply->error() != QNetworkReply::NoError);
+			const auto object = QJsonDocument::fromJson(reply->readAll()).object();
+			reply->deleteLater();
+			if (!done) {
+				return;
+			}
+			if (failed || !object.value(u"ok"_q).toBool()) {
+				auto description = object.value(u"description"_q).toString();
+				done(description.isEmpty() ? u"发送失败"_q : description);
+				return;
+			}
+			done({});
+		});
+		return;
+	}
 	auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
 	const auto addField = [&](const QString &name, const QByteArray &body) {
 		auto part = QHttpPart();
@@ -1218,30 +1371,42 @@ void Runtime::Send(
 		part.setBody(body);
 		multi->append(part);
 	};
-	addField(u"chat_id"_q, chatId.toUtf8());
-	if (!text.trimmed().isEmpty()) {
-		addField(u"caption"_q, text.toUtf8());
-	}
-	auto *file = new QFile(media.path);
-	if (!file->open(QIODevice::ReadOnly)) {
-		file->deleteLater();
-		multi->deleteLater();
-		if (done) {
-			done(u"打不开媒体文件"_q);
+	auto items = QJsonArray();
+	const auto count = std::min(10, int(files.size()));
+	for (auto i = 0; i < count; ++i) {
+		const auto &file = files[i];
+		const auto suffix = QFileInfo(file.path).suffix().toLower();
+		const auto type = (suffix == u"gif"_q)
+			? u"animation"_q
+			: (file.video ? u"video"_q : u"photo"_q);
+		const auto attach = u"file"_q + QString::number(i);
+		auto item = QJsonObject{
+			{ u"type"_q, type },
+			{ u"media"_q, u"attach://"_q + attach },
+		};
+		if (i == 0 && !text.trimmed().isEmpty()) {
+			item.insert(u"caption"_q, text);
 		}
-		return;
+		items.append(item);
+		auto *source = new QFile(file.path);
+		if (!source->open(QIODevice::ReadOnly)) {
+			source->deleteLater();
+			continue;
+		}
+		source->setParent(multi);
+		auto part = QHttpPart();
+		part.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			u"form-data; name=\"%1\"; filename=\"%2\""_q.arg(
+				attach,
+				QFileInfo(file.path).fileName()).toUtf8());
+		part.setBodyDevice(source);
+		multi->append(part);
 	}
-	file->setParent(multi);
-	auto part = QHttpPart();
-	part.setHeader(
-		QNetworkRequest::ContentDispositionHeader,
-		u"form-data; name=\"%1\"; filename=\"%2\""_q.arg(
-			field,
-			QFileInfo(media.path).fileName()).toUtf8());
-	part.setBodyDevice(file);
-	multi->append(part);
+	addField(u"chat_id"_q, chatId.toUtf8());
+	addField(u"media"_q, QJsonDocument(items).toJson(QJsonDocument::Compact));
 	auto request = QNetworkRequest(QUrl(
-		u"https://api.telegram.org/bot%1/%2"_q.arg(token, method)));
+		u"https://api.telegram.org/bot%1/sendMediaGroup"_q.arg(token)));
 	request.setTransferTimeout(60000);
 	const auto reply = SharedNetwork()->post(request, multi);
 	multi->setParent(reply);

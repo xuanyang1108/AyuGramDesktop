@@ -151,6 +151,7 @@ public:
 		const SectionShow &params);
 	void updateColumnLayout();
 	void toggleMileColumn();
+	void openMilePunish(not_null<PeerData*> peer);
 	[[nodiscard]] int mileColumnWidth() const;
 	[[nodiscard]] bool mileColumnOpen() const;
 	[[nodiscard]] rpl::producer<bool> mileColumnOpenValue() const;

@@ -19,6 +19,7 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QUrl>
 #include <QtGui/QImage>
+#include <QtGui/QImageReader>
 
 namespace Mile {
 namespace {
@@ -50,6 +51,8 @@ MediaRef ReadMedia(const QJsonObject &object) {
 	result.path = Field(object, "path");
 	result.name = Field(object, "name");
 	result.video = FieldBool(object, "video", false);
+	result.width = FieldInt(object, "width", 0);
+	result.height = FieldInt(object, "height", 0);
 	return result;
 }
 
@@ -58,7 +61,39 @@ QJsonObject WriteMedia(const MediaRef &media) {
 		{ u"path"_q, media.path },
 		{ u"name"_q, media.name },
 		{ u"video"_q, media.video },
+		{ u"width"_q, media.width },
+		{ u"height"_q, media.height },
 	};
+}
+
+std::vector<MediaRef> ReadMediaList(const QJsonValue &value) {
+	auto result = std::vector<MediaRef>();
+	if (value.isArray()) {
+		for (const auto &item : value.toArray()) {
+			auto media = ReadMedia(item.toObject());
+			if (!media.path.isEmpty()) {
+				result.push_back(std::move(media));
+			}
+		}
+		return result;
+	}
+	if (value.isObject()) {
+		auto media = ReadMedia(value.toObject());
+		if (!media.path.isEmpty()) {
+			result.push_back(std::move(media));
+		}
+	}
+	return result;
+}
+
+QJsonArray WriteMediaList(const std::vector<MediaRef> &files) {
+	auto array = QJsonArray();
+	for (const auto &media : files) {
+		if (!media.path.isEmpty()) {
+			array.append(WriteMedia(media));
+		}
+	}
+	return array;
 }
 
 std::vector<TextButton> ReadButtons(const QJsonArray &array) {
@@ -94,7 +129,7 @@ std::vector<NamedText> ReadNamed(const QJsonArray &array) {
 			.name = Field(object, "name"),
 			.text = Field(object, "text"),
 			.enabled = FieldBool(object, "enabled", true),
-			.media = ReadMedia(object.value(u"media"_q).toObject()),
+			.media = ReadMediaList(object.value(u"media"_q)),
 		});
 	}
 	return result;
@@ -107,7 +142,7 @@ QJsonArray WriteNamed(const std::vector<NamedText> &rows) {
 			{ u"name"_q, row.name },
 			{ u"text"_q, row.text },
 			{ u"enabled"_q, row.enabled },
-			{ u"media"_q, WriteMedia(row.media) },
+			{ u"media"_q, WriteMediaList(row.media) },
 		});
 	}
 	return array;
@@ -123,14 +158,14 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 	config.bound = FieldBool(object, "bound", false);
 	config.startText = Field(object, "startText");
 	config.startEnabled = FieldBool(object, "startEnabled", false);
-	config.startMedia = ReadMedia(object.value(u"startMedia"_q).toObject());
+	config.startMedia = ReadMediaList(object.value(u"startMedia"_q));
 	config.startButtons = ReadButtons(object.value(u"startButtons"_q).toArray());
 	config.autoReplies = ReadNamed(object.value(u"autoReplies"_q).toArray());
-	config.autoReplyDraft = ReadMedia(object.value(u"autoReplyDraft"_q).toObject());
+	config.autoReplyDraft = ReadMediaList(object.value(u"autoReplyDraft"_q));
 	config.serviceChatId = Field(object, "serviceChatId");
-	config.serviceMedia = ReadMedia(object.value(u"serviceMedia"_q).toObject());
+	config.serviceMedia = ReadMediaList(object.value(u"serviceMedia"_q));
 	config.broadcastText = Field(object, "broadcastText");
-	config.broadcastMedia = ReadMedia(object.value(u"broadcastMedia"_q).toObject());
+	config.broadcastMedia = ReadMediaList(object.value(u"broadcastMedia"_q));
 	config.privateCommands = ReadNamed(
 		object.value(u"privateCommands"_q).toArray());
 	config.groupCommands = ReadNamed(
@@ -153,7 +188,7 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 	if (config.welcomeText.isEmpty()) {
 		config.welcomeText = u"{用户名字} {用户名} {ID}"_q;
 	}
-	config.welcomeMedia = ReadMedia(object.value(u"welcomeMedia"_q).toObject());
+	config.welcomeMedia = ReadMediaList(object.value(u"welcomeMedia"_q));
 	config.welcomeButtons = ReadButtons(
 		object.value(u"welcomeButtons"_q).toArray());
 	config.welcomeDeleteAfter = Field(object, "welcomeDeleteAfter");
@@ -175,14 +210,14 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 	config.filterDelete = FieldBool(object, "filterDelete", true);
 	config.filterAdminExempt = FieldBool(object, "filterAdminExempt", true);
 	config.filterNotice = Field(object, "filterNotice");
-	config.filterNoticeMedia = ReadMedia(
-		object.value(u"filterNoticeMedia"_q).toObject());
+	config.filterNoticeMedia = ReadMediaList(
+		object.value(u"filterNoticeMedia"_q));
 	config.blockLinks = FieldBool(object, "blockLinks", false);
 	config.blockForwards = FieldBool(object, "blockForwards", false);
 	config.blockMedia = FieldBool(object, "blockMedia", false);
 	config.speechPrompt = Field(object, "speechPrompt");
-	config.speechPromptMedia = ReadMedia(
-		object.value(u"speechPromptMedia"_q).toObject());
+	config.speechPromptMedia = ReadMediaList(
+		object.value(u"speechPromptMedia"_q));
 	for (const auto &value : object.value(u"schedules"_q).toArray()) {
 		const auto row = value.toObject();
 		config.schedules.push_back({
@@ -190,14 +225,14 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 			.everyMinutes = FieldInt(row, "everyMinutes", 60),
 			.nextAt = FieldLong(row, "nextAt"),
 			.enabled = FieldBool(row, "enabled", true),
-			.media = ReadMedia(row.value(u"media"_q).toObject()),
+			.media = ReadMediaList(row.value(u"media"_q)),
 		});
 	}
-	config.scheduleDraft = ReadMedia(object.value(u"scheduleDraft"_q).toObject());
+	config.scheduleDraft = ReadMediaList(object.value(u"scheduleDraft"_q));
 	config.coldEnabled = FieldBool(object, "coldEnabled", false);
 	config.coldMinutes = FieldInt(object, "coldMinutes", 30);
 	config.coldText = Field(object, "coldText");
-	config.coldMedia = ReadMedia(object.value(u"coldMedia"_q).toObject());
+	config.coldMedia = ReadMediaList(object.value(u"coldMedia"_q));
 	config.rules = ReadNamed(object.value(u"rules"_q).toArray());
 	config.pointsEnabled = FieldBool(object, "pointsEnabled", false);
 	config.pointsPerMessage = FieldInt(object, "pointsPerMessage", 1);
@@ -229,7 +264,7 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 		});
 	}
 	config.archives = ReadNamed(object.value(u"archives"_q).toArray());
-	config.archiveDraft = ReadMedia(object.value(u"archiveDraft"_q).toObject());
+	config.archiveDraft = ReadMediaList(object.value(u"archiveDraft"_q));
 	config.templates = ReadNamed(object.value(u"templates"_q).toArray());
 	config.tags = ReadNamed(object.value(u"tags"_q).toArray());
 	for (const auto &value : object.value(u"logs"_q).toArray()) {
@@ -246,7 +281,7 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 			{ u"everyMinutes"_q, row.everyMinutes },
 			{ u"nextAt"_q, double(row.nextAt) },
 			{ u"enabled"_q, row.enabled },
-			{ u"media"_q, WriteMedia(row.media) },
+			{ u"media"_q, WriteMediaList(row.media) },
 		});
 	}
 	auto levels = QJsonArray();
@@ -287,14 +322,14 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 		{ u"bound"_q, config.bound },
 		{ u"startText"_q, config.startText },
 		{ u"startEnabled"_q, config.startEnabled },
-		{ u"startMedia"_q, WriteMedia(config.startMedia) },
+		{ u"startMedia"_q, WriteMediaList(config.startMedia) },
 		{ u"startButtons"_q, WriteButtons(config.startButtons) },
 		{ u"autoReplies"_q, WriteNamed(config.autoReplies) },
-		{ u"autoReplyDraft"_q, WriteMedia(config.autoReplyDraft) },
+		{ u"autoReplyDraft"_q, WriteMediaList(config.autoReplyDraft) },
 		{ u"serviceChatId"_q, config.serviceChatId },
-		{ u"serviceMedia"_q, WriteMedia(config.serviceMedia) },
+		{ u"serviceMedia"_q, WriteMediaList(config.serviceMedia) },
 		{ u"broadcastText"_q, config.broadcastText },
-		{ u"broadcastMedia"_q, WriteMedia(config.broadcastMedia) },
+		{ u"broadcastMedia"_q, WriteMediaList(config.broadcastMedia) },
 		{ u"privateCommands"_q, WriteNamed(config.privateCommands) },
 		{ u"groupCommands"_q, WriteNamed(config.groupCommands) },
 		{ u"verifyEnabled"_q, config.verifyEnabled },
@@ -309,7 +344,7 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 		{ u"verifyPendingText"_q, config.verifyPendingText },
 		{ u"welcomeEnabled"_q, config.welcomeEnabled },
 		{ u"welcomeText"_q, config.welcomeText },
-		{ u"welcomeMedia"_q, WriteMedia(config.welcomeMedia) },
+		{ u"welcomeMedia"_q, WriteMediaList(config.welcomeMedia) },
 		{ u"welcomeButtons"_q, WriteButtons(config.welcomeButtons) },
 		{ u"welcomeDeleteAfter"_q, config.welcomeDeleteAfter },
 		{ u"welcomeDeleteMode"_q, config.welcomeDeleteMode },
@@ -321,18 +356,18 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 		{ u"filterDelete"_q, config.filterDelete },
 		{ u"filterAdminExempt"_q, config.filterAdminExempt },
 		{ u"filterNotice"_q, config.filterNotice },
-		{ u"filterNoticeMedia"_q, WriteMedia(config.filterNoticeMedia) },
+		{ u"filterNoticeMedia"_q, WriteMediaList(config.filterNoticeMedia) },
 		{ u"blockLinks"_q, config.blockLinks },
 		{ u"blockForwards"_q, config.blockForwards },
 		{ u"blockMedia"_q, config.blockMedia },
 		{ u"speechPrompt"_q, config.speechPrompt },
-		{ u"speechPromptMedia"_q, WriteMedia(config.speechPromptMedia) },
+		{ u"speechPromptMedia"_q, WriteMediaList(config.speechPromptMedia) },
 		{ u"schedules"_q, schedules },
-		{ u"scheduleDraft"_q, WriteMedia(config.scheduleDraft) },
+		{ u"scheduleDraft"_q, WriteMediaList(config.scheduleDraft) },
 		{ u"coldEnabled"_q, config.coldEnabled },
 		{ u"coldMinutes"_q, config.coldMinutes },
 		{ u"coldText"_q, config.coldText },
-		{ u"coldMedia"_q, WriteMedia(config.coldMedia) },
+		{ u"coldMedia"_q, WriteMediaList(config.coldMedia) },
 		{ u"rules"_q, WriteNamed(config.rules) },
 		{ u"pointsEnabled"_q, config.pointsEnabled },
 		{ u"pointsPerMessage"_q, config.pointsPerMessage },
@@ -341,7 +376,7 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 		{ u"members"_q, members },
 		{ u"ledger"_q, ledger },
 		{ u"archives"_q, WriteNamed(config.archives) },
-		{ u"archiveDraft"_q, WriteMedia(config.archiveDraft) },
+		{ u"archiveDraft"_q, WriteMediaList(config.archiveDraft) },
 		{ u"templates"_q, WriteNamed(config.templates) },
 		{ u"tags"_q, WriteNamed(config.tags) },
 		{ u"logs"_q, logs },
@@ -599,6 +634,11 @@ void SetMediaFile(MediaRef *ref, const QString &path, bool copyIntoLibrary) {
 	ref->path = stored;
 	ref->name = QFileInfo(stored).fileName();
 	ref->video = IsVideoMediaName(stored);
+	if (!ref->video) {
+		const auto size = QImageReader(stored).size();
+		ref->width = std::max(0, size.width());
+		ref->height = std::max(0, size.height());
+	}
 }
 
 bool ExternalDropPossible(const QMimeData *data) {
@@ -728,6 +768,76 @@ bool TakeExternalDrop(const QMimeData *data, MediaRef *ref) {
 		}
 	}
 	return false;
+}
+
+int AppendDroppedMedia(const QMimeData *data, std::vector<MediaRef> *files) {
+	if (!data || !files) {
+		return 0;
+	}
+	const auto before = int(files->size());
+	const auto pushPath = [&](const QString &path) {
+		if (path.isEmpty() || !QFile::exists(path)) {
+			return;
+		}
+		QFile file(path);
+		if (!file.open(QIODevice::ReadOnly)) {
+			return;
+		}
+		const auto sniffed = SniffExtension(file.read(32));
+		if (!IsMediaName(path) && sniffed.isEmpty()) {
+			return;
+		}
+		auto ref = MediaRef();
+		SetMediaFile(&ref, path, true);
+		if (!sniffed.isEmpty()
+			&& !IsMediaName(ref.name)
+			&& !ref.path.isEmpty()) {
+			const auto renamed = ref.path + u"."_q + sniffed;
+			if (QFile::rename(ref.path, renamed)) {
+				ref.path = renamed;
+				ref.name = QFileInfo(renamed).fileName();
+				ref.video = IsVideoMediaName(renamed);
+			}
+		}
+		if (!ref.path.isEmpty()) {
+			files->push_back(std::move(ref));
+		}
+	};
+	auto sawFile = false;
+	for (const auto &url : data->urls()) {
+		if (!url.isLocalFile()) {
+			continue;
+		}
+		sawFile = true;
+		pushPath(url.toLocalFile());
+	}
+	if (sawFile) {
+		return int(files->size()) - before;
+	}
+	auto one = MediaRef();
+	if (TakeExternalDrop(data, &one) && !one.path.isEmpty()) {
+		files->push_back(std::move(one));
+	}
+	return int(files->size()) - before;
+}
+
+bool HasMedia(const std::vector<MediaRef> &files) {
+	for (const auto &file : files) {
+		if (!file.path.isEmpty()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+QString MediaLabel(const std::vector<MediaRef> &files) {
+	if (files.empty()) {
+		return {};
+	}
+	if (files.size() == 1) {
+		return files.front().name;
+	}
+	return QString::number(int(files.size())) + u" 个文件"_q;
 }
 
 Store &Store::Get(not_null<Main::Session*> session) {

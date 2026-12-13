@@ -27,7 +27,7 @@ public:
 		const QString &token,
 		const QString &chatId,
 		const QString &text,
-		const MediaRef &media,
+		const std::vector<MediaRef> &media,
 		std::function<void(QString)> done);
 
 };

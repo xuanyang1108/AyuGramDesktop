@@ -21,6 +21,8 @@ struct MediaRef {
 	QString path;
 	QString name;
 	bool video = false;
+	int width = 0;
+	int height = 0;
 };
 
 struct TextButton {
@@ -32,7 +34,7 @@ struct NamedText {
 	QString name;
 	QString text;
 	bool enabled = true;
-	MediaRef media;
+	std::vector<MediaRef> media;
 };
 
 struct ScheduleItem {
@@ -40,7 +42,7 @@ struct ScheduleItem {
 	int everyMinutes = 60;
 	qint64 nextAt = 0;
 	bool enabled = true;
-	MediaRef media;
+	std::vector<MediaRef> media;
 };
 
 struct MemberPoints {
@@ -73,15 +75,15 @@ struct GroupConfig {
 
 	QString startText;
 	bool startEnabled = false;
-	MediaRef startMedia;
+	std::vector<MediaRef> startMedia;
 	std::vector<TextButton> startButtons;
 
 	std::vector<NamedText> autoReplies;
-	MediaRef autoReplyDraft;
+	std::vector<MediaRef> autoReplyDraft;
 	QString serviceChatId;
-	MediaRef serviceMedia;
+	std::vector<MediaRef> serviceMedia;
 	QString broadcastText;
-	MediaRef broadcastMedia;
+	std::vector<MediaRef> broadcastMedia;
 	std::vector<NamedText> privateCommands;
 	std::vector<NamedText> groupCommands;
 
@@ -98,7 +100,7 @@ struct GroupConfig {
 
 	bool welcomeEnabled = false;
 	QString welcomeText;
-	MediaRef welcomeMedia;
+	std::vector<MediaRef> welcomeMedia;
 	std::vector<TextButton> welcomeButtons;
 	QString welcomeDeleteAfter;
 	QString welcomeDeleteMode;
@@ -111,20 +113,20 @@ struct GroupConfig {
 	bool filterDelete = true;
 	bool filterAdminExempt = true;
 	QString filterNotice;
-	MediaRef filterNoticeMedia;
+	std::vector<MediaRef> filterNoticeMedia;
 
 	bool blockLinks = false;
 	bool blockForwards = false;
 	bool blockMedia = false;
 	QString speechPrompt;
-	MediaRef speechPromptMedia;
+	std::vector<MediaRef> speechPromptMedia;
 
 	std::vector<ScheduleItem> schedules;
-	MediaRef scheduleDraft;
+	std::vector<MediaRef> scheduleDraft;
 	bool coldEnabled = false;
 	int coldMinutes = 30;
 	QString coldText;
-	MediaRef coldMedia;
+	std::vector<MediaRef> coldMedia;
 
 	std::vector<NamedText> rules;
 
@@ -136,7 +138,7 @@ struct GroupConfig {
 	std::vector<LedgerRow> ledger;
 
 	std::vector<NamedText> archives;
-	MediaRef archiveDraft;
+	std::vector<MediaRef> archiveDraft;
 	std::vector<NamedText> templates;
 	std::vector<NamedText> tags;
 
@@ -152,6 +154,11 @@ struct GroupConfig {
 void SetMediaFile(MediaRef *ref, const QString &path, bool copyIntoLibrary);
 [[nodiscard]] bool ExternalDropPossible(const QMimeData *data);
 [[nodiscard]] bool TakeExternalDrop(const QMimeData *data, MediaRef *ref);
+[[nodiscard]] int AppendDroppedMedia(
+	const QMimeData *data,
+	std::vector<MediaRef> *files);
+[[nodiscard]] bool HasMedia(const std::vector<MediaRef> &files);
+[[nodiscard]] QString MediaLabel(const std::vector<MediaRef> &files);
 
 class Store {
 public:
