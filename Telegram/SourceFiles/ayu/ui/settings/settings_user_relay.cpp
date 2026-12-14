@@ -8,6 +8,7 @@
 
 #include "ayu/features/user_relay/relay_controller.h"
 #include "base/call_delayed.h"
+#include "base/unique_qptr.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "boxes/peer_list_box.h"
 #include "boxes/peer_list_controllers.h"
@@ -31,6 +32,9 @@
 #include "ui/qt_object_factory.h"
 #include "ui/vertical_list.h"
 #include "ui/effects/animations.h"
+#include "data/data_changes.h"
+#include "ui/empty_userpic.h"
+#include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
@@ -41,6 +45,7 @@
 #include "mainwindow.h"
 #include "window/window_session_controller.h"
 
+#include <QMouseEvent>
 #include <QPainter>
 
 #include <QDateTime>
@@ -130,14 +135,6 @@ using namespace UserRelay;
 	return text;
 }
 
-void FillUserField(not_null<Ui::InputField*> field, const RuleFields &fields) {
-	if (!fields.sourceUsername.empty()) {
-		field->setText(u"@"_q + QString::fromStdString(fields.sourceUsername));
-	} else if (fields.sourceUserId) {
-		field->setText(QString::number(fields.sourceUserId));
-	}
-}
-
 void ApplyUserText(RuleFields &fields, const QString &raw) {
 	auto text = raw.trimmed();
 	if (text.startsWith('@')) {
@@ -197,15 +194,330 @@ void PickTopic(
 		}));
 }
 
-class RowList final : public Ui::VerticalLayout {
+class SectionBox final : public Ui::RpWidget {
 public:
-	using VerticalLayout::VerticalLayout;
+	SectionBox(QWidget *parent)
+	: RpWidget(parent)
+	, _inner(Ui::CreateChild<Ui::VerticalLayout>(this)) {
+		_inner->heightValue() | rpl::on_next([=](int height) {
+			const auto wanted = height + _pad.top() + _pad.bottom();
+			if (!_inResize && width() > 0 && this->height() != wanted) {
+				resize(width(), wanted);
+			}
+		}, _inner->lifetime());
+	}
 
-	void clearRows() {
-		while (count()) {
-			delete widgetAt(0);
+	[[nodiscard]] not_null<Ui::VerticalLayout*> inner() const {
+		return _inner;
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		_inResize = true;
+		const auto innerWidth = std::max(
+			newWidth - _pad.left() - _pad.right(),
+			1);
+		_inner->resizeToWidth(innerWidth);
+		_inner->moveToLeft(_pad.left(), _pad.top(), newWidth);
+		_inResize = false;
+		return _pad.top() + _inner->height() + _pad.bottom();
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(st::shadowFg);
+		p.setBrush(st::boxBg);
+		p.drawRoundedRect(
+			QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+			st::boxRadius,
+			st::boxRadius);
+	}
+
+private:
+	const style::margins _pad = style::margins(
+		st::boxLittleSkip,
+		st::boxLittleSkip,
+		st::boxLittleSkip,
+		st::boxLittleSkip);
+	Ui::VerticalLayout *_inner = nullptr;
+	bool _inResize = false;
+
+};
+
+class SideAction final : public Ui::AbstractButton {
+public:
+	SideAction(QWidget *parent, const QString &text, bool plus)
+	: AbstractButton(parent)
+	, _text(text)
+	, _plus(plus) {
+		auto width = st::boxTextFont->width(_text);
+		auto height = st::boxTextFont->height;
+		if (_plus) {
+			width += st::menuIconAdd.width() + st::boxLittleSkip;
+			height = std::max(height, st::menuIconAdd.height());
+		}
+		resize(width, height);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto left = 0;
+		if (_plus) {
+			const auto top = (height() - st::menuIconAdd.height()) / 2;
+			st::menuIconAdd.paint(p, left, top, width());
+			left += st::menuIconAdd.width() + st::boxLittleSkip;
+		}
+		p.setFont(st::boxTextFont);
+		p.setPen(st::windowFg);
+		p.drawTextLeft(
+			left,
+			(height() - st::boxTextFont->height) / 2,
+			width(),
+			_text);
+	}
+
+private:
+	QString _text;
+	bool _plus = false;
+
+};
+
+class FieldActionRow final : public Ui::RpWidget {
+public:
+	FieldActionRow(
+		QWidget *parent,
+		rpl::producer<QString> placeholder,
+		const QString &action,
+		bool plus)
+	: RpWidget(parent)
+	, _field(Ui::CreateChild<Ui::InputField>(
+		this,
+		st::defaultMultiSelectSearchField,
+		Ui::InputField::Mode::SingleLine,
+		std::move(placeholder)))
+	, _action(Ui::CreateChild<SideAction>(this, action, plus)) {
+		_field->heightValue() | rpl::on_next([=](int) {
+			if (width() > 0) {
+				resizeToWidth(width());
+			}
+		}, _field->lifetime());
+	}
+
+	[[nodiscard]] not_null<Ui::InputField*> field() const {
+		return _field;
+	}
+
+	void setClickedCallback(Fn<void()> callback) {
+		_action->setClickedCallback(std::move(callback));
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto gap = st::boxLittleSkip;
+		const auto actionWidth = _action->width();
+		const auto boxWidth = std::max(newWidth - actionWidth - gap, 1);
+		const auto innerWidth = std::max(
+			boxWidth - st::boxLittleSkip * 2,
+			1);
+		_field->resizeToWidth(innerWidth);
+		const auto boxHeight = std::max(_field->height(), 1);
+		const auto height = std::max(boxHeight, _action->height());
+		const auto boxTop = (height - boxHeight) / 2;
+		_field->setGeometry(
+			st::boxLittleSkip,
+			boxTop,
+			innerWidth,
+			boxHeight);
+		_box = QRect(0, boxTop, boxWidth, boxHeight);
+		_action->moveToRight(0, (height - _action->height()) / 2, newWidth);
+		return height;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowBgOver);
+		p.drawRoundedRect(_box, st::boxRadius, st::boxRadius);
+	}
+
+private:
+	Ui::InputField *_field = nullptr;
+	SideAction *_action = nullptr;
+	QRect _box;
+
+};
+
+class RemoveButton final : public Ui::AbstractButton {
+public:
+	explicit RemoveButton(QWidget *parent) : AbstractButton(parent) {
+		const auto diameter = st::smallCloseIcon.width() + st::boxLittleSkip;
+		resize(diameter, diameter);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(st::windowSubTextFg);
+		p.setBrush(Qt::NoBrush);
+		const auto inset = float64(st::lineWidth);
+		p.drawEllipse(QRectF(rect()).adjusted(inset, inset, -inset, -inset));
+		st::smallCloseIcon.paintInCenter(p, rect());
+	}
+
+};
+
+class PeerRows final : public Ui::RpWidget {
+public:
+	struct Row {
+		std::uint64_t id = 0;
+		QString title;
+		bool user = false;
+		bool showPhoto = false;
+		bool removable = false;
+		Fn<void()> onActivate;
+		Fn<void()> onRemove;
+		Ui::PeerUserpicView view;
+	};
+
+	PeerRows(QWidget *parent, not_null<Main::Session*> session)
+	: RpWidget(parent)
+	, _session(session) {
+	}
+
+	void setRows(std::vector<Row> rows) {
+		_removes.clear();
+		_rows = std::move(rows);
+		_watch.destroy();
+		for (auto index = 0; index < int(_rows.size()); ++index) {
+			const auto &row = _rows[index];
+			if (row.removable) {
+				auto button = base::make_unique_q<RemoveButton>(this);
+				button->setClickedCallback([=] {
+					if (index < int(_rows.size()) && _rows[index].onRemove) {
+						_rows[index].onRemove();
+					}
+				});
+				button->show();
+				_removes.push_back(std::move(button));
+			}
+			PeerData *peer = nullptr;
+			if (row.user && row.id) {
+				peer = _session->data().userLoaded(UserId(row.id));
+			} else if (!row.user && row.id) {
+				peer = _session->data().peerLoaded(
+					PeerId(PeerIdHelper{ row.id }));
+			}
+			if (peer) {
+				_session->changes().peerUpdates(
+					peer,
+					Data::PeerUpdate::Flag::Photo
+						| Data::PeerUpdate::Flag::Name
+				) | rpl::on_next([=] {
+					update();
+				}, _watch);
+			}
+		}
+		if (width() > 0) {
+			resizeToWidth(width());
+		}
+		update();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto rowHeight = st::windowFilterSmallItem.height;
+		auto removeIndex = 0;
+		for (auto index = 0; index < int(_rows.size()); ++index) {
+			if (!_rows[index].removable) {
+				continue;
+			}
+			const auto button = _removes[removeIndex].get();
+			const auto top = index * rowHeight
+				+ (rowHeight - button->height()) / 2;
+			button->moveToRight(0, top, newWidth);
+			++removeIndex;
+		}
+		return int(_rows.size()) * rowHeight;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		const auto &st = st::windowFilterSmallItem;
+		const auto iconLeft = st.photoPosition.x();
+		const auto nameLeft = st.namePosition.x();
+		p.setFont(st.nameStyle.font);
+		auto removeIndex = 0;
+		for (auto index = 0; index < int(_rows.size()); ++index) {
+			auto &row = _rows[index];
+			const auto top = index * st.height;
+			if (row.showPhoto) {
+				paintPhoto(p, row, iconLeft, top + st.photoPosition.y());
+			}
+			const auto textLeft = row.showPhoto ? nameLeft : iconLeft;
+			const auto limitRight = (row.removable
+					&& removeIndex < int(_removes.size()))
+				? _removes[removeIndex]->x()
+				: width();
+			p.setPen(row.showPhoto ? st::contactsNameFg : st::windowSubTextFg);
+			p.drawTextLeft(
+				textLeft,
+				top + st.namePosition.y(),
+				width(),
+				st.nameStyle.font->elided(
+					row.title,
+					std::max(limitRight - textLeft, 1)));
+			if (row.removable) {
+				++removeIndex;
+			}
 		}
 	}
+
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		const auto rowHeight = st::windowFilterSmallItem.height;
+		if (rowHeight <= 0) {
+			return;
+		}
+		for (const auto &button : _removes) {
+			if (button && button->geometry().contains(e->pos())) {
+				return;
+			}
+		}
+		const auto index = e->pos().y() / rowHeight;
+		if (index >= 0
+			&& index < int(_rows.size())
+			&& _rows[index].onActivate) {
+			_rows[index].onActivate();
+		}
+	}
+
+private:
+	void paintPhoto(Painter &p, Row &row, int x, int y) const {
+		const auto size = st::windowFilterSmallItem.photoSize;
+		PeerData *peer = nullptr;
+		if (row.user && row.id) {
+			peer = _session->data().userLoaded(UserId(row.id));
+		} else if (!row.user && row.id) {
+			peer = _session->data().peerLoaded(PeerId(PeerIdHelper{ row.id }));
+		}
+		if (peer) {
+			peer->paintUserpicLeft(p, row.view, x, y, width(), size);
+			return;
+		}
+		auto empty = Ui::EmptyUserpic(
+			Ui::EmptyUserpic::UserpicColor(
+				Ui::EmptyUserpic::ColorIndex(row.id)),
+			row.title);
+		empty.paintCircle(p, x, y, width(), size);
+	}
+
+	const not_null<Main::Session*> _session;
+	std::vector<Row> _rows;
+	std::vector<base::unique_qptr<RemoveButton>> _removes;
+	rpl::lifetime _watch;
 
 };
 
@@ -261,7 +573,8 @@ void FillEditor(
 		RuleFields fields,
 		Fn<void()> prepareSave,
 		Fn<void()> saveFailed,
-		Fn<void()> afterSave) {
+		Fn<void()> afterSave,
+		Fn<void(Fn<void()>)> installSave) {
 	const auto relay = Controller::TryGet(&controller->session());
 	if (!relay) {
 		return;
@@ -287,96 +600,99 @@ void FillEditor(
 		fields.startTime = QDateTime::currentSecsSinceEpoch();
 	}
 	const auto draft = layout->lifetime().make_state<RuleFields>(std::move(fields));
-	const auto userText = layout->lifetime().make_state<rpl::variable<QString>>(
-		UserLabel(*draft));
 	const auto startText = layout->lifetime().make_state<rpl::variable<QString>>(
 		FormatStart(draft->startTime));
 	const auto show = controller->uiShow();
 	const auto session = &controller->session();
+	const auto sectionPad = style::margins(0, 0, 0, st::boxLittleSkip);
+	const auto rowsPad = style::margins(0, st::boxLittleSkip, 0, 0);
+	const auto addSection = [=](const QString &title) {
+		const auto box = layout->add(
+			object_ptr<SectionBox>(layout),
+			st::boxRowPadding);
+		box->inner()->add(
+			object_ptr<Ui::FlatLabel>(
+				box->inner(),
+				rpl::single(title),
+				st::defaultFlatLabel),
+			sectionPad);
+		return box->inner();
+	};
 
-	layout->add(
-		object_ptr<Ui::FlatLabel>(
-			layout,
-			rpl::single(u"来源群"_q),
-			st::boxDividerLabel),
-		st::boxRowPadding);
-	const auto sourceField = layout->add(
-		object_ptr<Ui::InputField>(
-			layout,
-			st::windowFilterNameInput,
-			Ui::InputField::Mode::SingleLine,
-			rpl::single(u"输入群链接"_q)),
-		st::boxRowPadding);
-	const auto sourcesHost = layout->add(object_ptr<RowList>(layout));
+	const auto sourceInner = addSection(u"来源群"_q);
+	const auto sourceRow = sourceInner->add(object_ptr<FieldActionRow>(
+		sourceInner,
+		rpl::single(u"输入群链接"_q),
+		u"添加"_q,
+		true));
+	const auto sourceField = sourceRow->field();
+	const auto sourcesHost = sourceInner->add(
+		object_ptr<PeerRows>(sourceInner, session),
+		rowsPad);
 	const auto rebuildSources = layout->lifetime().make_state<Fn<void()>>();
 	*rebuildSources = [=] {
-		sourcesHost->clearRows();
+		auto rows = std::vector<PeerRows::Row>();
+		rows.reserve(draft->sources.size());
 		for (auto index = 0; index < int(draft->sources.size()); ++index) {
 			const auto title = draft->sources[index].title.empty()
 				? u"来源群"_q
 				: QString::fromStdString(draft->sources[index].title);
-			AddButtonWithIcon(
-				sourcesHost,
-				rpl::single(title),
-				st::settingsButton,
-				{ &st::menuIconGroups }
-			)->setClickedCallback([=] {
-				if (index < int(draft->sources.size())) {
-					draft->sources.erase(draft->sources.begin() + index);
-				}
-				crl::on_main(layout, [=] { (*rebuildSources)(); });
+			rows.push_back({
+				.id = draft->sources[index].peerId,
+				.title = title,
+				.showPhoto = true,
+				.removable = true,
+				.onRemove = [=] {
+					if (index < int(draft->sources.size())) {
+						draft->sources.erase(draft->sources.begin() + index);
+					}
+					crl::on_main(layout, [=] { (*rebuildSources)(); });
+				},
 			});
 		}
+		sourcesHost->setRows(std::move(rows));
 	};
-	const auto addSource = [=] {
-		ResolveGroupLink(controller, session, layout, sourceField->getLastText(), [=](
-				not_null<PeerData*> peer) {
-			for (const auto &source : draft->sources) {
-				if (source.peerId == peer->id.value) {
-					controller->showToast(u"这个来源群已经加过了"_q);
-					return;
+	sourceRow->setClickedCallback([=] {
+		ResolveGroupLink(
+			controller,
+			session,
+			layout,
+			sourceField->getLastText(),
+			[=](not_null<PeerData*> peer) {
+				for (const auto &source : draft->sources) {
+					if (source.peerId == peer->id.value) {
+						controller->showToast(u"这个来源群已经加过了"_q);
+						return;
+					}
 				}
-			}
-			auto added = SourceFields();
-			added.peerId = peer->id.value;
-			added.title = peer->name().toStdString();
-			added.username = NormalizeUsername(peer->username().toStdString());
-			if (peer->isChannel()) {
-				added.linkId = peerToChannel(peer->id).bare;
-			}
-			draft->sources.push_back(std::move(added));
-			sourceField->setText(QString());
-			(*rebuildSources)();
-		});
-	};
-	AddButtonWithIcon(
-		layout,
-		rpl::single(u"添加"_q),
-		st::settingsButton,
-		{ &st::menuIconAdd }
-	)->setClickedCallback(addSource);
+				auto added = SourceFields();
+				added.peerId = peer->id.value;
+				added.title = peer->name().toStdString();
+				added.username = NormalizeUsername(
+					peer->username().toStdString());
+				if (peer->isChannel()) {
+					added.linkId = peerToChannel(peer->id).bare;
+				}
+				draft->sources.push_back(std::move(added));
+				sourceField->setText(QString());
+				(*rebuildSources)();
+			});
+	});
 	(*rebuildSources)();
 
-	layout->add(
-		object_ptr<Ui::FlatLabel>(
-			layout,
-			rpl::single(u"指定用户"_q),
-			st::boxDividerLabel),
-		st::boxRowPadding);
-	const auto userField = layout->add(
-		object_ptr<Ui::InputField>(
-			layout,
-			st::windowFilterNameInput,
-			Ui::InputField::Mode::SingleLine,
-			rpl::single(u"用户名或数字 ID"_q)),
-		st::boxRowPadding);
-	FillUserField(userField, *draft);
-	AddButtonWithIcon(
-		layout,
-		userText->value(),
-		st::settingsButton,
-		{ &st::menuIconProfile }
-	)->setClickedCallback([=] {
+	AddSkip(layout, st::boxLittleSkip);
+	const auto userInner = addSection(u"指定用户"_q);
+	const auto userRow = userInner->add(object_ptr<FieldActionRow>(
+		userInner,
+		rpl::single(u"用户名或数字 ID"_q),
+		u"确定"_q,
+		false));
+	const auto userField = userRow->field();
+	const auto userHost = userInner->add(
+		object_ptr<PeerRows>(userInner, session),
+		rowsPad);
+	const auto refreshUser = layout->lifetime().make_state<Fn<void()>>();
+	const auto pickUser = [=] {
 		const auto sourceId = draft->sources.empty()
 			? draft->sourcePeerId
 			: draft->sources.front().peerId;
@@ -397,43 +713,113 @@ void FillEditor(
 				draft->sourceUserId = peerToUser(user->id).bare;
 				draft->sourceUsername = user->username().toStdString();
 				draft->sourceUserTitle = user->name().toStdString();
-				FillUserField(userField, *draft);
-				*userText = UserLabel(*draft);
+				userField->setText(QString());
+				(*refreshUser)();
 				if (const auto opened = holder->data()) {
 					opened->closeBox();
 				}
 			},
 			[] {});
 		if (!picker) {
-			controller->showToast(u"这个群的成员列表读不出来，请直接填用户名或 ID"_q);
+			controller->showToast(
+				u"这个群的成员列表读不出来，请直接填用户名或 ID"_q);
 			return;
 		}
 		*holder = picker.data();
 		show->show(std::move(picker));
+	};
+	*refreshUser = [=] {
+		const auto title = UserLabel(*draft);
+		auto rows = std::vector<PeerRows::Row>();
+		rows.push_back({
+			.id = draft->sourceUserId,
+			.title = title,
+			.user = true,
+			.showPhoto = (title != u"未选择"_q),
+			.onActivate = pickUser,
+		});
+		userHost->setRows(std::move(rows));
+	};
+	(*refreshUser)();
+	const auto applyTypedUser = [=](bool clearField, Fn<void()> done) {
+		const auto typed = userField->getLastText().trimmed();
+		const auto previousId = draft->sourceUserId;
+		const auto previousUsername = draft->sourceUsername;
+		const auto previousTitle = draft->sourceUserTitle;
+		if (!typed.isEmpty() || clearField) {
+			ApplyUserText(*draft, typed);
+		}
+		const auto username = NormalizeUsername(draft->sourceUsername);
+		const auto finish = [=] {
+			if (clearField) {
+				userField->setText(QString());
+			}
+			(*refreshUser)();
+			if (done) {
+				done();
+			}
+		};
+		const auto revert = [=] {
+			draft->sourceUserId = previousId;
+			draft->sourceUsername = previousUsername;
+			draft->sourceUserTitle = previousTitle;
+			(*refreshUser)();
+		};
+		if (username.empty() || draft->sourceUserId) {
+			finish();
+			return;
+		}
+		session->api().request(MTPcontacts_ResolveUsername(
+			MTP_flags(0),
+			MTP_string(QString::fromStdString(username)),
+			MTP_string()
+		)).done(crl::guard(layout, [=](const MTPcontacts_ResolvedPeer &result) {
+			const auto &data = result.data();
+			session->data().processUsers(data.vusers());
+			session->data().processChats(data.vchats());
+			const auto peer = session->data().peerLoaded(
+				peerFromMTP(data.vpeer()));
+			const auto user = peer ? peer->asUser() : nullptr;
+			if (!user) {
+				revert();
+				controller->showToast(u"这个用户名不是用户"_q);
+				return;
+			}
+			draft->sourceUserId = peerToUser(user->id).bare;
+			draft->sourceUserTitle = user->name().toStdString();
+			finish();
+		})).fail(crl::guard(layout, [=] {
+			controller->showToast(clearField
+				? u"没能解析这个用户名"_q
+				: u"没能解析这个用户名，将先按用户名匹配"_q);
+			finish();
+		})).send();
+	};
+	userRow->setClickedCallback([=] {
+		applyTypedUser(true, nullptr);
 	});
 
-	layout->add(
-		object_ptr<Ui::FlatLabel>(
-			layout,
-			rpl::single(u"目标群"_q),
-			st::boxDividerLabel),
-		st::boxRowPadding);
-	const auto targetField = layout->add(
-		object_ptr<Ui::InputField>(
-			layout,
-			st::windowFilterNameInput,
-			Ui::InputField::Mode::SingleLine,
-			rpl::single(u"输入群链接"_q)),
-		st::boxRowPadding);
-	const auto targetsHost = layout->add(object_ptr<RowList>(layout));
+	AddSkip(layout, st::boxLittleSkip);
+	const auto targetInner = addSection(u"目标群"_q);
+	const auto targetRow = targetInner->add(object_ptr<FieldActionRow>(
+		targetInner,
+		rpl::single(u"输入群链接"_q),
+		u"添加"_q,
+		true));
+	const auto targetField = targetRow->field();
+	const auto targetsHost = targetInner->add(
+		object_ptr<PeerRows>(targetInner, session),
+		rowsPad);
 	const auto rebuildTargets = layout->lifetime().make_state<Fn<void()>>();
 	*rebuildTargets = [=] {
-		targetsHost->clearRows();
+		auto rows = std::vector<PeerRows::Row>();
+		rows.reserve(draft->targets.size());
 		for (auto index = 0; index < int(draft->targets.size()); ++index) {
 			const auto &target = draft->targets[index];
 			auto name = target.title.empty()
 				? u"目标群"_q
 				: QString::fromStdString(target.title);
+			auto activate = Fn<void()>();
 			if (target.isForum) {
 				name += u" / "_q;
 				if (!target.topicId) {
@@ -445,78 +831,73 @@ void FillEditor(
 				} else {
 					name += u"话题 "_q + QString::number(target.topicId);
 				}
+				activate = [=] {
+					const auto current = draft->targets[index];
+					const auto peer = session->data().peerLoaded(
+						PeerId(PeerIdHelper{ current.peerId }));
+					if (!peer) {
+						controller->showToast(u"请先打开一次这个群"_q);
+						return;
+					}
+					PickTopic(show, peer, [=](not_null<Data::ForumTopic*> topic) {
+						draft->targets[index].topicId = int(topic->rootId().bare);
+						draft->targets[index].topicTitle = topic->isGeneral()
+							? std::string("常规")
+							: topic->title().toStdString();
+						crl::on_main(layout, [=] { (*rebuildTargets)(); });
+					});
+				};
 			}
-			AddButtonWithIcon(
-				targetsHost,
-				rpl::single(name),
-				st::settingsButton,
-				{ &st::menuIconGroups }
-			)->setClickedCallback([=] {
-				const auto current = draft->targets[index];
-				if (!current.isForum) {
-					return;
-				}
-				const auto peer = session->data().peerLoaded(
-					PeerId(PeerIdHelper{ current.peerId }));
-				if (!peer) {
-					controller->showToast(u"请先打开一次这个群"_q);
-					return;
-				}
-				PickTopic(show, peer, [=](not_null<Data::ForumTopic*> topic) {
-					draft->targets[index].topicId = int(topic->rootId().bare);
-					draft->targets[index].topicTitle = topic->isGeneral()
-						? std::string("常规")
-						: topic->title().toStdString();
+			rows.push_back({
+				.id = target.peerId,
+				.title = name,
+				.showPhoto = true,
+				.removable = true,
+				.onActivate = std::move(activate),
+				.onRemove = [=] {
+					if (index < int(draft->targets.size())) {
+						draft->targets.erase(draft->targets.begin() + index);
+					}
 					crl::on_main(layout, [=] { (*rebuildTargets)(); });
-				});
-			});
-			AddButtonWithIcon(
-				targetsHost,
-				rpl::single(u"移除这个目标群"_q),
-				st::settingsButton,
-				{ &st::menuIconCancel }
-			)->setClickedCallback([=] {
-				if (index < int(draft->targets.size())) {
-					draft->targets.erase(draft->targets.begin() + index);
-				}
-				crl::on_main(layout, [=] { (*rebuildTargets)(); });
+				},
 			});
 		}
+		targetsHost->setRows(std::move(rows));
 	};
-	AddButtonWithIcon(
-		layout,
-		rpl::single(u"添加"_q),
-		st::settingsButton,
-		{ &st::menuIconAdd }
-	)->setClickedCallback([=] {
-		ResolveGroupLink(controller, session, layout, targetField->getLastText(), [=](
-				not_null<PeerData*> peer) {
-			for (const auto &source : draft->sources) {
-				if (source.peerId == peer->id.value) {
-					controller->showToast(u"来源群不能作为目标群"_q);
-					return;
+	targetRow->setClickedCallback([=] {
+		ResolveGroupLink(
+			controller,
+			session,
+			layout,
+			targetField->getLastText(),
+			[=](not_null<PeerData*> peer) {
+				for (const auto &source : draft->sources) {
+					if (source.peerId == peer->id.value) {
+						controller->showToast(u"来源群不能作为目标群"_q);
+						return;
+					}
 				}
-			}
-			for (const auto &target : draft->targets) {
-				if (target.peerId == peer->id.value) {
-					controller->showToast(u"这个目标群已经加过了"_q);
-					return;
+				for (const auto &target : draft->targets) {
+					if (target.peerId == peer->id.value) {
+						controller->showToast(u"这个目标群已经加过了"_q);
+						return;
+					}
 				}
-			}
-			auto added = TargetFields();
-			added.peerId = peer->id.value;
-			added.title = peer->name().toStdString();
-			added.isForum = peer->isForum();
-			const auto forum = added.isForum;
-			draft->targets.push_back(std::move(added));
-			targetField->setText(QString());
-			if (forum) {
-				controller->showToast(u"这个群有话题，请点标签选择话题"_q);
-			}
-			(*rebuildTargets)();
-		});
+				auto added = TargetFields();
+				added.peerId = peer->id.value;
+				added.title = peer->name().toStdString();
+				added.isForum = peer->isForum();
+				const auto forum = added.isForum;
+				draft->targets.push_back(std::move(added));
+				targetField->setText(QString());
+				if (forum) {
+					controller->showToast(u"这个群有话题，请点标签选择话题"_q);
+				}
+				(*rebuildTargets)();
+			});
 	});
 	(*rebuildTargets)();
+	AddSkip(layout, st::boxMediumSkip);
 
 	layout->add(
 		object_ptr<Ui::FlatLabel>(
@@ -693,86 +1074,53 @@ void FillEditor(
 				st::boxDividerLabel),
 			st::boxRowPadding);
 	}
-	const auto save = layout->add(
-		object_ptr<Ui::RoundButton>(
-			layout,
-			rpl::single(u"保存"_q),
-			st::defaultActiveButton),
-		st::boxRowPadding);
-	save->setFullRadius(true);
-	layout->widthValue() | rpl::on_next([=](int width) {
-		save->resizeToWidth(std::max(
-			width - st::boxRowPadding.left() - st::boxRowPadding.right(),
-			1));
-	}, save->lifetime());
-	save->setClickedCallback([=] {
-		ApplyUserText(*draft, userField->getLastText());
-		draft->startMessageLink = linkField->getLastText().trimmed().toStdString();
-		for (auto &source : draft->sources) {
-			const auto peer = session->data().peerLoaded(
-				PeerId(PeerIdHelper{ source.peerId }));
-			if (!peer) {
-				continue;
-			}
-			source.title = peer->name().toStdString();
-			source.username = NormalizeUsername(peer->username().toStdString());
-			if (peer->isChannel()) {
-				source.linkId = peerToChannel(peer->id).bare;
-			}
+	const auto commit = [=] {
+		if (prepareSave) {
+			prepareSave();
 		}
-		auto secondsOk = false;
-		const auto seconds = secondsField->getLastText().trimmed().toInt(&secondsOk);
-		draft->customIntervalSeconds = secondsOk ? seconds : 0;
-		draft->sendMode = keepForward->checked()
-			? SendMode::KeepForwardedFrom
-			: SendMode::HideForwardedFrom;
-		draft->enabled = enabled->checked();
-		const auto username = NormalizeUsername(draft->sourceUsername);
-		const auto needsResolve = !username.empty() && !draft->sourceUserId;
-		const auto commit = [=] {
-			if (prepareSave) {
-				prepareSave();
+		const auto error = relay->saveRule(*draft);
+		if (!error.isEmpty()) {
+			if (saveFailed) {
+				saveFailed();
 			}
-			const auto error = relay->saveRule(*draft);
-			if (!error.isEmpty()) {
-				if (saveFailed) {
-					saveFailed();
-				}
-				controller->showToast(error);
-				return;
-			}
-			controller->showToast(u"已保存"_q);
-			if (afterSave) {
-				afterSave();
-			}
-		};
-		if (!needsResolve) {
-			commit();
+			controller->showToast(error);
 			return;
 		}
-		session->api().request(MTPcontacts_ResolveUsername(
-			MTP_flags(0),
-			MTP_string(QString::fromStdString(username)),
-			MTP_string()
-		)).done(crl::guard(layout, [=](const MTPcontacts_ResolvedPeer &result) {
-			const auto &data = result.data();
-			session->data().processUsers(data.vusers());
-			session->data().processChats(data.vchats());
-			const auto peer = session->data().peerLoaded(
-				peerFromMTP(data.vpeer()));
-			const auto user = peer ? peer->asUser() : nullptr;
-			if (!user) {
-				controller->showToast(u"这个用户名不是用户"_q);
-				return;
+		controller->showToast(u"已保存"_q);
+		if (afterSave) {
+			afterSave();
+		}
+	};
+	if (installSave) {
+		installSave([=] {
+			draft->startMessageLink = linkField
+				->getLastText()
+				.trimmed()
+				.toStdString();
+			for (auto &source : draft->sources) {
+				const auto peer = session->data().peerLoaded(
+					PeerId(PeerIdHelper{ source.peerId }));
+				if (!peer) {
+					continue;
+				}
+				source.title = peer->name().toStdString();
+				source.username = NormalizeUsername(
+					peer->username().toStdString());
+				if (peer->isChannel()) {
+					source.linkId = peerToChannel(peer->id).bare;
+				}
 			}
-			draft->sourceUserId = peerToUser(user->id).bare;
-			draft->sourceUserTitle = user->name().toStdString();
-			commit();
-		})).fail(crl::guard(layout, [=] {
-			controller->showToast(u"没能解析这个用户名，将先按用户名匹配"_q);
-			commit();
-		})).send();
-	});
+			auto secondsOk = false;
+			const auto seconds = secondsField->getLastText().trimmed().toInt(
+				&secondsOk);
+			draft->customIntervalSeconds = secondsOk ? seconds : 0;
+			draft->sendMode = keepForward->checked()
+				? SendMode::KeepForwardedFrom
+				: SendMode::HideForwardedFrom;
+			draft->enabled = enabled->checked();
+			applyTypedUser(false, commit);
+		});
+	}
 	if (draft->id) {
 		AddButtonWithIcon(
 			layout,
@@ -808,14 +1156,59 @@ void EditRuleBox(
 	}
 	box->setTitle(rpl::single(
 		fields.id ? u"编辑转发规则"_q : u"添加转发规则"_q));
+	const auto save = box->lifetime().make_state<Fn<void()>>();
 	FillEditor(
 		box->verticalLayout(),
 		controller,
 		std::move(fields),
 		nullptr,
 		nullptr,
-		[=] { box->closeBox(); });
+		[=] { box->closeBox(); },
+		[=](Fn<void()> callback) { *save = std::move(callback); });
+	box->addButton(rpl::single(u"保存"_q), [=] {
+		if (*save) {
+			(*save)();
+		}
+	});
+	box->addButton(rpl::single(u"取消"_q), [=] {
+		box->closeBox();
+	});
 }
+
+class PanelHeader final : public Ui::RpWidget {
+public:
+	PanelHeader(QWidget *parent, Fn<void()> save)
+	: RpWidget(parent)
+	, _title(Ui::CreateChild<Ui::FlatLabel>(
+		this,
+		rpl::single(u"发言转发"_q),
+		st::boxTitle))
+	, _save(Ui::CreateChild<Ui::RoundButton>(
+		this,
+		rpl::single(u"保存"_q),
+		st::defaultActiveButton)) {
+		_save->setFullRadius(true);
+		_save->setClickedCallback(std::move(save));
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto saveWidth = _save->width();
+		const auto titleWidth = std::max(
+			newWidth - saveWidth - st::boxLittleSkip,
+			1);
+		_title->resizeToWidth(titleWidth);
+		const auto height = std::max(_title->height(), _save->height());
+		_title->moveToLeft(0, (height - _title->height()) / 2);
+		_save->moveToRight(0, (height - _save->height()) / 2, newWidth);
+		return height;
+	}
+
+private:
+	Ui::FlatLabel *_title = nullptr;
+	Ui::RoundButton *_save = nullptr;
+
+};
 
 class RelaySidePanel final : public Ui::RpWidget {
 public:
@@ -880,16 +1273,16 @@ void RelaySidePanel::resizeEvent(QResizeEvent *e) {
 void RelaySidePanel::rebuild() {
 	auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
 	const auto layout = owned.data();
+	const auto save = layout->lifetime().make_state<Fn<void()>>();
 	AddSkip(layout);
-	AddSubsectionTitle(layout, rpl::single(u"发言转发"_q));
-	AddButtonWithIcon(
-		layout,
-		rpl::single(u"关闭这一栏"_q),
-		st::settingsButton,
-		{ &st::menuIconCancel }
-	)->setClickedCallback([=] {
-		_controller->widget()->showRightColumn(nullptr);
-	});
+	layout->add(
+		object_ptr<PanelHeader>(layout, [=] {
+			if (*save) {
+				(*save)();
+			}
+		}),
+		st::boxRowPadding);
+	AddSkip(layout, st::boxLittleSkip);
 	const auto relay = Controller::TryGet(&_controller->session());
 	auto fields = RuleFields();
 	if (relay && !_creating) {
@@ -932,7 +1325,8 @@ void RelaySidePanel::rebuild() {
 				}
 			}
 			crl::on_main(this, [=] { rebuild(); });
-		});
+		},
+		[=](Fn<void()> callback) { *save = std::move(callback); });
 	if (relay && !relay->rules().empty()) {
 		AddButtonWithIcon(
 			layout,
