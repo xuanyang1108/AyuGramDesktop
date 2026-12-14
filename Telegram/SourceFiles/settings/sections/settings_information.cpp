@@ -22,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/layers/generic_box.h"
 #include "ui/controls/button_context_menu.h"
 #include "ui/controls/userpic_button.h"
 #include "ui/new_badges.h"
@@ -75,6 +76,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QGuiApplication>
 #include <QtCore/QBuffer>
 
+#include <string_view>
+
 // AyuGram includes
 #include "ayu/ui/ayu_userpic.h"
 #include "ayu/utils/telegram_helpers.h"
@@ -102,6 +105,72 @@ struct InformationHighlightTargets {
 
 constexpr auto kSaveBioTimeout = 1000;
 constexpr auto kPlayStatusLimit = 12;
+
+struct AccountRemarkUpdate {
+	UserId userId;
+	QString text;
+};
+
+rpl::event_stream<AccountRemarkUpdate> &AccountRemarkUpdates() {
+	static auto stream = rpl::event_stream<AccountRemarkUpdate>();
+	return stream;
+}
+
+[[nodiscard]] QByteArray AccountRemarkKey(UserId userId) {
+	return QByteArray("ayu_account_remark_")
+		+ QByteArray::number(qulonglong(userId.bare));
+}
+
+[[nodiscard]] std::string_view AccountRemarkKeyView(const QByteArray &key) {
+	return std::string_view(key.constData(), key.size());
+}
+
+[[nodiscard]] QString ReadAccountRemark(UserId userId) {
+	const auto key = AccountRemarkKey(userId);
+	return QString::fromUtf8(
+		Core::App().settings().readPref<QByteArray>(
+			AccountRemarkKeyView(key)));
+}
+
+void WriteAccountRemark(UserId userId, const QString &text) {
+	const auto key = AccountRemarkKey(userId);
+	const auto trimmed = text.trimmed();
+	if (trimmed.isEmpty()) {
+		Core::App().settings().clearPref(AccountRemarkKeyView(key));
+	} else {
+		Core::App().settings().writePref<QByteArray>(
+			AccountRemarkKeyView(key),
+			trimmed.toUtf8());
+	}
+	AccountRemarkUpdates().fire({ userId, trimmed });
+}
+
+void ShowAccountRemarkBox(
+		not_null<Window::SessionController*> window,
+		UserId userId) {
+	window->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"备注"_q));
+		const auto field = box->addRow(object_ptr<Ui::InputField>(
+			box,
+			st::defaultInputField,
+			rpl::single(u"输入备注"_q),
+			ReadAccountRemark(userId)));
+		box->setFocusCallback([=] {
+			field->setFocusFast();
+		});
+		const auto submit = [=] {
+			WriteAccountRemark(userId, field->getLastText());
+			box->closeBox();
+		};
+		field->submits() | rpl::on_next([=](auto) {
+			submit();
+		}, field->lifetime());
+		box->addButton(rpl::single(u"保存"_q), submit);
+		box->addButton(rpl::single(u"取消"_q), [=] {
+			box->closeBox();
+		});
+	}));
+}
 
 class ComposedBadge final : public Ui::RpWidget {
 public:
@@ -888,9 +957,25 @@ void SetupAccountsWrap(
 		rpl::duplicate(text),
 		st::mainMenuAddAccountButton);
 	const auto raw = result.data();
+	const auto userId = session->userId();
+	const auto remarkText = raw->lifetime().make_state<rpl::variable<QString>>(
+		ReadAccountRemark(userId));
+	AccountRemarkUpdates(
+	) | rpl::filter([=](const AccountRemarkUpdate &update) {
+		return update.userId == userId;
+	}) | rpl::on_next([=](const AccountRemarkUpdate &update) {
+		*remarkText = update.text;
+	}, raw->lifetime());
+	const auto remarkHeight = st::settingsExperimentalAbout.style.font->height;
+	auto remarkPadding = remarkText->value() | rpl::map([=](const QString &value) {
+		return value.isEmpty() ? 0 : (remarkHeight + st::lineWidth);
+	});
 
 	{
-		const auto container = Badge::AddRight(raw, st::mainMenuAccountLine);
+		const auto container = Badge::AddRight(
+			raw,
+			st::mainMenuAccountLine,
+			std::move(remarkPadding));
 		const auto composedBadge = Ui::CreateChild<ComposedBadge>(
 			container.get(),
 			raw,
@@ -903,6 +988,46 @@ void SetupAccountsWrap(
 		) | rpl::on_next([=](const QSize &s) {
 			container->resize(s);
 		}, container->lifetime());
+
+		const auto remark = Ui::CreateChild<Ui::RpWidget>(raw);
+		remark->setAttribute(Qt::WA_TransparentForMouseEvents);
+		rpl::combine(
+			raw->sizeValue(),
+			container->geometryValue(),
+			remarkText->value()
+		) | rpl::on_next([=](QSize size, QRect badge, const QString &value) {
+			remark->setVisible(!value.isEmpty());
+			if (value.isEmpty()) {
+				return;
+			}
+			const auto &buttonSt = raw->st();
+			const auto left = buttonSt.padding.left();
+			const auto top = buttonSt.padding.top()
+				+ buttonSt.style.font->height
+				+ st::lineWidth;
+			const auto badgeBlocks = !container->isHidden()
+				&& badge.width() > 0
+				&& badge.x() > left;
+			const auto rightLimit = badgeBlocks
+				? badge.x()
+				: (size.width() - buttonSt.padding.right());
+			remark->setGeometry(
+				left,
+				top,
+				std::max(rightLimit - left - st::lineWidth, 1),
+				remarkHeight);
+		}, remark->lifetime());
+		remark->paintRequest() | rpl::on_next([=] {
+			auto p = Painter(remark);
+			const auto font = st::settingsExperimentalAbout.style.font;
+			p.setFont(font);
+			p.setPen(st::windowSubTextFg);
+			p.drawTextLeft(
+				0,
+				0,
+				remark->width(),
+				font->elided(remarkText->current(), remark->width()));
+		}, remark->lifetime());
 	}
 
 	struct State {
@@ -985,6 +1110,9 @@ void SetupAccountsWrap(
 				window->uiShow(),
 				addAction);
 		}
+		addAction(u"备注"_q, [=] {
+			ShowAccountRemarkBox(window, userId);
+		}, &st::menuIconEdit);
 
 		if (!isActive) {
 			auto logoutCallback = [=] {
@@ -1547,14 +1675,16 @@ Ui::UnreadBadgeStyle Style() {
 
 not_null<Ui::RpWidget*> AddRight(
 		not_null<Ui::SettingsButton*> button,
-		int rightPadding) {
+		int rightPadding = 0,
+		rpl::producer<int> extraBottom = rpl::single(0)) {
 	const auto widget = Ui::CreateChild<Ui::RpWidget>(button.get());
 
 	rpl::combine(
 		button->sizeValue(),
 		widget->sizeValue(),
-		widget->shownValue()
-	) | rpl::on_next([=](QSize outer, QSize inner, bool shown) {
+		widget->shownValue(),
+		std::move(extraBottom)
+	) | rpl::on_next([=](QSize outer, QSize inner, bool shown, int extra) {
 		auto padding = button->st().padding;
 		if (shown) {
 			widget->moveToRight(
@@ -1563,9 +1693,12 @@ not_null<Ui::RpWidget*> AddRight(
 				outer.width());
 			padding.setRight(padding.right() + inner.width() + rightPadding);
 		}
+		if (extra > 0) {
+			padding.setBottom(padding.bottom() + extra);
+		}
 		button->setPaddingOverride(padding);
 		button->update();
-	}, widget->lifetime());
+	}, button->lifetime());
 
 	return widget;
 }
