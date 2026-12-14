@@ -152,3 +152,6 @@ mileButtonRadius: 8px;
 mileGroupTitleHeight: 32px;
 milePlaySize: 28px;
 mileDotSize: 10px;
+mileDragWidth: 8px;
+mileStatCardHeight: 64px;
+mileStatChartHeight: 110px;

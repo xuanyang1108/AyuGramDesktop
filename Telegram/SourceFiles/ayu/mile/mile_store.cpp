@@ -270,6 +270,18 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 	for (const auto &value : object.value(u"logs"_q).toArray()) {
 		config.logs.push_back(value.toString());
 	}
+	config.topicGroup = Field(object, "topicGroup");
+	config.pushChannel = Field(object, "pushChannel");
+	config.twoWay = FieldBool(object, "twoWay", false);
+	config.botRole = FieldInt(object, "botRole", 0);
+	config.botUserId = FieldLong(object, "botUserId");
+	config.roleToken[0] = Field(object, "roleToken0");
+	config.roleToken[1] = Field(object, "roleToken1");
+	config.roleToken[2] = Field(object, "roleToken2");
+	config.dailyActivity = Field(object, "dailyActivity");
+	if (config.roleToken[0].isEmpty()) {
+		config.roleToken[0] = config.token;
+	}
 	return config;
 }
 
@@ -380,6 +392,15 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 		{ u"templates"_q, WriteNamed(config.templates) },
 		{ u"tags"_q, WriteNamed(config.tags) },
 		{ u"logs"_q, logs },
+		{ u"topicGroup"_q, config.topicGroup },
+		{ u"pushChannel"_q, config.pushChannel },
+		{ u"twoWay"_q, config.twoWay },
+		{ u"botRole"_q, config.botRole },
+		{ u"botUserId"_q, double(config.botUserId) },
+		{ u"roleToken0"_q, config.roleToken[0] },
+		{ u"roleToken1"_q, config.roleToken[1] },
+		{ u"roleToken2"_q, config.roleToken[2] },
+		{ u"dailyActivity"_q, config.dailyActivity },
 	};
 }
 
@@ -951,6 +972,39 @@ void Store::addLog(uint64 peerKey, const QString &text) {
 	const auto stamp = QDateTime::currentDateTime().toString(
 		u"MM-dd HH:mm"_q);
 	config.logs.push_back(stamp + u"  "_q + text);
+	write(peerKey, config);
+}
+
+void Store::noteDay(uint64 peerKey, int messages, int joins, int leaves) {
+	auto config = this->config(peerKey);
+	const auto today = QDate::currentDate().toString(u"MM-dd"_q);
+	auto rows = QStringList();
+	auto found = false;
+	for (const auto &part : config.dailyActivity.split(';', Qt::SkipEmptyParts)) {
+		auto bits = part.split(':');
+		if (bits.size() < 4) {
+			continue;
+		}
+		if (bits[0] != today) {
+			rows.push_back(part);
+			continue;
+		}
+		bits[1] = QString::number(bits[1].toInt() + messages);
+		bits[2] = QString::number(bits[2].toInt() + joins);
+		bits[3] = QString::number(bits[3].toInt() + leaves);
+		rows.push_back(bits.join(':'));
+		found = true;
+	}
+	if (!found) {
+		rows.push_back(today
+			+ u":"_q + QString::number(messages)
+			+ u":"_q + QString::number(joins)
+			+ u":"_q + QString::number(leaves));
+	}
+	while (rows.size() > 14) {
+		rows.removeFirst();
+	}
+	config.dailyActivity = rows.join(';');
 	write(peerKey, config);
 }
 

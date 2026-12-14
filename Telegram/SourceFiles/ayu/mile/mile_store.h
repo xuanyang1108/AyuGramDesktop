@@ -142,6 +142,15 @@ struct GroupConfig {
 	std::vector<NamedText> templates;
 	std::vector<NamedText> tags;
 
+	QString topicGroup;
+	QString pushChannel;
+	bool twoWay = false;
+	int botRole = 0;
+	QString roleToken[3];
+	qint64 botUserId = 0;
+
+	QString dailyActivity;
+
 	QStringList logs;
 };
 
@@ -169,6 +178,7 @@ public:
 	[[nodiscard]] GroupConfig config(uint64 peerKey) const;
 	void write(uint64 peerKey, const GroupConfig &config);
 	void addLog(uint64 peerKey, const QString &text);
+	void noteDay(uint64 peerKey, int messages, int joins, int leaves);
 	[[nodiscard]] std::vector<GroupConfig> bound() const;
 
 private:

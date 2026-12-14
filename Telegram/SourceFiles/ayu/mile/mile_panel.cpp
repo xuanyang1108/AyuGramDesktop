@@ -42,10 +42,12 @@
 #include <QtGui/QDropEvent>
 #include <QtGui/QImage>
 #include <QtGui/QImageReader>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QFileDialog>
 
 #include <algorithm>
+#include <array>
 #include <variant>
 
 #include <QtCore/QTimer>
@@ -84,6 +86,7 @@ enum class Page {
 	Buy,
 	Ledger,
 	Archives,
+	Push,
 	Templates,
 };
 
@@ -95,6 +98,7 @@ struct Host {
 	std::function<void()> save;
 	std::function<void()> refresh;
 	base::unique_qptr<Ui::PopupMenu> *menu = nullptr;
+	int *memberTab = nullptr;
 
 };
 
@@ -135,8 +139,9 @@ QString PageTitle(Page page) {
 	case Page::Schedule: return u"定时消息"_q;
 	case Page::Cold: return u"冷场提醒"_q;
 	case Page::Rules: return u"自动规则"_q;
-	case Page::GroupCommands: return u"全部群组命令"_q;
+	case Page::GroupCommands: return u"群组命令"_q;
 	case Page::Stats: return u"统计报表"_q;
+	case Page::Push: return u"推送记录"_q;
 	case Page::PointRules: return u"积分规则"_q;
 	case Page::Levels: return u"积分等级"_q;
 	case Page::Play: return u"积分玩法"_q;
@@ -538,6 +543,7 @@ public:
 
 	void showPeer(PeerData *peer);
 	void showTitle(const QString &title);
+	void setAuth(bool accountOk, bool botKnown, bool botOk);
 	[[nodiscard]] rpl::producer<> backClicks() const;
 
 protected:
@@ -549,6 +555,9 @@ private:
 	object_ptr<Ui::IconButton> _back;
 	PeerData *_peer = nullptr;
 	QString _title;
+	bool _accountOk = false;
+	bool _botKnown = false;
+	bool _botOk = false;
 	Ui::PeerUserpicView _userpic;
 	rpl::event_stream<> _backClicks;
 	rpl::lifetime _watch;
@@ -591,6 +600,13 @@ void Panel::Header::showTitle(const QString &title) {
 	update();
 }
 
+void Panel::Header::setAuth(bool accountOk, bool botKnown, bool botOk) {
+	_accountOk = accountOk;
+	_botKnown = botKnown;
+	_botOk = botOk;
+	update();
+}
+
 rpl::producer<> Panel::Header::backClicks() const {
 	return _backClicks.events();
 }
@@ -602,7 +618,7 @@ void Panel::Header::resizeEvent(QResizeEvent *e) {
 
 void Panel::Header::paintEvent(QPaintEvent *e) {
 	Painter p(this);
-	p.fillRect(rect(), st::windowBg);
+	p.fillRect(rect(), QColor(230, 238, 232));
 	p.fillRect(0, 0, st::lineWidth, height(), st::shadowFg);
 	if (!_title.isEmpty()) {
 		p.setPen(st::windowFg);
@@ -648,23 +664,31 @@ void Panel::Header::paintEvent(QPaintEvent *e) {
 		st::semiboldFont->height,
 		Qt::AlignLeft | Qt::AlignVCenter,
 		st::semiboldFont->elided(_peer->name(), textWidth));
-	p.setPen(st::windowSubTextFg);
-	p.setFont(st::normalFont);
-	const auto line = st::normalFont->height;
-	p.drawText(
-		left,
-		st::mileHeaderPhotoTop + st::semiboldFont->height,
-		textWidth,
-		line,
-		Qt::AlignLeft | Qt::AlignVCenter,
-		MembersText(_peer));
-	p.drawText(
-		left,
-		st::mileHeaderPhotoTop + st::semiboldFont->height + line,
-		textWidth,
-		line,
-		Qt::AlignLeft | Qt::AlignVCenter,
-		u"ID: "_q + BotChatId(_peer));
+	const auto badgeTop = st::mileHeaderPhotoTop + st::semiboldFont->height + 6;
+	const auto badgeHeight = st::normalFont->height + 8;
+	auto badgeLeft = left;
+	auto badgeY = badgeTop;
+	const auto paintBadge = [&](const QString &label, bool ok) {
+		p.setFont(st::normalFont);
+		const auto textWidth = st::normalFont->width(label) + 16;
+		if (badgeLeft > left && badgeLeft + textWidth > width() - 8) {
+			badgeLeft = left;
+			badgeY += badgeHeight + 4;
+		}
+		const auto rect = QRect(badgeLeft, badgeY, textWidth, badgeHeight);
+		p.setPen(Qt::NoPen);
+		p.setBrush(ok ? QColor(0xD1, 0xFA, 0xE5) : QColor(0xE5, 0xE7, 0xEB));
+		p.drawRoundedRect(rect, badgeHeight / 2, badgeHeight / 2);
+		p.setPen(ok ? QColor(0x16, 0xA3, 0x4A) : QColor(0x6B, 0x72, 0x80));
+		p.drawText(rect, Qt::AlignCenter, label);
+		badgeLeft += textWidth + 6;
+	};
+	paintBadge(
+		_accountOk ? u"账号 已授权"_q : u"账号 未授权"_q,
+		_accountOk);
+	paintBadge(
+		(_botKnown && _botOk) ? u"机器人 已授权"_q : u"机器人 未授权"_q,
+		_botKnown && _botOk);
 }
 
 Panel::MediaWell::MediaWell(
@@ -1179,7 +1203,99 @@ void FillSimpleText(
 	});
 }
 
+class CapsuleRow final : public Ui::RpWidget {
+public:
+	CapsuleRow(
+		QWidget *parent,
+		std::vector<QString> titles,
+		int current,
+		Fn<void(int)> click)
+	: RpWidget(parent)
+	, _titles(std::move(titles))
+	, _current(current)
+	, _click(std::move(click)) {
+		setFixedHeight(st::mileButtonHeight + 8);
+		setCursor(style::cur_pointer);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Painter p(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto count = int(_titles.size());
+		if (!count) {
+			return;
+		}
+		const auto gap = st::mileButtonGap;
+		const auto inner = std::max(
+			0,
+			width() - st::mileHeaderPhotoLeft * 2 - gap * (count - 1));
+		const auto each = inner / count;
+		auto left = st::mileHeaderPhotoLeft;
+		p.setFont(st::normalFont);
+		for (auto i = 0; i < count; ++i) {
+			const auto rect = QRect(left, 4, each, height() - 8);
+			const auto on = (i == _current);
+			p.setPen(on ? Qt::NoPen : QColor(214, 224, 218));
+			p.setBrush(on ? QColor(0x16, 0xA3, 0x4A) : QColor(255, 255, 255));
+			p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2);
+			p.setPen(on ? QColor(255, 255, 255) : st::windowFg);
+			p.drawText(
+				rect,
+				Qt::AlignCenter,
+				st::normalFont->elided(_titles[i], std::max(0, rect.width() - 8)));
+			left += each + gap;
+		}
+	}
+	void mousePressEvent(QMouseEvent *e) override {
+		const auto count = int(_titles.size());
+		if (!count || !_click || e->button() != Qt::LeftButton) {
+			return;
+		}
+		const auto inner = width() - st::mileHeaderPhotoLeft * 2;
+		const auto x = e->pos().x() - st::mileHeaderPhotoLeft;
+		if (x < 0 || x >= inner) {
+			return;
+		}
+		_click(std::min(count - 1, x * count / std::max(inner, 1)));
+	}
+
+private:
+	std::vector<QString> _titles;
+	int _current = 0;
+	Fn<void(int)> _click;
+
+};
+
 void FillMembers(Host &host) {
+	const auto tab = host.memberTab ? *host.memberTab : 0;
+	host.inner->add(object_ptr<CapsuleRow>(
+		host.inner,
+		std::vector<QString>{
+			u"普通成员"_q,
+			u"管理员"_q,
+			u"成员标签"_q,
+		},
+		tab,
+		[=, &host](int index) {
+			if (host.memberTab) {
+				*host.memberTab = index;
+			}
+			QTimer::singleShot(0, host.inner, [=, &host] { host.refresh(); });
+		}));
+	if (tab == 2) {
+		EditNamed(host, &host.config->tags, u"标签名"_q, u"用户 ID，用逗号分隔"_q);
+		AddPrimary(host.inner, u"保存"_q, [&] { host.save(); });
+		AddNote(host.inner, u"标签只属于当前群，用来给观察到的成员做标记。"_q);
+		return;
+	}
+	if (tab == 1) {
+		FillApiList(
+			host,
+			u"getChatAdministrators"_q,
+			u"没有查到管理员。"_q);
+		return;
+	}
 	if (!EnsureBound(host)) {
 		return;
 	}
@@ -1244,6 +1360,12 @@ void FillBroadcast(Host &host) {
 			body,
 			host.config->broadcastMedia,
 			[=](QString error) {
+				if (error.isEmpty()) {
+					const auto snippet = body.left(24);
+					Store::Get(&host.controller->session()).addLog(
+						host.config->peerKey,
+						u"推送 "_q + snippet);
+				}
 				host.controller->showToast(
 					error.isEmpty() ? u"已发送"_q : error);
 			});
@@ -1293,30 +1415,253 @@ void FillLogs(Host &host) {
 	}
 }
 
-void FillStats(Host &host) {
-	auto welcome = 0;
-	auto verify = 0;
-	auto filter = 0;
-	auto points = 0;
-	for (const auto &line : host.config->logs) {
-		if (line.contains(u"欢迎"_q)) {
-			++welcome;
-		} else if (line.contains(u"验证"_q)) {
-			++verify;
-		} else if (line.contains(u"过滤"_q)) {
-			++filter;
-		} else if (line.contains(u"签到"_q) || line.contains(u"定时"_q)) {
-			++points;
+class StatBoard final : public Ui::RpWidget {
+public:
+	StatBoard(
+		QWidget *parent,
+		int messages,
+		int joins,
+		int leaves,
+		std::vector<int> bars)
+	: RpWidget(parent)
+	, _messages(messages)
+	, _joins(joins)
+	, _leaves(leaves)
+	, _bars(std::move(bars)) {
+		setFixedHeight(
+			st::mileHeaderPhotoLeft
+				+ (st::mileStatCardHeight + st::mileButtonGap) * 2
+				+ st::mileStatChartHeight
+				+ st::mileHeaderPhotoLeft);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Painter p(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto pad = st::mileHeaderPhotoLeft;
+		const auto gap = st::mileButtonGap;
+		const auto cardW = std::max(1, (width() - pad * 2 - gap) / 2);
+		const auto cardH = st::mileStatCardHeight;
+		const auto cards = std::array<std::pair<QString, QString>, 4>{{
+			{ u"今日消息"_q, QString::number(_messages) },
+			{ u"入群"_q, QString::number(_joins) },
+			{ u"退群"_q, QString::number(_leaves) },
+			{ u"净增长"_q, (_joins >= _leaves)
+				? (u"+"_q + QString::number(_joins - _leaves))
+				: QString::number(_joins - _leaves) },
+		}};
+		p.setFont(st::normalFont);
+		for (auto i = 0; i < 4; ++i) {
+			const auto col = i % 2;
+			const auto row = i / 2;
+			const auto rect = QRect(
+				pad + col * (cardW + gap),
+				pad + row * (cardH + gap),
+				cardW,
+				cardH);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(255, 255, 255));
+			p.drawRoundedRect(rect, st::mileButtonRadius, st::mileButtonRadius);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(
+				rect.adjusted(10, 8, -10, 0),
+				Qt::AlignLeft | Qt::AlignTop,
+				cards[i].first);
+			p.setPen(st::windowFg);
+			p.setFont(st::semiboldFont);
+			p.drawText(
+				rect.adjusted(10, 0, -10, -8),
+				Qt::AlignLeft | Qt::AlignBottom,
+				cards[i].second);
+			p.setFont(st::normalFont);
+		}
+		const auto chart = QRect(
+			pad,
+			pad + 2 * (cardH + gap),
+			std::max(1, width() - pad * 2),
+			st::mileStatChartHeight);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(255, 255, 255));
+		p.drawRoundedRect(chart, st::mileButtonRadius, st::mileButtonRadius);
+		p.setPen(st::windowFg);
+		p.setFont(st::semiboldFont);
+		p.drawText(
+			chart.adjusted(10, 8, -10, 0),
+			Qt::AlignLeft | Qt::AlignTop,
+			u"近 7 日活跃"_q);
+		const auto count = int(_bars.size());
+		auto peak = 1;
+		for (const auto value : _bars) {
+			peak = std::max(peak, value);
+		}
+		const auto plot = chart.adjusted(12, 36, -12, -12);
+		const auto slot = count ? (plot.width() / count) : 0;
+		p.setBrush(QColor(0x16, 0xA3, 0x4A));
+		for (auto i = 0; i < count; ++i) {
+			const auto barH = std::max(2, plot.height() * _bars[i] / peak);
+			const auto barW = std::max(4, slot - 8);
+			p.drawRoundedRect(
+				QRect(
+					plot.left() + i * slot + (slot - barW) / 2,
+					plot.bottom() - barH,
+					barW,
+					barH),
+				3,
+				3);
 		}
 	}
-	AddNote(host.inner, u"欢迎 %1"_q.arg(welcome));
-	AddNote(host.inner, u"验证 %1"_q.arg(verify));
-	AddNote(host.inner, u"过滤 %1"_q.arg(filter));
-	AddNote(host.inner, u"签到或定时 %1"_q.arg(points));
-	AddNote(host.inner, u"积分成员 %1"_q.arg(host.config->members.size()));
+
+private:
+	int _messages = 0;
+	int _joins = 0;
+	int _leaves = 0;
+	std::vector<int> _bars;
+
+};
+
+void FillStats(Host &host) {
+	const auto stored = Store::Get(&host.controller->session()).config(
+		host.config->peerKey);
+	const auto countOn = [&](const QString &day, int index) {
+		for (const auto &part : stored.dailyActivity.split(';', Qt::SkipEmptyParts)) {
+			const auto bits = part.split(':');
+			if (bits.size() >= 4 && bits[0] == day) {
+				return bits[index].toInt();
+			}
+		}
+		return 0;
+	};
+	const auto today = QDate::currentDate();
+	const auto key = today.toString(u"MM-dd"_q);
+	const auto messages = countOn(key, 1);
+	const auto joins = countOn(key, 2);
+	const auto leaves = countOn(key, 3);
+	auto bars = std::vector<int>();
+	bars.reserve(7);
+	for (auto i = 6; i >= 0; --i) {
+		bars.push_back(countOn(today.addDays(-i).toString(u"MM-dd"_q), 1));
+	}
+	host.inner->add(object_ptr<StatBoard>(
+		host.inner,
+		messages,
+		joins,
+		leaves,
+		std::move(bars)));
 	AddNote(
 		host.inner,
-		u"这些数字来自本机记录，只统计这个客户端开着时机器人做过的事。"_q);
+		u"数字来自这台电脑上开着的客户端：今日消息是机器人看到的群消息，入群和退群按进群、离群事件累计。关掉客户端的那段时间不会记进来。"_q);
+}
+
+void FillPush(Host &host) {
+	AddNote(host.inner, u"推送历史"_q);
+	auto shown = 0;
+	const auto stored = Store::Get(&host.controller->session()).config(
+		host.config->peerKey);
+	for (auto i = stored.logs.rbegin(); i != stored.logs.rend(); ++i) {
+		if (!i->contains(u"推送"_q)
+			&& !i->contains(u"定时"_q)
+			&& !i->contains(u"主动"_q)) {
+			continue;
+		}
+		AddNote(host.inner, *i + u" · 已发送"_q);
+		++shown;
+	}
+	for (const auto &item : host.config->schedules) {
+		if (item.text.trimmed().isEmpty() && !HasMedia(item.media)) {
+			continue;
+		}
+		const auto when = item.nextAt
+			? QDateTime::fromSecsSinceEpoch(item.nextAt).toString(u"MM-dd HH:mm"_q)
+			: u"未排期"_q;
+		AddNote(
+			host.inner,
+			item.text.left(24) + u" · "_q + when + (item.enabled
+				? u" · 已排期"_q
+				: u" · 已停用"_q));
+		++shown;
+	}
+	if (!shown) {
+		AddNote(host.inner, u"还没有推送记录。主动消息和定时消息发出后会出现在这里。"_q);
+	}
+}
+
+void FillBotAdmins(Host &host) {
+	const auto role = std::clamp(host.config->botRole, 0, 2);
+	host.config->botRole = role;
+	const auto tokenField = host.inner->lifetime().make_state<Ui::InputField*>(nullptr);
+	host.inner->add(object_ptr<CapsuleRow>(
+		host.inner,
+		std::vector<QString>{
+			u"成员管理机器人"_q,
+			u"消息管理机器人"_q,
+			u"内容管理机器人"_q,
+		},
+		role,
+		[=, &host](int index) {
+			if (*tokenField) {
+				host.config->roleToken[role] = (*tokenField)->getLastText().trimmed();
+			}
+			host.config->botRole = index;
+			QTimer::singleShot(0, host.inner, [=, &host] { host.refresh(); });
+		}));
+	const auto token = AddLine(
+		host.inner,
+		u"粘贴机器人 token"_q,
+		host.config->roleToken[role]);
+	*tokenField = token;
+	AddPrimary(host.inner, u"确定添加"_q, [=, &host] {
+		const auto value = token->getLastText().trimmed();
+		if (value.isEmpty()) {
+			host.controller->showToast(u"先粘贴机器人 token"_q);
+			return;
+		}
+		host.config->roleToken[role] = value;
+		host.config->token = value;
+		host.config->bound = true;
+		Runtime::Call(value, u"getMe"_q, QJsonObject(), [=](QJsonObject me, QString error) {
+			if (!error.isEmpty()) {
+				host.controller->showToast(error);
+				return;
+			}
+			host.config->botUserId = qint64(me.value(u"id"_q).toDouble());
+			host.config->botName = me.value(u"first_name"_q).toString();
+			host.config->botUsername = me.value(u"username"_q).toString();
+			host.save();
+			host.refresh();
+		});
+	});
+	if (!host.config->botName.isEmpty() || host.config->botUserId) {
+		AddNote(
+			host.inner,
+			host.config->botName
+				+ u" "_q
+				+ QString::number(host.config->botUserId)
+				+ (host.config->botUsername.isEmpty()
+					? QString()
+					: (u" @"_q + host.config->botUsername)));
+	}
+	const auto topic = AddLine(
+		host.inner,
+		u"绑定哪个话题群"_q,
+		host.config->topicGroup);
+	const auto channel = AddLine(
+		host.inner,
+		u"绑定哪个推送频道"_q,
+		host.config->pushChannel);
+	AddToggle(host.inner, u"双向聊天"_q, &host.config->twoWay);
+	AddPrimary(host.inner, u"保存"_q, [=, &host] {
+		const auto value = token->getLastText().trimmed();
+		host.config->roleToken[role] = value;
+		if (!value.isEmpty()) {
+			host.config->token = value;
+			host.config->bound = true;
+		}
+		host.config->topicGroup = topic->getLastText().trimmed();
+		host.config->pushChannel = channel->getLastText().trimmed();
+		host.save();
+		host.controller->showToast(u"已保存"_q);
+	});
 }
 
 void FillLevels(Host &host) {
@@ -1454,6 +1799,8 @@ void FillPage(Host &host, Page page) {
 		FillBind(host);
 		break;
 	case Page::BotAdmins:
+		FillBotAdmins(host);
+		break;
 	case Page::Admins:
 		FillApiList(
 			host,
@@ -1661,6 +2008,9 @@ void FillPage(Host &host, Page page) {
 	case Page::Stats:
 		FillStats(host);
 		break;
+	case Page::Push:
+		FillPush(host);
+		break;
 	case Page::PointRules: {
 		AddToggle(host.inner, u"开启积分"_q, &host.config->pointsEnabled);
 		const auto perMessage = AddLine(
@@ -1710,13 +2060,19 @@ void FillPage(Host &host, Page page) {
 
 } // namespace
 
-class GroupTitle final : public Ui::RpWidget {
+class GroupTitle final : public Ui::AbstractButton {
 public:
-	GroupTitle(QWidget *parent, const QString &title, const QColor &dot)
-	: RpWidget(parent)
+	GroupTitle(
+		QWidget *parent,
+		const QString &title,
+		const QColor &dot,
+		bool open)
+	: AbstractButton(parent)
 	, _title(title)
-	, _dot(dot) {
+	, _dot(dot)
+	, _open(open) {
 		setFixedHeight(st::mileGroupTitleHeight);
+		setCursor(style::cur_pointer);
 	}
 
 protected:
@@ -1724,28 +2080,44 @@ protected:
 		Painter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
+		p.setBrush(isOver() ? QColor(255, 255, 255) : QColor(255, 255, 255, 180));
+		const auto box = rect().marginsRemoved(QMargins(
+			st::mileHeaderPhotoLeft,
+			2,
+			st::mileHeaderPhotoLeft,
+			2));
+		p.drawRoundedRect(box, st::mileButtonRadius, st::mileButtonRadius);
 		p.setBrush(_dot);
 		const auto dot = st::mileDotSize;
 		p.drawEllipse(
-			st::mileHeaderPhotoLeft,
-			(height() - dot) / 2,
+			box.left() + 10,
+			box.top() + (box.height() - dot) / 2,
 			dot,
 			dot);
-		p.setPen(st::windowSubTextFg);
+		p.setPen(st::windowFg);
 		p.setFont(st::semiboldFont);
-		const auto left = st::mileHeaderPhotoLeft + dot + st::mileHeaderTextGap;
+		const auto left = box.left() + 10 + dot + st::mileHeaderTextGap;
 		p.drawText(
 			left,
-			0,
-			width() - left - st::mileHeaderPhotoLeft,
-			height(),
+			box.top(),
+			box.width() - (left - box.left()) - 28,
+			box.height(),
 			Qt::AlignVCenter | Qt::AlignLeft,
 			_title);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(
+			box.right() - 24,
+			box.top(),
+			20,
+			box.height(),
+			Qt::AlignCenter,
+			_open ? u"▾"_q : u"▸"_q);
 	}
 
 private:
 	QString _title;
 	QColor _dot;
+	bool _open = false;
 
 };
 
@@ -1763,9 +2135,10 @@ protected:
 		Painter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
-		p.setBrush(isOver() ? st::lightButtonBgOver : st::lightButtonBg);
+		p.setBrush(isOver() ? QColor(245, 250, 247) : QColor(255, 255, 255));
+		p.setPen(QColor(214, 224, 218));
 		p.drawRoundedRect(
-			rect(),
+			rect().marginsRemoved(QMargins(0, 0, 1, 1)),
 			st::mileButtonRadius,
 			st::mileButtonRadius);
 		p.setPen(st::windowFg);
@@ -1823,6 +2196,30 @@ void AddButtonRows(
 }
 
 
+class Panel::DragEdge final : public Ui::RpWidget {
+public:
+	explicit DragEdge(QWidget *parent)
+	: RpWidget(parent) {
+		setCursor(Qt::SizeHorCursor);
+		setMouseTracking(true);
+	}
+
+	Fn<void(int, bool)> drag;
+
+protected:
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() == Qt::LeftButton && drag) {
+			drag(e->globalPos().x(), true);
+		}
+	}
+	void mouseMoveEvent(QMouseEvent *e) override {
+		if ((e->buttons() & Qt::LeftButton) && drag) {
+			drag(e->globalPos().x(), false);
+		}
+	}
+
+};
+
 Panel::~Panel() = default;
 
 Panel::Panel(
@@ -1831,13 +2228,25 @@ Panel::Panel(
 : RpWidget(parent)
 , _controller(controller)
 , _header(this, controller)
-, _scroll(this, st::defaultSolidScroll) {
+, _scroll(this, st::defaultSolidScroll)
+, _drag(this) {
 	_header->backClicks(
 	) | rpl::on_next([=] {
-		openPage(int(Page::Home));
+		goBack();
 	}, lifetime());
+	_drag->drag = [=](int globalX, bool pressed) {
+		if (_widthDrag) {
+			_widthDrag(globalX, pressed);
+		}
+	};
 	_inner = _scroll->setOwnedWidget(
 		object_ptr<Ui::VerticalLayout>(_scroll.data()));
+	if (const auto viewport = _scroll->viewport()) {
+		viewport->setAutoFillBackground(true);
+		auto palette = viewport->palette();
+		palette.setColor(QPalette::Window, QColor(230, 238, 232));
+		viewport->setPalette(palette);
+	}
 	rebuild();
 }
 
@@ -1848,6 +2257,10 @@ void Panel::setPeer(PeerData *peer) {
 	}
 	_peer = peer;
 	_page = int(Page::Home);
+	for (auto &open : _sectionOpen) {
+		open = false;
+	}
+	_memberTab = 0;
 	if (peer) {
 		_config = Store::Get(&_controller->session()).config(PeerKey(peer));
 		_config.peerKey = PeerKey(peer);
@@ -1856,7 +2269,19 @@ void Panel::setPeer(PeerData *peer) {
 		_config = GroupConfig();
 	}
 	_header->showPeer(peer);
+	refreshAuth();
 	rebuild();
+}
+
+void Panel::goBack() {
+	if (_page == int(Page::Home)) {
+		return;
+	}
+	openPage(int(Page::Home));
+}
+
+void Panel::setWidthDrag(Fn<void(int globalX, bool pressed)> drag) {
+	_widthDrag = std::move(drag);
 }
 
 void Panel::showPunish(PeerData *peer) {
@@ -1868,8 +2293,70 @@ void Panel::showPunish(PeerData *peer) {
 		_config = Store::Get(&_controller->session()).config(PeerKey(peer));
 		_config.peerKey = PeerKey(peer);
 		_config.chatId = BotChatId(peer);
+		for (auto &open : _sectionOpen) {
+			open = false;
+		}
+		_header->showPeer(peer);
+		refreshAuth();
 	}
+	_sectionOpen[1] = true;
 	openPage(int(Page::Punish));
+}
+
+void Panel::refreshAuth() {
+	auto accountOk = false;
+	if (const auto channel = _peer ? _peer->asChannel() : nullptr) {
+		accountOk = channel->amCreator() || channel->hasAdminRights();
+	} else if (const auto chat = _peer ? _peer->asChat() : nullptr) {
+		accountOk = chat->amCreator() || chat->hasAdminRights();
+	}
+	_botKnown = false;
+	_botOk = false;
+	_header->setAuth(accountOk, false, false);
+	if (!_peer || !_config.bound || _config.token.isEmpty()) {
+		return;
+	}
+	const auto token = _config.token;
+	const auto chatId = _config.chatId;
+	const auto epoch = ++_authEpoch;
+	const auto guard = QPointer<Panel>(this);
+	Runtime::Call(token, u"getMe"_q, QJsonObject(), [=](QJsonObject me, QString error) {
+		if (!guard || epoch != _authEpoch) {
+			return;
+		}
+		if (error.isEmpty()) {
+			_config.botUserId = qint64(me.value(u"id"_q).toDouble());
+			if (_config.botName.isEmpty()) {
+				_config.botName = me.value(u"first_name"_q).toString();
+			}
+			if (_config.botUsername.isEmpty()) {
+				_config.botUsername = me.value(u"username"_q).toString();
+			}
+		}
+		const auto userId = _config.botUserId;
+		if (!userId) {
+			_botKnown = true;
+			_header->setAuth(accountOk, true, false);
+			return;
+		}
+		Runtime::Call(
+			token,
+			u"getChatMember"_q,
+			QJsonObject{
+				{ u"chat_id"_q, chatId },
+				{ u"user_id"_q, double(userId) },
+			},
+			[=](QJsonObject result, QString memberError) {
+				if (!guard || epoch != _authEpoch) {
+					return;
+				}
+				const auto status = result.value(u"status"_q).toString();
+				_botKnown = true;
+				_botOk = memberError.isEmpty()
+					&& (status == u"administrator"_q || status == u"creator"_q);
+				_header->setAuth(accountOk, _botKnown, _botOk);
+			});
+	});
 }
 
 PeerData *Panel::peer() const {
@@ -1878,7 +2365,7 @@ PeerData *Panel::peer() const {
 
 void Panel::paintEvent(QPaintEvent *e) {
 	Painter p(this);
-	p.fillRect(e->rect(), st::windowBg);
+	p.fillRect(e->rect(), QColor(230, 238, 232));
 }
 
 void Panel::resizeEvent(QResizeEvent *e) {
@@ -1887,6 +2374,11 @@ void Panel::resizeEvent(QResizeEvent *e) {
 		: st::milePageBarHeight;
 	_header->setGeometry(0, 0, width(), bar);
 	_scroll->setGeometry(0, bar, width(), std::max(0, height() - bar));
+	if (_drag) {
+		const auto grip = st::mileDragWidth;
+		_drag->setGeometry(std::max(0, width() - grip), 0, grip, height());
+		_drag->raise();
+	}
 	if (_inner) {
 		_inner->resizeToWidth(width());
 	}
@@ -1932,6 +2424,7 @@ void Panel::rebuild() {
 			QTimer::singleShot(0, this, [=] { openPage(_page); });
 		},
 		.menu = &_menu,
+		.memberTab = &_memberTab,
 	});
 	Host &host = *hostState;
 	if (page == Page::Home) {
@@ -1967,8 +2460,6 @@ void Panel::rebuild() {
 					{ u"入群验证"_q, Page::Verify },
 					{ u"进群欢迎"_q, Page::Welcome },
 					{ u"成员管理"_q, Page::Members },
-					{ u"群组管理员列表"_q, Page::Admins },
-					{ u"成员标签"_q, Page::Tags },
 					{ u"处罚中心"_q, Page::Punish },
 				},
 			},
@@ -1981,8 +2472,15 @@ void Panel::rebuild() {
 					{ u"定时消息"_q, Page::Schedule },
 					{ u"冷场提醒"_q, Page::Cold },
 					{ u"自动规则"_q, Page::Rules },
-					{ u"全部群组命令"_q, Page::GroupCommands },
-					{ u"统计报表"_q, Page::Stats },
+					{ u"群组命令"_q, Page::GroupCommands },
+				},
+			},
+			{
+				u"群内容管理"_q,
+				QColor(0x14, 0xB8, 0xA6),
+				{
+					{ u"档案模板"_q, Page::Archives },
+					{ u"推送记录"_q, Page::Push },
 				},
 			},
 			{
@@ -1992,30 +2490,39 @@ void Panel::rebuild() {
 					{ u"积分规则"_q, Page::PointRules },
 					{ u"积分等级"_q, Page::Levels },
 					{ u"积分玩法"_q, Page::Play },
-					{ u"购买积分"_q, Page::Buy },
 					{ u"积分台账"_q, Page::Ledger },
 				},
 			},
 			{
-				u"群内容管理"_q,
-				QColor(0x14, 0xB8, 0xA6),
+				u"统计报表"_q,
+				QColor(0x0E, 0xA5, 0xE9),
 				{
-					{ u"档案模板"_q, Page::Archives },
-					{ u"已有内容模板"_q, Page::Templates },
+					{ u"打开统计报表"_q, Page::Stats },
 				},
 			},
 		};
+		auto index = 0;
 		for (const auto &section : sections) {
-			_inner->add(object_ptr<GroupTitle>(
+			const auto sectionIndex = index++;
+			const auto title = _inner->add(object_ptr<GroupTitle>(
 				_inner,
 				section.title,
-				section.dot));
+				section.dot,
+				_sectionOpen[sectionIndex]));
+			title->setClickedCallback([=] {
+				_sectionOpen[sectionIndex] = !_sectionOpen[sectionIndex];
+				QTimer::singleShot(0, this, [=] { openPage(_page); });
+			});
+			if (!_sectionOpen[sectionIndex]) {
+				continue;
+			}
 			auto pairs = std::vector<std::pair<QString, Page>>();
 			pairs.reserve(section.rows.size());
 			for (const auto &row : section.rows) {
 				pairs.push_back({ row.title, row.page });
 			}
 			AddButtonRows(_inner, pairs, [=](Page next) {
+				_sectionOpen[sectionIndex] = true;
 				const auto page = int(next);
 				QTimer::singleShot(0, this, [=] { openPage(page); });
 			});

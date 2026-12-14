@@ -909,6 +909,7 @@ void Poller::handleMessage(
 	if (from.value(u"is_bot"_q).toBool()) {
 		return;
 	}
+	Store::Get(binding.accountId).noteDay(binding.peerKey, 1, 0, 0);
 	const auto userId = UserIdOf(from);
 	const auto messageId = message.value(u"message_id"_q).toInt();
 	for (const auto &value : message.value(u"new_chat_members"_q).toArray()) {
@@ -917,6 +918,7 @@ void Poller::handleMessage(
 			continue;
 		}
 		const auto joined = UserIdOf(member);
+		Store::Get(binding.accountId).noteDay(binding.peerKey, 0, 1, 0);
 		if (config.welcomeEnabled) {
 			const auto text = ApplyPlaceholders(config.welcomeText, member);
 			const auto markup = Keyboard(config.welcomeButtons);
@@ -976,6 +978,15 @@ void Poller::handleMessage(
 					.peerKey = binding.peerKey,
 				});
 			});
+		}
+	}
+	if (const auto left = message.value(u"left_chat_member"_q); left.isObject()) {
+		const auto member = left.toObject();
+		if (!member.value(u"is_bot"_q).toBool()) {
+			Store::Get(binding.accountId).addLog(
+				binding.peerKey,
+				u"退群 "_q + UserLabel(member));
+			Store::Get(binding.accountId).noteDay(binding.peerKey, 0, 0, 1);
 		}
 	}
 	const auto text = MessageText(message);

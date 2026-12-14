@@ -16,8 +16,6 @@
 #include "ayu/ui/settings/settings_filters.h"
 #include "ayu/ui/settings/settings_general.h"
 #include "ayu/ui/settings/settings_other.h"
-#include "ayu/ui/settings/settings_private_forward.h"
-#include "ayu/ui/settings/settings_channel_forward.h"
 #include "core/version.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common.h"
@@ -31,8 +29,6 @@
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
 #include "window/window_session_controller_link_info.h"
-
-#include <QDesktopServices>
 
 namespace Settings {
 
@@ -72,7 +68,7 @@ void BuildVersionInfo(SectionBuilder &builder) {
 			.widget = object_ptr<Ui::FlatLabel>(
 				ctx.container,
 				rpl::single(
-					QString("弥勒助手 v")
+					QString("弥勒群助手 v")
 					+ QString::fromLatin1(AppVersionStr)),
 				st::boxTitle),
 			.align = style::al_top,
@@ -132,16 +128,6 @@ void BuildCategories(SectionBuilder &builder) {
 		.targetSection = AyuOther::Id(),
 		.icon = { &st::menuIconFave },
 	});
-	builder.addSectionButton({
-		.title = tr::ayu_PrivateForwardTitle(),
-		.targetSection = AyuPrivateForwardId(),
-		.icon = { &st::menuIconForward },
-	});
-	builder.addSectionButton({
-		.title = tr::ayu_ChannelForwardTitle(),
-		.targetSection = AyuChannelForwardId(),
-		.icon = { &st::menuIconChannel },
-	});
 }
 
 void BuildLinks(SectionBuilder &builder) {
@@ -175,27 +161,6 @@ void BuildLinks(SectionBuilder &builder) {
 			});
 		},
 	});
-	builder.addButton({
-		.id = u"ayu/crowdin"_q,
-		.title = tr::ayu_LinksTranslate(),
-		.icon = { &st::menuIconTranslate },
-		.label = rpl::single(QString("Crowdin")),
-		.onClick = [=] {
-			QDesktopServices::openUrl(
-				QString("https://translate.ayugram.one"));
-		},
-	});
-	builder.addButton({
-		.id = u"ayu/website"_q,
-		.title = tr::ayu_LinksDocumentation(),
-		.icon = { &st::menuIconIpAddress },
-		.label = rpl::single(QString("docs.ayugram.one")),
-		.onClick = [=] {
-			QDesktopServices::openUrl(
-				QString("https://docs.ayugram.one"));
-		},
-	});
-
 	builder.addSkip();
 }
 

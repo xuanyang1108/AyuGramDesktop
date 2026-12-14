@@ -28,6 +28,8 @@ public:
 	void setPeer(PeerData *peer);
 	[[nodiscard]] PeerData *peer() const;
 	void showPunish(PeerData *peer);
+	void goBack();
+	void setWidthDrag(Fn<void(int globalX, bool pressed)> drag);
 
 	class MediaWell;
 
@@ -38,15 +40,24 @@ protected:
 private:
 	void rebuild();
 	void openPage(int page);
+	void refreshAuth();
 
 	const not_null<Window::SessionController*> _controller;
 	PeerData *_peer = nullptr;
 	GroupConfig _config;
 	int _page = 0;
+	bool _sectionOpen[6] = {};
+	int _memberTab = 0;
+	bool _botKnown = false;
+	bool _botOk = false;
+	int _authEpoch = 0;
+	Fn<void(int, bool)> _widthDrag;
 
 	class Header;
+	class DragEdge;
 	object_ptr<Header> _header;
 	object_ptr<Ui::ScrollArea> _scroll;
+	object_ptr<DragEdge> _drag;
 	Ui::VerticalLayout *_inner = nullptr;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 
