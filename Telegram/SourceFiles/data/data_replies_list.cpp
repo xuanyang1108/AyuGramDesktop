@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/features/inbox_summary/inbox_summary.h"
 
 
 namespace Data {
@@ -976,6 +977,7 @@ void RepliesList::readTill(
 	if (!IsServerMsgId(tillId)) {
 		return;
 	}
+	Ayu::InboxSummary::Store::instance().markReadHere(_history);
 	const auto was = computeInboxReadTillFull();
 	const auto now = tillId;
 	if (now < was) {

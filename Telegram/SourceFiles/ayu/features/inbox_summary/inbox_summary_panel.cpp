@@ -52,6 +52,9 @@ namespace {
 	return item->notificationText().text.simplified();
 }
 
+const auto kColumnBg = QColor(228, 242, 232);
+const auto kColumnBgOver = QColor(214, 232, 218);
+
 } // namespace
 
 class Panel::Rows : public Ui::RpWidget {
@@ -75,7 +78,7 @@ public:
 protected:
 	void paintEvent(QPaintEvent *e) override {
 		Painter p(this);
-		p.fillRect(e->rect(), st::dialogsBg);
+		p.fillRect(e->rect(), kColumnBg);
 		if (Core::App().passcodeLocked()) {
 			paintNote(p, u"已锁定"_q);
 			return;
@@ -182,7 +185,11 @@ private:
 			? session->data().message(FullMsgId(row.peerId, row.msgId))
 			: nullptr;
 		const auto title = peer ? peer->name() : QString();
-		const auto preview = item ? PreviewOf(item) : QString();
+		const auto preview = item
+			? PreviewOf(item)
+			: (row.messages.empty()
+				? QString()
+				: row.messages.front().preview);
 		const auto accountName = session
 			? session->user()->name()
 			: QString();
@@ -191,7 +198,7 @@ private:
 		const auto rowRect = QRect(0, top, width(), rowHeight);
 		p.fillRect(
 			rowRect,
-			(index == _hover) ? st::dialogsBgOver : st::dialogsBg);
+			(index == _hover) ? kColumnBgOver : kColumnBg);
 		if (peer) {
 			peer->paintUserpicLeft(
 				p,
@@ -205,7 +212,9 @@ private:
 		const auto rightLimit = width() - padRight;
 		const auto nameLeft = st::defaultDialogRow.nameLeft;
 		const auto nameTop = top + st::defaultDialogRow.nameTop;
-		const auto tagText = row.mention ? u"@我"_q : u"私聊"_q;
+		const auto tagText = row.topic
+			? u"话题"_q
+			: (row.mention ? u"@我"_q : u"私聊"_q);
 		const auto tagTextWidth = st::inboxSummaryTagFont->width(tagText);
 		const auto tagWidth = tagTextWidth
 			+ (st::inboxSummaryTagPadX * 2);
@@ -248,12 +257,16 @@ private:
 		{
 			PainterHighQualityEnabler hq(p);
 			p.setPen(Qt::NoPen);
-			p.setBrush((row.mention
+			p.setBrush((row.topic
+				? st::inboxSummaryTopicTagBg
+				: row.mention
 				? st::inboxSummaryMentionTagBg
 				: st::inboxSummaryPrivateTagBg)->c);
 			p.drawRoundedRect(tagRect, tagHeight / 2., tagHeight / 2.);
 		}
-		p.setPen(row.mention
+		p.setPen(row.topic
+			? st::inboxSummaryTopicTagFg
+			: row.mention
 			? st::inboxSummaryMentionTagFg
 			: st::inboxSummaryPrivateTagFg);
 		p.setFont(st::inboxSummaryTagFont);
@@ -406,7 +419,7 @@ void Panel::resizeEvent(QResizeEvent *e) {
 
 void Panel::paintEvent(QPaintEvent *e) {
 	Painter p(this);
-	p.fillRect(e->rect(), st::dialogsBg);
+	p.fillRect(e->rect(), kColumnBg);
 	p.fillRect(0, 0, st::lineWidth, height(), st::shadowFg);
 	p.setPen(st::windowBoldFg);
 	p.setFont(st::inboxSummaryTitleFont);

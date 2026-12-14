@@ -105,6 +105,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/features/forward/ayu_forward.h"
+#include "ayu/features/inbox_summary/inbox_summary.h"
 
 
 namespace {
@@ -1445,7 +1446,8 @@ void MainWidget::showHistory(
 			_controller->window().activate();
 		}
 		return;
-	} else if (auto peer = session().data().peerLoaded(peerId)) {
+	}
+	if (auto peer = session().data().peerLoaded(peerId)) {
 		if (peer->migrateTo()) {
 			peer = peer->migrateTo();
 			peerId = peer->id;
@@ -1462,6 +1464,11 @@ void MainWidget::showHistory(
 				_controller->window().activate();
 			}
 			return;
+		}
+	}
+	if (peerId && params.activation != anim::activation::background) {
+		if (const auto history = session().data().historyLoaded(peerId)) {
+			Ayu::InboxSummary::Store::instance().markReadHere(history);
 		}
 	}
 	if ((IsServerMsgId(showAtMsgId) || Data::IsScheduledMsgId(showAtMsgId))
@@ -1763,6 +1770,9 @@ bool MainWidget::handleDrawToReplyRequest(Data::DrawToReplyRequest request) {
 void MainWidget::showMessage(
 		not_null<const HistoryItem*> item,
 		const SectionShow &params) {
+	if (params.activation != anim::activation::background) {
+		Ayu::InboxSummary::Store::instance().markReadHere(item->history());
+	}
 	const auto peerId = item->history()->peer->id;
 	const auto itemId = item->id;
 	if (!v::is_null(params.origin)) {
@@ -1807,6 +1817,9 @@ void MainWidget::showForum(
 		const SectionShow &params) {
 	Expects(_dialogs != nullptr);
 
+	if (params.activation != anim::activation::background) {
+		Ayu::InboxSummary::Store::instance().markReadHere(forum->history());
+	}
 	_dialogs->showForum(forum, params);
 
 	if (params.activation != anim::activation::background) {

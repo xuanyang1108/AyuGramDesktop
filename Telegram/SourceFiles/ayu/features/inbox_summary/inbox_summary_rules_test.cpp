@@ -77,6 +77,22 @@ void TestClassify() {
 	auto neither = Base();
 	neither.mentionsAccount = true;
 	Expect(Classify(neither) == Kind::Skip, "unknown peer");
+
+	auto forum = Base();
+	forum.forum = true;
+	forum.group = true;
+	Expect(Classify(forum) == Kind::Topic, "forum without mention");
+
+	forum.mentionsAccount = true;
+	Expect(Classify(forum) == Kind::Topic, "forum mention still a topic");
+
+	auto botForum = Base();
+	botForum.forum = true;
+	botForum.oneToOne = true;
+	Expect(Classify(botForum) == Kind::Topic, "bot forum");
+
+	forum.outgoing = true;
+	Expect(Classify(forum) == Kind::Skip, "own forum message");
 }
 
 void TestMentions() {

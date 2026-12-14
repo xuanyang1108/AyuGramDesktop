@@ -13,10 +13,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "data/data_changes.h"
 #include "data/data_channel.h"
+#include "data/data_folder.h"
+#include "data/data_forum.h"
 #include "data/data_forum_topic.h"
+#include "data/data_histories.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "dialogs/dialogs_main_list.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "main/main_account.h"
@@ -24,6 +28,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "ui/text/text_entity.h"
 #include "ui/text/text_utilities.h"
+
+#include <QtCore/QDataStream>
+#include <QtCore/QFile>
 
 #include <algorithm>
 
@@ -70,6 +77,10 @@ constexpr auto kMaxEntries = 300;
 	candidate.oneToOne = peer->asUser() && !candidate.saved;
 	candidate.channel = channel && channel->isBroadcast();
 	candidate.monoforum = channel && channel->isMonoforum();
+	candidate.forum = peer->isForum()
+		&& !candidate.monoforum
+		&& !candidate.channel
+		&& !candidate.saved;
 	candidate.group = !candidate.oneToOne
 		&& !candidate.channel
 		&& !candidate.monoforum
@@ -108,12 +119,12 @@ void SyncHead(Entry &entry) {
 	entry.unread = int(entry.messages.size());
 }
 
-[[nodiscard]] bool StillUnread(
-		not_null<History*> history,
-		MsgId id) {
-	const auto item = history->session().data().message(
-		FullMsgId(history->peer->id, id));
-	return item && item->unread(item->notificationThread());
+[[nodiscard]] QString PreviewText(not_null<HistoryItem*> item) {
+	return item->notificationText().text.simplified();
+}
+
+[[nodiscard]] QString FilePath() {
+	return cWorkingDir() + u"tdata/ayu_inbox_unread"_q;
 }
 
 } // namespace
@@ -124,6 +135,7 @@ Store &Store::instance() {
 }
 
 Store::Store() {
+	load();
 	syncAccounts();
 	Core::App().domain().accountsChanges(
 	) | rpl::on_next([=] {
@@ -179,20 +191,15 @@ void Store::watchSession(not_null<Main::Session*> session) {
 	) | rpl::on_next([=](not_null<HistoryItem*> item) {
 		refresh(item);
 	}, session->lifetime());
-	// WHY: reading a chat updates the history, not each message.
-	session->changes().historyUpdates(
-		Data::HistoryUpdate::Flag::UnreadView
-	) | rpl::on_next([=](const Data::HistoryUpdate &update) {
-		recheckUnread(sessionId, update.history);
+	session->data().chatsListLoadedEvents(
+	) | rpl::on_next([=](Data::Folder*) {
+		backfillTopicGroups(session);
 	}, session->lifetime());
-	session->changes().topicUpdates(
-		Data::TopicUpdate::Flag::UnreadView
-	) | rpl::on_next([=](const Data::TopicUpdate &update) {
-		recheckUnread(sessionId, update.topic->history());
-	}, session->lifetime());
+	if (session->data().chatsListLoaded()) {
+		backfillTopicGroups(session);
+	}
 	session->lifetime().add([=] {
 		_watchedSessions.remove(sessionId);
-		dropSession(sessionId);
 	});
 }
 
@@ -221,6 +228,7 @@ void Store::ingest(not_null<HistoryItem*> item) {
 			.sessionId = sessionId,
 			.peerId = peerId,
 			.mention = (kind == Kind::Mention),
+			.topic = (kind == Kind::Topic),
 		});
 		row = _entries.end() - 1;
 	}
@@ -231,9 +239,14 @@ void Store::ingest(not_null<HistoryItem*> item) {
 			return tracked.id == item->id;
 		});
 	if (message == row->messages.end()) {
-		row->messages.push_back({ item->id, item->date() });
+		row->messages.push_back({
+			item->id,
+			item->date(),
+			PreviewText(item),
+		});
 	} else {
 		message->date = item->date();
+		message->preview = PreviewText(item);
 	}
 	SyncHead(*row);
 	sortEntries();
@@ -270,71 +283,197 @@ void Store::remove(uint64 sessionId, FullMsgId id) {
 	scheduleNotify();
 }
 
-void Store::dropSession(uint64 sessionId) {
-	const auto before = _entries.size();
-	_entries.erase(
-		std::remove_if(
-			_entries.begin(),
-			_entries.end(),
-			[&](const Entry &entry) {
-				return entry.sessionId == sessionId;
-			}),
-		_entries.end());
-	if (_entries.size() != before) {
-		scheduleNotify();
-	}
-}
-
 void Store::refresh(not_null<HistoryItem*> item) {
-	recheckUnread(
-		item->history()->session().uniqueId(),
-		item->history(),
-		item->id);
+	const auto sessionId = item->history()->session().uniqueId();
+	const auto id = item->fullId();
+	const auto row = std::find_if(
+		_entries.begin(),
+		_entries.end(),
+		[&](const Entry &entry) {
+			return entry.sessionId == sessionId && entry.peerId == id.peer;
+		});
+	if (row == _entries.end()) {
+		return;
+	}
+	const auto message = std::find_if(
+		row->messages.begin(),
+		row->messages.end(),
+		[&](const TrackedMessage &tracked) {
+			return tracked.id == id.msg;
+		});
+	if (message == row->messages.end()) {
+		return;
+	}
+	message->date = item->date();
+	message->preview = PreviewText(item);
+	SyncHead(*row);
+	sortEntries();
+	scheduleNotify();
 }
 
-void Store::recheckUnread(
-		uint64 sessionId,
-		not_null<History*> history,
-		MsgId edited) {
+void Store::markReadHere(not_null<History*> history) {
+	// WHY: another client reading must not clear this list. Only a read
+	// that this AyuGram window itself performs removes the row.
+	const auto sessionId = history->session().uniqueId();
+	const auto peerValue = history->peer->id.value;
+	_readHere.emplace(sessionId, peerValue);
 	const auto row = std::find_if(
 		_entries.begin(),
 		_entries.end(),
 		[&](const Entry &entry) {
 			return entry.sessionId == sessionId
-				&& entry.peerId == history->peer->id;
+				&& entry.peerId.value == peerValue;
 		});
 	if (row == _entries.end()) {
 		return;
 	}
-	const auto before = row->messages.size();
-	const auto editedTracked = edited
-		&& std::any_of(
-			row->messages.begin(),
-			row->messages.end(),
-			[&](const TrackedMessage &message) {
-				return message.id == edited;
+	_entries.erase(row);
+	scheduleNotify();
+}
+
+void Store::considerTopicHistory(not_null<History*> history) {
+	const auto peer = history->peer;
+	if (!peer->isForum() || peer->isMonoforum() || peer->isBroadcast()) {
+		return;
+	}
+	const auto sessionId = history->session().uniqueId();
+	const auto key = std::pair<uint64, uint64>(sessionId, peer->id.value);
+	if (_readHere.find(key) != _readHere.end()) {
+		return;
+	}
+	const auto unread = history->unreadCount();
+	if (history->unreadCountKnown() && unread <= 0) {
+		return;
+	}
+	if (const auto forum = peer->forum()) {
+		for (const auto &topic : forum->recentTopics()) {
+			if (const auto item = topic->lastMessage()) {
+				ingest(item);
+			}
+		}
+	}
+	if (const auto item = history->lastMessage()) {
+		ingest(item);
+	}
+	const auto tracked = std::find_if(
+		_entries.begin(),
+		_entries.end(),
+		[&](const Entry &entry) {
+			return entry.sessionId == sessionId
+				&& entry.peerId == peer->id;
+		});
+	if (tracked != _entries.end() || unread <= 0) {
+		return;
+	}
+	if (!_backfillRequested.emplace(key).second) {
+		return;
+	}
+	history->session().data().histories().requestDialogEntry(history, [=] {
+		considerTopicHistory(history);
+	});
+}
+
+void Store::backfillTopicGroups(not_null<Main::Session*> session) {
+	const auto collect = [&](not_null<Dialogs::MainList*> list) {
+		for (const auto &row : list->indexed()->all()) {
+			if (const auto history = row->history()) {
+				considerTopicHistory(history);
+			} else if (const auto topic = row->topic()) {
+				considerTopicHistory(topic->history());
+			}
+		}
+	};
+	collect(session->data().chatsList());
+	if (const auto folder = session->data().folderLoaded(Data::Folder::kId)) {
+		collect(folder->chatsList());
+	}
+}
+
+void Store::load() {
+	QFile file(FilePath());
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	QDataStream stream(&file);
+	stream.setVersion(QDataStream::Qt_5_15);
+	auto version = qint32(0);
+	auto count = qint32(0);
+	stream >> version >> count;
+	if (version != 1 || count < 0 || count > kMaxEntries) {
+		return;
+	}
+	_loading = true;
+	_entries.clear();
+	_entries.reserve(count);
+	for (auto i = 0; i != count; ++i) {
+		auto sessionId = quint64(0);
+		auto peerValue = quint64(0);
+		auto topic = false;
+		auto mention = false;
+		auto messages = qint32(0);
+		stream >> sessionId >> peerValue >> topic >> mention >> messages;
+		if (stream.status() != QDataStream::Ok
+			|| messages < 0
+			|| messages > kMaxEntries) {
+			_entries.clear();
+			break;
+		}
+		auto entry = Entry();
+		entry.sessionId = sessionId;
+			entry.peerId = PeerId(uint64(peerValue));
+		entry.topic = topic;
+		entry.mention = mention;
+		entry.messages.reserve(messages);
+		for (auto j = 0; j != messages; ++j) {
+			auto id = qint64(0);
+			auto date = qint32(0);
+			auto preview = QString();
+			stream >> id >> date >> preview;
+			entry.messages.push_back({
+				MsgId(id),
+				TimeId(date),
+				preview,
 			});
-	row->messages.erase(
-		std::remove_if(
-			row->messages.begin(),
-			row->messages.end(),
-			[&](const TrackedMessage &message) {
-				return !StillUnread(history, message.id);
-			}),
-		row->messages.end());
-	if (row->messages.empty()) {
-		_entries.erase(row);
-		scheduleNotify();
+		}
+		if (stream.status() != QDataStream::Ok) {
+			_entries.clear();
+			break;
+		}
+		if (entry.messages.empty()) {
+			continue;
+		}
+		SyncHead(entry);
+		_entries.push_back(std::move(entry));
+	}
+	sortEntries();
+	trimMessages();
+	_loading = false;
+}
+
+void Store::save() const {
+	if (_loading) {
 		return;
 	}
-	if (row->messages.size() != before) {
-		SyncHead(*row);
-		sortEntries();
-		scheduleNotify();
+	QFile file(FilePath());
+	if (!file.open(QIODevice::WriteOnly)) {
 		return;
 	}
-	if (editedTracked) {
-		scheduleNotify();
+	QDataStream stream(&file);
+	stream.setVersion(QDataStream::Qt_5_15);
+	stream << qint32(1) << qint32(_entries.size());
+	for (const auto &entry : _entries) {
+		stream
+			<< quint64(entry.sessionId)
+			<< quint64(entry.peerId.value)
+			<< entry.topic
+			<< entry.mention
+			<< qint32(entry.messages.size());
+		for (const auto &message : entry.messages) {
+			stream
+				<< qint64(message.id.bare)
+				<< qint32(message.date)
+				<< message.preview;
+		}
 	}
 }
 
@@ -372,6 +511,7 @@ void Store::trimMessages() {
 }
 
 void Store::scheduleNotify() {
+	save();
 	if (_notifyScheduled) {
 		return;
 	}

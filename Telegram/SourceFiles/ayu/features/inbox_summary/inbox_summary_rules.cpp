@@ -19,6 +19,9 @@ Kind Classify(const Candidate &candidate) {
 		|| candidate.monoforum) {
 		return Kind::Skip;
 	}
+	if (candidate.forum) {
+		return Kind::Topic;
+	}
 	if (candidate.oneToOne) {
 		return Kind::Private;
 	}

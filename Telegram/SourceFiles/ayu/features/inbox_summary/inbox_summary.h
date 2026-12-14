@@ -15,6 +15,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <rpl/lifetime.h>
 #include <rpl/producer.h>
 
+#include <QtCore/QString>
+
 #include <vector>
 
 class History;
@@ -30,6 +32,7 @@ namespace Ayu::InboxSummary {
 struct TrackedMessage {
 	MsgId id = 0;
 	TimeId date = 0;
+	QString preview;
 };
 
 struct Entry {
@@ -39,6 +42,7 @@ struct Entry {
 	TimeId date = 0;
 	int unread = 0;
 	bool mention = false;
+	bool topic = false;
 	std::vector<TrackedMessage> messages;
 };
 
@@ -48,6 +52,7 @@ public:
 
 	[[nodiscard]] const std::vector<Entry> &entries() const;
 	[[nodiscard]] rpl::producer<> changes() const;
+	void markReadHere(not_null<History*> history);
 
 private:
 	Store();
@@ -56,14 +61,13 @@ private:
 	void watchSession(not_null<Main::Session*> session);
 	void ingest(not_null<HistoryItem*> item);
 	void remove(uint64 sessionId, FullMsgId id);
-	void dropSession(uint64 sessionId);
 	void refresh(not_null<HistoryItem*> item);
-	void recheckUnread(
-		uint64 sessionId,
-		not_null<History*> history,
-		MsgId edited = {});
+	void backfillTopicGroups(not_null<Main::Session*> session);
+	void considerTopicHistory(not_null<History*> history);
 	void sortEntries();
 	void trimMessages();
+	void load();
+	void save() const;
 	void scheduleNotify();
 
 	std::vector<Entry> _entries;
@@ -71,7 +75,10 @@ private:
 	base::flat_set<uint64> _watchedSessions;
 	rpl::event_stream<> _changes;
 	rpl::lifetime _lifetime;
+	base::flat_set<std::pair<uint64, uint64>> _readHere;
+	base::flat_set<std::pair<uint64, uint64>> _backfillRequested;
 	bool _notifyScheduled = false;
+	bool _loading = false;
 
 };
 

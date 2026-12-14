@@ -17,6 +17,7 @@ enum class Kind {
 	Skip,
 	Private,
 	Mention,
+	Topic,
 };
 
 struct Candidate {
@@ -27,6 +28,7 @@ struct Candidate {
 	bool group = false;
 	bool channel = false;
 	bool monoforum = false;
+	bool forum = false;
 	bool mentionsAccount = false;
 };
 
