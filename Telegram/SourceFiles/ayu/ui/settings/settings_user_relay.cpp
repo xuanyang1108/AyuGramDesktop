@@ -50,6 +50,7 @@
 
 #include <QDateTime>
 #include <QDateTimeEdit>
+#include <QPalette>
 #include <QPointer>
 #include <QTimeZone>
 
@@ -60,6 +61,19 @@ namespace {
 
 using namespace Builder;
 using namespace UserRelay;
+
+[[nodiscard]] QColor PanelBackground() {
+	return QColor(228, 242, 232);
+}
+
+void UsePanelBackground(not_null<QWidget*> widget) {
+	auto palette = widget->palette();
+	const auto bg = PanelBackground();
+	palette.setColor(QPalette::Window, bg);
+	palette.setColor(QPalette::Base, bg);
+	widget->setPalette(palette);
+	widget->setAutoFillBackground(true);
+}
 
 [[nodiscard]] QTimeZone BeijingZone() {
 	return QTimeZone(QByteArray("Asia/Shanghai"));
@@ -227,7 +241,7 @@ protected:
 		auto p = Painter(this);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(st::shadowFg);
-		p.setBrush(st::boxBg);
+		p.setBrush(PanelBackground());
 		p.drawRoundedRect(
 			QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5),
 			st::boxRadius,
@@ -1243,6 +1257,9 @@ RelaySidePanel::RelaySidePanel(
 : RpWidget(parent)
 , _controller(controller)
 , _scroll(Ui::CreateChild<Ui::ScrollArea>(this, st::defaultScrollArea)) {
+	UsePanelBackground(this);
+	UsePanelBackground(_scroll);
+	UsePanelBackground(_scroll->viewport());
 	if (const auto relay = Controller::TryGet(&controller->session())) {
 		const auto rules = relay->rules();
 		if (!rules.empty()) {
@@ -1259,7 +1276,7 @@ RelaySidePanel::RelaySidePanel(
 }
 
 void RelaySidePanel::paintEvent(QPaintEvent *e) {
-	QPainter(this).fillRect(e->rect(), st::boxBg);
+	QPainter(this).fillRect(e->rect(), PanelBackground());
 }
 
 void RelaySidePanel::resizeEvent(QResizeEvent *e) {
