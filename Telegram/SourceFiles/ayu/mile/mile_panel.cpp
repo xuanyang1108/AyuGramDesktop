@@ -21,6 +21,7 @@
 #include "styles/style_settings.h"
 #include "styles/style_widgets.h"
 #include "styles/style_window.h"
+#include "ui/chat/attach/attach_prepare.h"
 #include "ui/grouped_layout.h"
 #include "ui/painter.h"
 #include "media/clip/media_clip_reader.h"

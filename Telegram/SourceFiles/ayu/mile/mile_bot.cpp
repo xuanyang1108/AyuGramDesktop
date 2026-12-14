@@ -499,17 +499,23 @@ void Poller::sendReady(
 		}
 		return;
 	}
+	auto caption = text;
 	if (files.size() == 1 || !markup.isEmpty()) {
-		sendMedia(chatId, text, files.front(), markup);
+		sendMedia(chatId, caption, files.front(), markup);
 		if (files.size() == 1) {
 			return;
 		}
 		files.erase(files.begin());
-		text.clear();
+		caption.clear();
 	}
 	for (auto offset = 0; offset < int(files.size()); offset += 10) {
 		const auto count = std::min(10, int(files.size()) - offset);
-		sendAlbum(chatId, (offset == 0) ? text : QString(), files, offset, count);
+		sendAlbum(
+			chatId,
+			(offset == 0) ? caption : QString(),
+			files,
+			offset,
+			count);
 	}
 }
 
