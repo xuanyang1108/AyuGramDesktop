@@ -1236,10 +1236,18 @@ protected:
 		for (auto i = 0; i < count; ++i) {
 			const auto rect = QRect(left, 4, each, height() - 8);
 			const auto on = (i == _current);
-			p.setPen(on ? Qt::NoPen : QColor(214, 224, 218));
 			p.setBrush(on ? QColor(0x16, 0xA3, 0x4A) : QColor(255, 255, 255));
+			if (on) {
+				p.setPen(Qt::NoPen);
+			} else {
+				p.setPen(QColor(214, 224, 218));
+			}
 			p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2);
-			p.setPen(on ? QColor(255, 255, 255) : st::windowFg);
+			if (on) {
+				p.setPen(QColor(255, 255, 255));
+			} else {
+				p.setPen(st::windowFg);
+			}
 			p.drawText(
 				rect,
 				Qt::AlignCenter,
