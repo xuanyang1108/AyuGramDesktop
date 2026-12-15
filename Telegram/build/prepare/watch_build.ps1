@@ -1,7 +1,7 @@
 param(
 	[Parameter(Mandatory = $true)]
 	[string]$BuildDir,
-	[int]$StallMinutes = 12
+	[int]$StallMinutes = 20
 )
 
 $ErrorActionPreference = 'Continue'
@@ -24,9 +24,8 @@ while (-not $proc.HasExited) {
 	}
 	$quiet = (Get-Date) - $lastChange
 	if ($quiet.TotalMinutes -ge $StallMinutes) {
-		Write-Host "No build output for $StallMinutes minutes. Stopping the compiler."
+		Write-Host "No build output for $StallMinutes minutes. Stopping this compile."
 		& taskkill.exe /F /T /PID $proc.Id
-		Get-Process -Name cl, MSBuild, cmake -ErrorAction SilentlyContinue | Stop-Process -Force
 		if (Test-Path -LiteralPath $log) {
 			Get-Content -LiteralPath $log -Tail 40 | ForEach-Object { Write-Host $_ }
 		}

@@ -99,9 +99,9 @@ jobs:
             echo vcvars 14.44 failed. AyuGram's Windows instructions require MSVC 14.44 from docs/building-win.md.
             exit /b 1
           )
-          rem 64-bit cl.exe, one file at a time. A silent compiler used to
-          rem sit until the six-hour job was cancelled, so the watcher
-          rem stops that process and the retry below can run.
+          rem 64-bit cl.exe, one file at a time, with a smaller compiler
+          rem heap. The retry uses a larger heap only for files that fail.
+          rem A silent compile is stopped so it cannot sit until the job dies.
           set PreferredToolArchitecture=x64
           rem Qt's parallel install has died on this runner with no error,
           rem after flooding the log. Keep that output in a file.
@@ -119,7 +119,7 @@ jobs:
           )
           call configure.bat x64 -C "%TDESKTOP_API_CACHE%"
           if errorlevel 1 exit /b 1
-          set "_CL_=/MP1 /Zm500"
+          set "_CL_=/MP1 /Zm200"
           if exist ..\out (
             set BUILDDIR=..\out
           ) else (
@@ -128,6 +128,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File build\prepare\watch_build.ps1 -BuildDir "%BUILDDIR%"
           if errorlevel 1 (
             echo Retrying the files that stalled or ran out of compiler heap.
+            set "_CL_=/MP1 /Zm500"
             powershell -NoProfile -ExecutionPolicy Bypass -File build\prepare\watch_build.ps1 -BuildDir "%BUILDDIR%"
             if errorlevel 1 exit /b 1
           )
