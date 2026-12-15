@@ -99,9 +99,9 @@ jobs:
             echo vcvars 14.44 failed. AyuGram's Windows instructions require MSVC 14.44 from docs/building-win.md.
             exit /b 1
           )
-          rem 64-bit cl.exe. Two compiler processes exhaust this runner:
-          rem the first attempt hung until the job was cancelled, and the
-          rem next one died with C1060 before its retry could start.
+          rem 64-bit cl.exe, one file at a time. A silent compiler used to
+          rem sit until the six-hour job was cancelled, so the watcher
+          rem stops that process and the retry below can run.
           set PreferredToolArchitecture=x64
           rem Qt's parallel install has died on this runner with no error,
           rem after flooding the log. Keep that output in a file.
@@ -121,17 +121,14 @@ jobs:
           if errorlevel 1 exit /b 1
           set "_CL_=/MP1 /Zm500"
           if exist ..\out (
-            cmake --build ..\out --config Release --target Telegram -- /m:1 /nodeReuse:false
+            set BUILDDIR=..\out
           ) else (
-            cmake --build out --config Release --target Telegram -- /m:1 /nodeReuse:false
+            set BUILDDIR=out
           )
+          powershell -NoProfile -ExecutionPolicy Bypass -File build\prepare\watch_build.ps1 -BuildDir "%BUILDDIR%"
           if errorlevel 1 (
-            echo Retrying the files that ran out of compiler heap.
-            if exist ..\out (
-              cmake --build ..\out --config Release --target Telegram -- /m:1 /nodeReuse:false
-            ) else (
-              cmake --build out --config Release --target Telegram -- /m:1 /nodeReuse:false
-            )
+            echo Retrying the files that stalled or ran out of compiler heap.
+            powershell -NoProfile -ExecutionPolicy Bypass -File build\prepare\watch_build.ps1 -BuildDir "%BUILDDIR%"
             if errorlevel 1 exit /b 1
           )
 
