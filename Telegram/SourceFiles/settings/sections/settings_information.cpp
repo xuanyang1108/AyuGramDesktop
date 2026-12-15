@@ -935,6 +935,36 @@ void SetupAccountsWrap(
 	return (modifiers & Qt::ShiftModifier) && (modifiers & Qt::AltModifier);
 }
 
+[[nodiscard]] not_null<Ui::RpWidget*> AddAccountBadge(
+		not_null<Ui::SettingsButton*> button,
+		int rightPadding,
+		rpl::producer<int> extraBottom) {
+	const auto widget = Ui::CreateChild<Ui::RpWidget>(button.get());
+
+	rpl::combine(
+		button->sizeValue(),
+		widget->sizeValue(),
+		widget->shownValue(),
+		std::move(extraBottom)
+	) | rpl::on_next([=](QSize outer, QSize inner, bool shown, int extra) {
+		auto padding = button->st().padding;
+		if (shown) {
+			widget->moveToRight(
+				padding.right() + rightPadding,
+				(outer.height() - inner.height()) / 2,
+				outer.width());
+			padding.setRight(padding.right() + inner.width() + rightPadding);
+		}
+		if (extra > 0) {
+			padding.setBottom(padding.bottom() + extra);
+		}
+		button->setPaddingOverride(padding);
+		button->update();
+	}, button->lifetime());
+
+	return widget;
+}
+
 [[nodiscard]] object_ptr<Ui::SettingsButton> MakeAccountButton(
 		QWidget *parent,
 		not_null<Window::SessionController*> window,
@@ -972,7 +1002,7 @@ void SetupAccountsWrap(
 	});
 
 	{
-		const auto container = Badge::AddRight(
+		const auto container = AddAccountBadge(
 			raw,
 			st::mainMenuAccountLine,
 			std::move(remarkPadding));
@@ -1675,16 +1705,14 @@ Ui::UnreadBadgeStyle Style() {
 
 not_null<Ui::RpWidget*> AddRight(
 		not_null<Ui::SettingsButton*> button,
-		int rightPadding = 0,
-		rpl::producer<int> extraBottom = rpl::single(0)) {
+		int rightPadding) {
 	const auto widget = Ui::CreateChild<Ui::RpWidget>(button.get());
 
 	rpl::combine(
 		button->sizeValue(),
 		widget->sizeValue(),
-		widget->shownValue(),
-		std::move(extraBottom)
-	) | rpl::on_next([=](QSize outer, QSize inner, bool shown, int extra) {
+		widget->shownValue()
+	) | rpl::on_next([=](QSize outer, QSize inner, bool shown) {
 		auto padding = button->st().padding;
 		if (shown) {
 			widget->moveToRight(
@@ -1693,12 +1721,9 @@ not_null<Ui::RpWidget*> AddRight(
 				outer.width());
 			padding.setRight(padding.right() + inner.width() + rightPadding);
 		}
-		if (extra > 0) {
-			padding.setBottom(padding.bottom() + extra);
-		}
 		button->setPaddingOverride(padding);
 		button->update();
-	}, button->lifetime());
+	}, widget->lifetime());
 
 	return widget;
 }
