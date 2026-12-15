@@ -124,3 +124,34 @@ ayuServiceTimeBadgeVerticalPadding: 2px;
 ayuServiceTimeBadgeGap: 8px;
 ayuServiceTimeBadgeTrailingInset: 3px;
 ayuServiceTimeBadgeLastLineWidthAdd: 9px;
+
+topBarMileManage: IconButton(topBarSearch) {
+	width: 44px;
+	icon: icon {{ "menu/manage", menuIconFg }};
+	iconOver: icon {{ "menu/manage", menuIconFgOver }};
+	iconPosition: point(4px, 11px);
+	rippleAreaPosition: point(0px, 7px);
+	rippleAreaSize: 40px;
+	ripple: defaultRippleAnimationBgOver;
+}
+
+mileHeaderHeight: 96px;
+mileHeaderPhotoSize: 46px;
+mileHeaderPhotoTop: 24px;
+mileHeaderPhotoLeft: 16px;
+mileHeaderTextGap: 12px;
+mileSectionHeight: 48px;
+milePageBarHeight: 54px;
+mileFieldHeight: 96px;
+milePreviewMin: 168px;
+mileNameLine: 22px;
+mileAlbumSpacing: 2px;
+mileButtonHeight: 36px;
+mileButtonGap: 6px;
+mileButtonRadius: 8px;
+mileGroupTitleHeight: 32px;
+milePlaySize: 28px;
+mileDotSize: 10px;
+mileDragWidth: 8px;
+mileStatCardHeight: 64px;
+mileStatChartHeight: 110px;

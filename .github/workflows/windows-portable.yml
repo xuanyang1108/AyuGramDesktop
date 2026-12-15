@@ -1,15 +1,26 @@
 # Unsigned portable Windows build for this fork.
-# It does not create a GitHub Release and does not run on every push.
-# Channel forwarding uses the same build. No extra secrets or libraries.
-# After the secrets below exist, start it from the Actions tab.
+# It does not create a GitHub Release.
+# A push to the Mile group-management branch starts a build. Manual dispatch still works.
+# API credentials come from docs/api_credentials.md. A repository secret is
+# used only when it is already a bare numeric api_id and a 32-hex api_hash.
+# Automatic updates stay off. Replace the portable folder to update.
 
 name: Windows portable
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - cursor/mile-group-admin-4078
 
 permissions:
   contents: read
+
+# A stuck runner keeps the job marked running after the log stops.
+# A new push on this branch replaces that run.
+concurrency:
+  group: windows-portable-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   portable:
@@ -19,24 +30,75 @@ jobs:
       TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
       TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
     steps:
-      - name: Require API secrets
-        shell: pwsh
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:TDESKTOP_API_ID) -or [string]::IsNullOrWhiteSpace($env:TDESKTOP_API_HASH)) {
-            Write-Error "Add repository Actions secrets TDESKTOP_API_ID and TDESKTOP_API_HASH. Use the Telegram API credentials from docs/api_credentials.md or your own from https://core.telegram.org/api/obtaining_api_id. Do not commit them."
-            exit 1
-          }
-
       - name: Checkout
         uses: actions/checkout@v4
         with:
           path: tdesktop
           submodules: recursive
 
+      - name: Prepare API credentials
+        shell: pwsh
+        run: |
+          $docs = Join-Path $env:GITHUB_WORKSPACE 'tdesktop\docs\api_credentials.md'
+          if (-not (Test-Path $docs)) {
+            Write-Error "docs/api_credentials.md was not checked out."
+            exit 1
+          }
+          $text = Get-Content -Raw -Path $docs
+          $idMatch = [regex]::Match($text, 'API_ID\s+`([0-9]+)`')
+          $hashMatch = [regex]::Match($text, 'API_HASH\s+`([0-9a-fA-F]{32})`')
+          if (-not $idMatch.Success -or -not $hashMatch.Success) {
+            Write-Error "docs/api_credentials.md must contain API_ID and API_HASH in backticks."
+            exit 1
+          }
+          $id = $idMatch.Groups[1].Value
+          $hash = $hashMatch.Groups[1].Value
+          if ($id -eq '0') {
+            Write-Error "docs/api_credentials.md has api_id 0."
+            exit 1
+          }
+          $secretId = if ($null -eq $env:TDESKTOP_API_ID) { "" } else { $env:TDESKTOP_API_ID.Trim() }
+          $secretHash = if ($null -eq $env:TDESKTOP_API_HASH) { "" } else { $env:TDESKTOP_API_HASH.Trim() }
+          $secretOk = ($secretId -match '^[0-9]{1,10}$' -and $secretId -ne '0' -and $secretHash -match '^[0-9a-fA-F]{32}$')
+          if ($secretOk) {
+            $id = $secretId
+            $hash = $secretHash
+            Write-Host "Using repository Actions secrets. api_id=$id"
+          } else {
+            if (-not [string]::IsNullOrWhiteSpace($secretId) -or -not [string]::IsNullOrWhiteSpace($secretHash)) {
+              Write-Host "Repository Actions secrets are not a bare numeric api_id and a 32-hex api_hash. Using docs/api_credentials.md instead. api_id=$id"
+            } else {
+              Write-Host "Using docs/api_credentials.md. api_id=$id"
+            }
+          }
+          $cache = Join-Path $env:RUNNER_TEMP 'tdesktop-api.cmake'
+          @(
+            "set(TDESKTOP_API_ID `"$id`" CACHE STRING `"api id`" FORCE)"
+            "set(TDESKTOP_API_HASH `"$hash`" CACHE STRING `"api hash`" FORCE)"
+            "set(DESKTOP_APP_DISABLE_AUTOUPDATE ON CACHE BOOL `"disable autoupdate`" FORCE)"
+          ) | Set-Content -Path $cache -Encoding ascii
+          "TDESKTOP_API_CACHE=$($cache -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
+
+      - name: Use the MSYS diffutils package
+        shell: pwsh
+        working-directory: tdesktop
+        run: |
+          $path = "Telegram\build\prepare\prepare.py"
+          $text = [System.IO.File]::ReadAllText((Resolve-Path $path))
+          $old = "mingw-w64-x86_64-diffutils"
+          if (-not $text.Contains($old)) {
+            Write-Error "prepare.py no longer lists $old."
+            exit 1
+          }
+          $text = $text.Replace($old, "diffutils")
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          [System.IO.File]::WriteAllText((Resolve-Path $path), $text, $utf8)
+          Write-Host "Replaced $old with the msys diffutils package."
 
       - name: Build portable exe
         shell: cmd
@@ -53,17 +115,41 @@ jobs:
             echo vcvars 14.44 failed. AyuGram's Windows instructions require MSVC 14.44 from docs/building-win.md.
             exit /b 1
           )
-          call Telegram\build\prepare\win.bat
-          if errorlevel 1 exit /b 1
-          cd Telegram
-          call configure.bat x64 -D TDESKTOP_API_ID=%TDESKTOP_API_ID% -D TDESKTOP_API_HASH=%TDESKTOP_API_HASH% -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON
-          if errorlevel 1 exit /b 1
-          if exist ..\out (
-            cmake --build ..\out --config Release --target Telegram
-          ) else (
-            cmake --build out --config Release --target Telegram
+          rem 64-bit cl.exe, and only two compiles at once. A full /MP
+          rem run on the GitHub runner cannot commit the precompiled header.
+          set PreferredToolArchitecture=x64
+          rem Qt's parallel install has died on this runner with no error,
+          rem after flooding the log. Keep that output in a file.
+          call Telegram\build\prepare\win.bat > "%RUNNER_TEMP%\prepare.log" 2>&1
+          if errorlevel 1 (
+            echo Prepare failed. Last lines:
+            powershell -NoProfile -Command "Get-Content -LiteralPath $env:RUNNER_TEMP\prepare.log -Tail 160"
+            exit /b 1
           )
+          echo Prepare finished.
+          cd Telegram
+          if not defined TDESKTOP_API_CACHE (
+            echo API cache file was not prepared.
+            exit /b 1
+          )
+          call configure.bat x64 -C "%TDESKTOP_API_CACHE%"
           if errorlevel 1 exit /b 1
+          set "_CL_=/MP2 /Zm200"
+          if exist ..\out (
+            cmake --build ..\out --config Release --target Telegram -- /m:2 /nodeReuse:false
+          ) else (
+            cmake --build out --config Release --target Telegram -- /m:2 /nodeReuse:false
+          )
+          if errorlevel 1 (
+            echo Retrying Telegram with one compiler process.
+            set "_CL_=/MP1 /Zm500"
+            if exist ..\out (
+              cmake --build ..\out --config Release --target Telegram -- /m:1 /nodeReuse:false
+            ) else (
+              cmake --build out --config Release --target Telegram -- /m:1 /nodeReuse:false
+            )
+            if errorlevel 1 exit /b 1
+          )
 
       - name: Pack portable folder
         shell: pwsh
@@ -83,7 +169,18 @@ jobs:
             exit 1
           }
           Write-Host "Portable executable: $($exe.FullName)"
-          Compress-Archive -Path (Join-Path $found '*') -DestinationPath portable-windows.zip
+          $zip = Join-Path $env:GITHUB_WORKSPACE "portable-windows.zip"
+          if (Test-Path $zip) {
+            Remove-Item $zip
+          }
+          # Compress-Archive fails once the folder passes 2 GB ("Stream was too long").
+          # Debug symbols are not needed to run the portable build.
+          tar.exe -a -cf $zip --exclude=*.pdb -C $found .
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          $item = Get-Item $zip
+          Write-Host ("Portable zip: {0} ({1:N0} bytes)" -f $item.FullName, $item.Length)
 
       - name: Upload portable zip
         uses: actions/upload-artifact@v4

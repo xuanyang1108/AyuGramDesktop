@@ -12,6 +12,7 @@
 #include "boxes/peer_list_box.h"
 #include "boxes/peer_list_controllers.h"
 #include "data/data_channel.h"
+#include "data/data_session.h"
 #include "data/data_chat_participant_status.h"
 #include "data/data_forum.h"
 #include "data/data_forum_topic.h"
@@ -22,6 +23,7 @@
 #include "settings/settings_builder.h"
 #include "settings/settings_common.h"
 #include "styles/style_boxes.h"
+#include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 #include "ui/boxes/confirm_box.h"
@@ -86,7 +88,12 @@ public:
 		not_null<Main::Session*> session,
 		Fn<void(not_null<PeerData*>)> chosen)
 	: ChatsListBoxController(session)
+	, _session(session)
 	, _chosen(std::move(chosen)) {
+	}
+
+	Main::Session &session() const override {
+		return *_session;
 	}
 
 	void rowClicked(not_null<PeerListRow*> row) override {
@@ -109,6 +116,7 @@ protected:
 	}
 
 private:
+	const not_null<Main::Session*> _session;
 	Fn<void(not_null<PeerData*>)> _chosen;
 
 };
@@ -120,8 +128,13 @@ public:
 		std::int64_t sourceId,
 		Fn<void(not_null<PeerData*>)> chosen)
 	: ChatsListBoxController(session)
+	, _session(session)
 	, _sourceId(sourceId)
 	, _chosen(std::move(chosen)) {
+	}
+
+	Main::Session &session() const override {
+		return *_session;
 	}
 
 	void rowClicked(not_null<PeerListRow*> row) override {
@@ -151,6 +164,7 @@ protected:
 	}
 
 private:
+	const not_null<Main::Session*> _session;
 	std::int64_t _sourceId = 0;
 	Fn<void(not_null<PeerData*>)> _chosen;
 
@@ -206,7 +220,7 @@ void EditRule(
 							targetText->fire(tr::ayu_ChannelForwardUnset(tr::now));
 							topicText->fire(tr::ayu_ChannelForwardUnset(tr::now));
 						}
-						sourceText->fire(peer->name());
+						sourceText->fire(QString(peer->name()));
 					}));
 		});
 		box->addRow(object_ptr<Ui::FlatLabel>(
@@ -226,7 +240,7 @@ void EditRule(
 					[=](not_null<PeerData*> peer) {
 						state->targetPeerId = std::int64_t(peer->id.value);
 						state->topicId = 0;
-						targetText->fire(peer->name());
+						targetText->fire(QString(peer->name()));
 						topicText->fire(
 							peer->isForum()
 								? tr::ayu_ChannelForwardTopicRequired(tr::now)
@@ -278,7 +292,7 @@ void EditRule(
 						st::settingsButtonNoIcon
 					))->addClickHandler([=] {
 						state->topicId = id;
-						topicText->fire(title);
+						topicText->fire(QString(title));
 						topicBox->closeBox();
 					});
 				}
@@ -322,7 +336,7 @@ void EditRule(
 		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
 		if (state->id) {
 			box->addButton(tr::ayu_ChannelForwardDelete(), [=] {
-				window->show(MakeConfirmBox({
+				window->show(Ui::MakeConfirmBox({
 					.text = tr::ayu_ChannelForwardDeleteConfirm(),
 					.confirmed = [=](Fn<void()> close) {
 						forwarder->removeChannelRule(state->id);
@@ -458,7 +472,7 @@ void BuildPage(SectionBuilder &builder) {
 				forwarder->setChannelGlobal(false);
 				return;
 			}
-			window->show(MakeConfirmBox({
+			window->show(Ui::MakeConfirmBox({
 				.text = tr::ayu_ChannelForwardEnableWarn(),
 				.confirmed = [=](Fn<void()> close) {
 					forwarder->setChannelGlobal(true);

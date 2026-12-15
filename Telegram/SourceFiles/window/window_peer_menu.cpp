@@ -4570,6 +4570,7 @@ void AddSenderUserpicModerateAction(
 						.deleteAll = true,
 						.banUser = true,
 					}));
+				controller->content()->openMilePunish(item->history()->peer);
 			},
 			.icon = &st::menuIconBlockAttention,
 			.isAttention = true,

@@ -120,6 +120,12 @@ set(ayugram_files
         ayu/ayu_lang.h
         ayu/ayu_infra.cpp
         ayu/ayu_infra.h
+        ayu/mile/mile_store.cpp
+        ayu/mile/mile_store.h
+        ayu/mile/mile_bot.cpp
+        ayu/mile/mile_bot.h
+        ayu/mile/mile_panel.cpp
+        ayu/mile/mile_panel.h
         ayu/utils/ayu_mapper.cpp
         ayu/utils/ayu_mapper.h
         ayu/utils/qt_key_modifiers_extended.h

@@ -14,6 +14,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QRegularExpression>
 
 // hard-coded languages
 std::map<QString, QString> langMapping = {
@@ -194,6 +195,14 @@ void AyuLanguage::applyLanguageJson(QJsonDocument doc) {
 
 		if (key.endsWith("_PC")) {
 			key = key.replace("_PC", "");
+		}
+		if (key == u"ayu_AyuPreferences"_q) {
+			val = u"弥勒助手设置"_q;
+		} else {
+			val.replace(u"AyuGram Desktop"_q, u"弥勒助手"_q);
+			val.replace(
+				QRegularExpression(u"(?<![\\w./])AyuGram(?!\\w)"_q),
+				u"弥勒助手"_q);
 		}
 
 		if (val.contains(qsl("%1$d")) && !val.contains(qsl("%2$d"))) {

@@ -52,6 +52,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "window/window_separate_id.h"
 
 
 namespace Window {
@@ -805,6 +806,14 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
 			.icon = &st::menuIconDeleteAttention,
 			.isAttention = true,
 		});
+		addAction(
+			u"新窗口打开文件夹"_q,
+			crl::guard(&_outer, [=] {
+				_session->showInNewWindow(SeparateId(
+					&_session->session(),
+					id));
+			}),
+			&st::menuIconNewWindow);
 	} else {
 		MarkAsReadMenu::AddChatListAction(
 			_session,
@@ -816,6 +825,14 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
 			tr::lng_filters_setup_menu(tr::now),
 			crl::guard(&_outer, [=] { openFiltersSettings(); }),
 			&st::menuIconEdit);
+		addAction(
+			u"新窗口打开文件夹"_q,
+			crl::guard(&_outer, [=] {
+				_session->showInNewWindow(SeparateId(
+					&_session->session(),
+					id));
+			}),
+			&st::menuIconNewWindow);
 	}
 	if (_popupMenu->empty()) {
 		_popupMenu = nullptr;

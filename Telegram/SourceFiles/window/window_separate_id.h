@@ -37,6 +37,7 @@ enum class SeparateType {
 	Community,
 	SavedSublist,
 	SharedMedia,
+	ChatsFolder,
 };
 
 struct SeparateSharedMedia {
@@ -54,9 +55,11 @@ struct SeparateId {
 	SeparateId(
 		not_null<Data::Thread*> thread,
 		Storage::SharedMediaType sharedMediaType);
+	SeparateId(not_null<Main::Session*> session, int filterId);
 
 	SeparateType type = SeparateType::Primary;
 	Storage::SharedMediaType sharedMediaType = {};
+	int filterId = 0;
 	Main::Account *account = nullptr;
 	Data::Thread *thread = nullptr; // For types except Main and Archive.
 	[[nodiscard]] bool valid() const {
