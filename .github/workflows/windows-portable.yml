@@ -99,9 +99,8 @@ jobs:
             echo vcvars 14.44 failed. AyuGram's Windows instructions require MSVC 14.44 from docs/building-win.md.
             exit /b 1
           )
-          rem 64-bit cl.exe, one file at a time, with a smaller compiler
-          rem heap. The retry uses a larger heap only for files that fail.
-          rem A silent compile is stopped so it cannot sit until the job dies.
+          rem 64-bit cl.exe, one file at a time. This is the setting that
+          rem previously produced a portable zip inside the six-hour limit.
           set PreferredToolArchitecture=x64
           rem Qt's parallel install has died on this runner with no error,
           rem after flooding the log. Keep that output in a file.
@@ -119,17 +118,19 @@ jobs:
           )
           call configure.bat x64 -C "%TDESKTOP_API_CACHE%"
           if errorlevel 1 exit /b 1
-          set "_CL_=/MP1 /Zm200"
+          set "_CL_=/MP1 /Zm500"
           if exist ..\out (
-            set BUILDDIR=..\out
+            cmake --build ..\out --config Release --target Telegram -- /m:1 /nodeReuse:false
           ) else (
-            set BUILDDIR=out
+            cmake --build out --config Release --target Telegram -- /m:1 /nodeReuse:false
           )
-          powershell -NoProfile -ExecutionPolicy Bypass -File build\prepare\watch_build.ps1 -BuildDir "%BUILDDIR%"
           if errorlevel 1 (
-            echo Retrying the files that stalled or ran out of compiler heap.
-            set "_CL_=/MP1 /Zm500"
-            powershell -NoProfile -ExecutionPolicy Bypass -File build\prepare\watch_build.ps1 -BuildDir "%BUILDDIR%"
+            echo Retrying the files that ran out of compiler heap.
+            if exist ..\out (
+              cmake --build ..\out --config Release --target Telegram -- /m:1 /nodeReuse:false
+            ) else (
+              cmake --build out --config Release --target Telegram -- /m:1 /nodeReuse:false
+            )
             if errorlevel 1 exit /b 1
           )
 
