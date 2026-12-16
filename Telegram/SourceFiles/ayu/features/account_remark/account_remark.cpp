@@ -109,7 +109,7 @@ void Set(uint64 sessionId, const QString &text) {
 		remarks.insert_or_assign(sessionId, trimmed);
 	}
 	Save();
-	state().changes.fire(sessionId);
+	state().changes.fire_copy(sessionId);
 }
 
 rpl::producer<QString> Value(uint64 sessionId) {
