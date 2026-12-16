@@ -22,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/layers/generic_box.h"
 #include "ui/controls/button_context_menu.h"
 #include "ui/controls/userpic_button.h"
 #include "ui/new_badges.h"
@@ -76,8 +77,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QBuffer>
 
 // AyuGram includes
+#include "ayu/features/account_remark/account_remark.h"
 #include "ayu/ui/ayu_userpic.h"
 #include "ayu/utils/telegram_helpers.h"
+#include "styles/style_ayu_styles.h"
 #include "styles/style_info.h"
 
 
@@ -866,6 +869,33 @@ void SetupAccountsWrap(
 	return (modifiers & Qt::ShiftModifier) && (modifiers & Qt::AltModifier);
 }
 
+class AccountButton final : public Ui::SettingsButton {
+public:
+	AccountButton(
+		QWidget *parent,
+		rpl::producer<QString> &&text,
+		const style::SettingsButton &st)
+	: SettingsButton(parent, std::move(text), st) {
+	}
+
+	void setRemarkExtra(int extra) {
+		if (_remarkExtra == extra) {
+			return;
+		}
+		_remarkExtra = extra;
+		resizeToWidth(width());
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		return SettingsButton::resizeGetHeight(newWidth) + _remarkExtra;
+	}
+
+private:
+	int _remarkExtra = 0;
+
+};
+
 [[nodiscard]] object_ptr<Ui::SettingsButton> MakeAccountButton(
 		QWidget *parent,
 		not_null<Window::SessionController*> window,
@@ -883,11 +913,11 @@ void SetupAccountsWrap(
 	) | rpl::map([=] {
 		return user->name();
 	}));
-	auto result = object_ptr<Ui::SettingsButton>(
+	auto owned = object_ptr<AccountButton>(
 		parent,
 		rpl::duplicate(text),
 		st::mainMenuAddAccountButton);
-	const auto raw = result.data();
+	const auto raw = owned.data();
 
 	{
 		const auto container = Badge::AddRight(raw, st::mainMenuAccountLine);
@@ -961,6 +991,33 @@ void SetupAccountsWrap(
 			not_null<Ui::PopupMenu*> menu) {
 		const auto isActive = session == &window->session();
 		const auto addAction = Ui::Menu::CreateAddActionCallback(menu);
+		const auto sessionId = session->uniqueId();
+		addAction(u"备注"_q, [=] {
+			window->show(Box([=](not_null<Ui::GenericBox*> box) {
+				box->setTitle(rpl::single(u"备注"_q));
+				const auto field = box->addRow(object_ptr<Ui::InputField>(
+					box,
+					st::defaultInputField,
+					rpl::single(u"备注"_q),
+					Ayu::AccountRemark::Get(sessionId)));
+				field->setMaxLength(64);
+				box->setFocusCallback([=] {
+					field->setFocusFast();
+				});
+				const auto save = [=] {
+					Ayu::AccountRemark::Set(
+						sessionId,
+						field->getLastText().trimmed());
+					box->closeBox();
+				};
+				field->submits(
+				) | rpl::on_next(save, field->lifetime());
+				box->addButton(tr::lng_settings_save(), save);
+				box->addButton(tr::lng_cancel(), [=] {
+					box->closeBox();
+				});
+			}));
+		}, &st::menuIconEdit);
 		if (!isActive) {
 			addAction(tr::lng_context_new_window(tr::now), [=] {
 				Ui::PreventDelayedActivation();
@@ -1010,7 +1067,46 @@ void SetupAccountsWrap(
 		}
 	});
 
-	return result;
+	const auto shown = raw->lifetime().make_state<bool>(false);
+	const auto label = Ui::CreateChild<Ui::FlatLabel>(
+		raw,
+		Ayu::AccountRemark::Value(session->uniqueId()) | rpl::map([=](
+				QString text) {
+			*shown = !text.isEmpty();
+			return *shown ? (u"备注："_q + text) : QString();
+		}),
+		st::accountRemarkLabel);
+	label->setAttribute(Qt::WA_TransparentForMouseEvents);
+	const auto applyRemark = [=] {
+		label->setVisible(*shown);
+		const auto left = st::mainMenuAddAccountButton.padding.left();
+		const auto top = st::mainMenuAddAccountButton.padding.top()
+			+ st::mainMenuAddAccountButton.style.font->height
+			+ st::accountRemarkGap;
+		label->moveToLeft(left, top);
+		const auto right = st::mainMenuAddAccountButton.padding.right()
+			+ st::mainMenuBadgeSize;
+		label->resizeToWidth(std::max(raw->width() - left - right, 0));
+		const auto extra = *shown
+			? std::max(
+				st::accountRemarkGap
+					+ label->height()
+					+ st::accountRemarkBottom
+					- st::mainMenuAddAccountButton.padding.bottom(),
+				0)
+			: 0;
+		raw->setRemarkExtra(extra);
+	};
+	raw->widthValue(
+	) | rpl::on_next([=](int) {
+		applyRemark();
+	}, raw->lifetime());
+	label->heightValue(
+	) | rpl::on_next([=](int) {
+		applyRemark();
+	}, label->lifetime());
+
+	return object_ptr<Ui::SettingsButton>::fromRaw(owned.release());
 }
 
 AccountsList::AccountsList(

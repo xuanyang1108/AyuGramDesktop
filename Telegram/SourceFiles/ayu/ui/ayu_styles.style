@@ -149,3 +149,13 @@ inboxAccountGap: 6px;
 inboxAccountSkip: 8px;
 inboxAccountNameMax: 96px;
 inboxAccountSearchMin: 120px;
+
+accountRemarkGap: 1px;
+accountRemarkBottom: 2px;
+accountRemarkLabel: FlatLabel(defaultFlatLabel) {
+	align: align(left);
+	textFg: windowSubTextFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(11px);
+	}
+}
