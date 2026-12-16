@@ -1344,18 +1344,6 @@ void RelaySidePanel::rebuild() {
 			crl::on_main(this, [=] { rebuild(); });
 		},
 		[=](Fn<void()> callback) { *save = std::move(callback); });
-	if (relay && !relay->rules().empty()) {
-		AddButtonWithIcon(
-			layout,
-			rpl::single(u"添加另一条规则"_q),
-			st::settingsButton,
-			{ &st::menuIconAdd }
-		)->setClickedCallback([=] {
-			_creating = true;
-			_ruleId = 0;
-			crl::on_main(this, [=] { rebuild(); });
-		});
-	}
 	AddSkip(layout);
 	_inner = _scroll->setOwnedWidget(std::move(owned));
 	_inner->resizeToWidth(std::max(width(), st::columnMinimalWidthThird));

@@ -192,6 +192,14 @@ private:
 	Info::Profile::Badge _badge;
 	Info::Profile::Badge _exteraBadge;
 
+public:
+	[[nodiscard]] int rightSkip() const {
+		if (!_unread || _unread->isHidden() || _unread->width() <= 0) {
+			return 0;
+		}
+		return _unread->width();
+	}
+
 };
 
 ComposedBadge::ComposedBadge(
@@ -996,16 +1004,13 @@ void SetupAccountsWrap(
 	}) | rpl::on_next([=](const AccountRemarkUpdate &update) {
 		*remarkText = update.text;
 	}, raw->lifetime());
-	const auto remarkHeight = st::settingsExperimentalAbout.style.font->height;
-	auto remarkPadding = remarkText->value() | rpl::map([=](const QString &value) {
-		return value.isEmpty() ? 0 : (remarkHeight + st::lineWidth);
-	});
+	const auto remarkExtra = raw->lifetime().make_state<rpl::variable<int>>(0);
 
 	{
 		const auto container = AddAccountBadge(
 			raw,
 			st::mainMenuAccountLine,
-			std::move(remarkPadding));
+			remarkExtra->value());
 		const auto composedBadge = Ui::CreateChild<ComposedBadge>(
 			container.get(),
 			raw,
@@ -1019,44 +1024,44 @@ void SetupAccountsWrap(
 			container->resize(s);
 		}, container->lifetime());
 
-		const auto remark = Ui::CreateChild<Ui::RpWidget>(raw);
+		const auto remark = Ui::CreateChild<Ui::FlatLabel>(
+			raw,
+			remarkText->value(),
+			st::settingsExperimentalAbout);
 		remark->setAttribute(Qt::WA_TransparentForMouseEvents);
 		rpl::combine(
 			raw->sizeValue(),
-			container->geometryValue(),
-			remarkText->value()
-		) | rpl::on_next([=](QSize size, QRect badge, const QString &value) {
-			remark->setVisible(!value.isEmpty());
-			if (value.isEmpty()) {
+			remarkText->value(),
+			container->geometryValue()
+		) | rpl::on_next([=](QSize size, const QString &value, QRect) {
+			const auto show = !value.isEmpty() && size.width() > 0;
+			remark->setVisible(show);
+			if (!show) {
+				if (remarkExtra->current() != 0) {
+					*remarkExtra = 0;
+				}
 				return;
 			}
 			const auto &buttonSt = raw->st();
 			const auto left = buttonSt.padding.left();
-			const auto top = buttonSt.padding.top()
-				+ buttonSt.style.font->height
-				+ st::lineWidth;
-			const auto badgeBlocks = !container->isHidden()
-				&& badge.width() > 0
-				&& badge.x() > left;
-			const auto rightLimit = badgeBlocks
-				? badge.x()
-				: (size.width() - buttonSt.padding.right());
-			remark->setGeometry(
+			const auto unread = composedBadge->rightSkip();
+			const auto available = std::max(
+				size.width()
+					- left
+					- buttonSt.padding.right()
+					- unread
+					- (unread > 0 ? st::lineWidth : 0),
+				1);
+			remark->resizeToWidth(available);
+			remark->moveToLeft(
 				left,
-				top,
-				std::max(rightLimit - left - st::lineWidth, 1),
-				remarkHeight);
-		}, remark->lifetime());
-		remark->paintRequest() | rpl::on_next([=] {
-			auto p = Painter(remark);
-			const auto font = st::settingsExperimentalAbout.style.font;
-			p.setFont(font);
-			p.setPen(st::windowSubTextFg);
-			p.drawTextLeft(
-				0,
-				0,
-				remark->width(),
-				font->elided(remarkText->current(), remark->width()));
+				buttonSt.padding.top()
+					+ buttonSt.style.font->height
+					+ st::lineWidth);
+			const auto height = std::max(remark->height(), 1);
+			if (remarkExtra->current() != height) {
+				*remarkExtra = height;
+			}
 		}, remark->lifetime());
 	}
 
