@@ -990,7 +990,7 @@ void SetupAccountsWrap(
 	const auto userId = session->userId();
 	const auto remarkText = raw->lifetime().make_state<rpl::variable<QString>>(
 		ReadAccountRemark(userId));
-	AccountRemarkUpdates(
+	AccountRemarkUpdates().events(
 	) | rpl::filter([=](const AccountRemarkUpdate &update) {
 		return update.userId == userId;
 	}) | rpl::on_next([=](const AccountRemarkUpdate &update) {
