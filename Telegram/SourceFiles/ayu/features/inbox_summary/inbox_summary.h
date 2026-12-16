@@ -43,6 +43,7 @@ struct Entry {
 	int unread = 0;
 	bool mention = false;
 	bool topic = false;
+	bool readElsewhere = false;
 	std::vector<TrackedMessage> messages;
 };
 
@@ -55,6 +56,8 @@ public:
 	void markReadHere(not_null<History*> history);
 
 private:
+	void noteReadElsewhere(not_null<History*> history);
+	void noteSessionReads(not_null<Main::Session*> session);
 	Store();
 
 	void syncAccounts();

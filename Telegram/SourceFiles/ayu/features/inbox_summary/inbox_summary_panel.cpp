@@ -55,6 +55,7 @@ namespace {
 
 const auto kColumnBg = QColor(228, 242, 232);
 const auto kColumnBgOver = QColor(214, 232, 218);
+const auto kReadElsewhereBg = QColor(46, 168, 82);
 
 } // namespace
 
@@ -282,12 +283,36 @@ private:
 				+ st::inboxSummaryBadgeSkip;
 			const auto badgeTop = nameTop
 				+ ((st::semiboldFont->height - badgeSize.height()) / 2);
-			Ui::PaintUnreadBadge(
-				p,
-				badgeText,
-				badgeLeft,
-				badgeTop,
-				badgeStyle);
+			if (row.readElsewhere) {
+				PainterHighQualityEnabler hq(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush(kReadElsewhereBg);
+				const auto badgeRect = QRect(
+					badgeLeft,
+					badgeTop,
+					badgeSize.width(),
+					badgeSize.height());
+				p.drawRoundedRect(
+					badgeRect,
+					badgeSize.height() / 2.,
+					badgeSize.height() / 2.);
+				p.setPen(st::dialogsUnreadFg);
+				p.setFont(badgeStyle.font);
+				const auto textWidth = badgeStyle.font->width(badgeText);
+				p.drawText(
+					badgeRect.x() + ((badgeRect.width() - textWidth) / 2),
+					badgeRect.y()
+						+ ((badgeRect.height() - badgeStyle.font->height) / 2)
+						+ badgeStyle.font->ascent,
+					badgeText);
+			} else {
+				Ui::PaintUnreadBadge(
+					p,
+					badgeText,
+					badgeLeft,
+					badgeTop,
+					badgeStyle);
+			}
 		}
 		p.setPen(st::dialogsDateFg);
 		p.setFont(st::dialogsDateFont);

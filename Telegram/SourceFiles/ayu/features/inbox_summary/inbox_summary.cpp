@@ -119,6 +119,30 @@ void SyncHead(Entry &entry) {
 	entry.unread = int(entry.messages.size());
 }
 
+[[nodiscard]] bool MessagesReadOnServer(
+		not_null<History*> history,
+		const Entry &entry) {
+	auto unresolved = false;
+	for (const auto &message : entry.messages) {
+		if (const auto item = history->session().data().message(
+				FullMsgId(history->peer->id, message.id))) {
+			if (item->unread(item->notificationThread())) {
+				return false;
+			}
+		} else if (!entry.topic && history->inboxReadTillKnown()) {
+			if (message.id > history->inboxReadTillId()) {
+				return false;
+			}
+		} else {
+			unresolved = true;
+		}
+	}
+	if (!unresolved && !entry.messages.empty()) {
+		return true;
+	}
+	return history->unreadCountKnown() && (history->unreadCount() <= 0);
+}
+
 [[nodiscard]] QString PreviewText(not_null<HistoryItem*> item) {
 	return item->notificationText().text.simplified();
 }
@@ -194,9 +218,21 @@ void Store::watchSession(not_null<Main::Session*> session) {
 	session->data().chatsListLoadedEvents(
 	) | rpl::on_next([=](Data::Folder*) {
 		backfillTopicGroups(session);
+		noteSessionReads(session);
+	}, session->lifetime());
+	session->changes().historyUpdates(
+		Data::HistoryUpdate::Flag::UnreadView
+	) | rpl::on_next([=](const Data::HistoryUpdate &update) {
+		noteReadElsewhere(update.history);
+	}, session->lifetime());
+	session->changes().topicUpdates(
+		Data::TopicUpdate::Flag::UnreadView
+	) | rpl::on_next([=](const Data::TopicUpdate &update) {
+		noteReadElsewhere(update.topic->history());
 	}, session->lifetime());
 	if (session->data().chatsListLoaded()) {
 		backfillTopicGroups(session);
+		noteSessionReads(session);
 	}
 	session->lifetime().add([=] {
 		_watchedSessions.remove(sessionId);
@@ -248,6 +284,7 @@ void Store::ingest(not_null<HistoryItem*> item) {
 		message->date = item->date();
 		message->preview = PreviewText(item);
 	}
+	row->readElsewhere = false;
 	SyncHead(*row);
 	sortEntries();
 	trimMessages();
@@ -309,6 +346,40 @@ void Store::refresh(not_null<HistoryItem*> item) {
 	SyncHead(*row);
 	sortEntries();
 	scheduleNotify();
+}
+
+void Store::noteReadElsewhere(not_null<History*> history) {
+	// WHY: a read on another client clears the server unread count, but
+	// this list keeps the row. The count badge turns green instead.
+	const auto sessionId = history->session().uniqueId();
+	const auto peerId = history->peer->id;
+	const auto row = std::find_if(
+		_entries.begin(),
+		_entries.end(),
+		[&](const Entry &entry) {
+			return entry.sessionId == sessionId && entry.peerId == peerId;
+		});
+	if (row == _entries.end()) {
+		return;
+	}
+	const auto read = MessagesReadOnServer(history, *row);
+	if (row->readElsewhere == read) {
+		return;
+	}
+	row->readElsewhere = read;
+	scheduleNotify();
+}
+
+void Store::noteSessionReads(not_null<Main::Session*> session) {
+	const auto sessionId = session->uniqueId();
+	for (const auto &entry : _entries) {
+		if (entry.sessionId != sessionId) {
+			continue;
+		}
+		if (const auto history = session->data().historyLoaded(entry.peerId)) {
+			noteReadElsewhere(history);
+		}
+	}
 }
 
 void Store::markReadHere(not_null<History*> history) {
@@ -399,7 +470,7 @@ void Store::load() {
 	auto version = qint32(0);
 	auto count = qint32(0);
 	stream >> version >> count;
-	if (version != 1 || count < 0 || count > kMaxEntries) {
+	if ((version != 1 && version != 2) || count < 0 || count > kMaxEntries) {
 		return;
 	}
 	_loading = true;
@@ -435,6 +506,11 @@ void Store::load() {
 				preview,
 			});
 		}
+		if (version == 2) {
+			auto readElsewhere = false;
+			stream >> readElsewhere;
+			entry.readElsewhere = readElsewhere;
+		}
 		if (stream.status() != QDataStream::Ok) {
 			_entries.clear();
 			break;
@@ -460,7 +536,7 @@ void Store::save() const {
 	}
 	QDataStream stream(&file);
 	stream.setVersion(QDataStream::Qt_5_15);
-	stream << qint32(1) << qint32(_entries.size());
+	stream << qint32(2) << qint32(_entries.size());
 	for (const auto &entry : _entries) {
 		stream
 			<< quint64(entry.sessionId)
@@ -474,6 +550,7 @@ void Store::save() const {
 				<< qint32(message.date)
 				<< message.preview;
 		}
+		stream << entry.readElsewhere;
 	}
 }
 
