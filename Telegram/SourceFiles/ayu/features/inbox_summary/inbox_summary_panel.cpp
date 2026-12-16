@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "mainwidget.h"
+#include "base/call_delayed.h"
 #include "ui/painter.h"
 #include "ui/unread_badge_paint.h"
 #include "ui/userpic_view.h"
@@ -347,26 +348,34 @@ private:
 		if (!session) {
 			return;
 		}
-		const auto peer = session->data().peerLoaded(row.peerId);
-		const auto itemId = FullMsgId(row.peerId, row.msgId);
-		_window->invokeForSessionController(
-			&session->account(),
-			peer,
-			[=](not_null<Window::SessionController*> controller) {
-				if (const auto item = controller->session().data().message(
-						itemId)) {
-					controller->content()->showMessage(
-						item,
-						Window::SectionShow());
-				} else {
-					controller->showPeerHistory(
-						itemId.peer,
-						Window::SectionShow(),
-						itemId.msg);
-				}
-				controller->window().hideSettingsAndLayer();
-				controller->window().activate();
-			});
+		const auto account = &session->account();
+		const auto peerId = row.peerId;
+		const auto msgId = row.msgId;
+		const auto window = _window;
+		auto params = Window::SectionShow(
+			Window::SectionShow::Way::ClearStack,
+			anim::type::instant);
+		params.preferCurrentWindow = true;
+		// WHY: switching accounts rebuilds the main widget onto the chat
+		// list. Open the dialog only after that reset, or a narrow
+		// one-column window stays on the list and never shows the chat.
+		if (&window->account() != account) {
+			window->showAccount(account);
+		}
+		Core::App().domain().activate(account);
+		crl::on_main(window->widget(), [=] {
+			const auto controller = window->sessionController();
+			if (!controller || &controller->session().account() != account) {
+				return;
+			}
+			controller->showPeerHistory(peerId, params, msgId);
+			if (const auto item = controller->session().data().message(
+					FullMsgId(peerId, msgId))) {
+				controller->content()->showMessage(item, params);
+			}
+			controller->window().hideSettingsAndLayer();
+			controller->window().activate();
+		});
 	}
 
 	const not_null<Window::Controller*> _window;

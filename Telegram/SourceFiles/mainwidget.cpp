@@ -1467,11 +1467,6 @@ void MainWidget::showHistory(
 			return;
 		}
 	}
-	if (peerId && params.activation != anim::activation::background) {
-		if (const auto history = session().data().historyLoaded(peerId)) {
-			Ayu::InboxSummary::Store::instance().markReadHere(history);
-		}
-	}
 	if ((IsServerMsgId(showAtMsgId) || Data::IsScheduledMsgId(showAtMsgId))
 		&& _mainSection
 		&& _mainSection->showMessage(peerId, params, showAtMsgId)) {
@@ -1720,7 +1715,11 @@ void MainWidget::showHistory(
 		if (nowActivePeer && nowActivePeer != wasActivePeer) {
 			session().api().views().removeIncremented(nowActivePeer);
 		}
-		if (isOneColumn() && _dialogs && !_dialogs->isHidden()) {
+		const auto narrowBody = width()
+			< (st::columnMinimalWidthLeft + st::columnMinimalWidthMain);
+		if ((isOneColumn() || narrowBody)
+			&& _dialogs
+			&& !_dialogs->isHidden()) {
 			_dialogs->hide();
 		}
 		if (!_showAnimation) {
@@ -1737,6 +1736,14 @@ void MainWidget::showHistory(
 				crl::on_main(this, [=] {
 					_controller->widget()->setInnerFocus();
 				});
+			}
+		}
+		if (_history->peer()) {
+			_history->raise();
+			if (params.activation != anim::activation::background) {
+				if (const auto history = _history->history()) {
+					Ayu::InboxSummary::Store::instance().markReadHere(history);
+				}
 			}
 		}
 	}
@@ -1771,9 +1778,6 @@ bool MainWidget::handleDrawToReplyRequest(Data::DrawToReplyRequest request) {
 void MainWidget::showMessage(
 		not_null<const HistoryItem*> item,
 		const SectionShow &params) {
-	if (params.activation != anim::activation::background) {
-		Ayu::InboxSummary::Store::instance().markReadHere(item->history());
-	}
 	const auto peerId = item->history()->peer->id;
 	const auto itemId = item->id;
 	if (!v::is_null(params.origin)) {
