@@ -18,8 +18,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
+#include <crl/crl_on_main.h>
 #include "mainwidget.h"
-#include "base/call_delayed.h"
 #include "ui/painter.h"
 #include "ui/unread_badge_paint.h"
 #include "ui/userpic_view.h"
@@ -352,26 +352,30 @@ private:
 		const auto peerId = row.peerId;
 		const auto msgId = row.msgId;
 		const auto window = _window;
-		auto params = Window::SectionShow(
-			Window::SectionShow::Way::ClearStack,
-			anim::type::instant);
-		params.preferCurrentWindow = true;
-		// WHY: switching accounts rebuilds the main widget onto the chat
-		// list. Open the dialog only after that reset, or a narrow
-		// one-column window stays on the list and never shows the chat.
+		// WHY: the window can still show 雪儿 while the app-wide active
+		// account is already 小辣椒. domain().activate then returns
+		// without changing this window, so the dialog never opens.
 		if (&window->account() != account) {
 			window->showAccount(account);
 		}
 		Core::App().domain().activate(account);
 		crl::on_main(window->widget(), [=] {
+			if (&window->account() != account) {
+				window->showAccount(account);
+			}
 			const auto controller = window->sessionController();
 			if (!controller || &controller->session().account() != account) {
 				return;
 			}
-			controller->showPeerHistory(peerId, params, msgId);
+			auto params = Window::SectionShow(
+				Window::SectionShow::Way::ClearStack,
+				anim::type::instant);
+			params.preferCurrentWindow = true;
 			if (const auto item = controller->session().data().message(
 					FullMsgId(peerId, msgId))) {
 				controller->content()->showMessage(item, params);
+			} else {
+				controller->showPeerHistory(peerId, params, msgId);
 			}
 			controller->window().hideSettingsAndLayer();
 			controller->window().activate();
