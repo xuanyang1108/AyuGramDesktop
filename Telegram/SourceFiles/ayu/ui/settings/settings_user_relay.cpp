@@ -26,9 +26,7 @@
 #include "styles/style_settings.h"
 #include "styles/style_widgets.h"
 #include "styles/style_window.h"
-#include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
-#include "ui/text/text_entity.h"
 #include "ui/qt_object_factory.h"
 #include "ui/vertical_list.h"
 #include "ui/effects/animations.h"
@@ -1133,29 +1131,6 @@ void FillEditor(
 				: SendMode::HideForwardedFrom;
 			draft->enabled = enabled->checked();
 			applyTypedUser(false, commit);
-		});
-	}
-	if (draft->id) {
-		AddButtonWithIcon(
-			layout,
-			rpl::single(u"删除这条规则"_q),
-			st::settingsButton,
-			{ &st::menuIconDelete }
-		)->setClickedCallback([=] {
-			controller->show(Ui::MakeConfirmBox({
-				.text = rpl::single(TextWithEntities{
-					u"删除这条转发规则？已经发出的消息不会撤回。"_q,
-				}),
-				.confirmed = [=](Fn<void()> close) {
-					relay->deleteRule(draft->id);
-					close();
-					controller->showToast(u"已删除"_q);
-					if (afterSave) {
-						afterSave();
-					}
-				},
-				.confirmText = rpl::single(u"删除"_q),
-			}));
 		});
 	}
 }
