@@ -78,6 +78,8 @@ private:
 	base::Timer _saveTimer;
 	mtpRequestId _requestId = 0;
 	int _cursor = 0;
+	bool _inPump = false;
+	bool _pumpAgain = false;
 	rpl::variable<int> _progressRevision = 0;
 	rpl::event_stream<> _structure;
 	QString _path;

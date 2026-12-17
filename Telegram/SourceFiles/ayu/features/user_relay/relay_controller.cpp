@@ -533,9 +533,21 @@ void Controller::rememberOutputs(
 }
 
 void Controller::pump() {
+	if (_inPump) {
+		_pumpAgain = true;
+		return;
+	}
 	if (_requestId || _rules.empty()) {
 		return;
 	}
+	_inPump = true;
+	const auto leave = [&] {
+		_inPump = false;
+		if (_pumpAgain) {
+			_pumpAgain = false;
+			pump();
+		}
+	};
 	const auto now = NowMs();
 	auto waitMs = 0;
 	const auto count = int(_rules.size());
@@ -608,6 +620,7 @@ void Controller::pump() {
 					_timer.callOnce(std::max(seconds, 1) * 1000);
 				}
 			})).send();
+			leave();
 			return;
 		}
 		if (action.targetIndex < 0
@@ -714,11 +727,13 @@ void Controller::pump() {
 			saveNow();
 			_timer.callOnce(1);
 		})).send();
+		leave();
 		return;
 	}
 	if (waitMs > 0) {
 		_timer.callOnce(waitMs);
 	}
+	leave();
 }
 
 void Controller::bumpProgress() {
@@ -870,6 +885,7 @@ void Controller::load() {
 }
 
 void Controller::saveNow() {
+	try {
 	auto root = json::object();
 	root["version"] = 1;
 	auto outputs = json::array();
@@ -938,6 +954,8 @@ void Controller::saveNow() {
 	const auto bytes = QByteArray::fromStdString(root.dump());
 	if (file.write(bytes) != bytes.size() || !file.commit()) {
 		return;
+	}
+	} catch (...) {
 	}
 }
 

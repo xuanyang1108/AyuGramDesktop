@@ -586,7 +586,7 @@ void FillEditor(
 		Fn<void()> prepareSave,
 		Fn<void()> saveFailed,
 		Fn<void()> afterSave,
-		Fn<void(Fn<void()>)> installSave) {
+		Fn<void(Fn<void(bool)>)> installSave) {
 	const auto relay = Controller::TryGet(&controller->session());
 	if (!relay) {
 		return;
@@ -753,7 +753,7 @@ void FillEditor(
 		userHost->setRows(std::move(rows));
 	};
 	(*refreshUser)();
-	const auto applyTypedUser = [=](bool clearField, Fn<void()> done) {
+	const auto applyTypedUser = [=](bool clearField, bool quiet, Fn<void()> done) {
 		const auto typed = userField->getLastText().trimmed();
 		const auto previousId = draft->sourceUserId;
 		const auto previousUsername = draft->sourceUsername;
@@ -763,10 +763,10 @@ void FillEditor(
 		}
 		const auto username = NormalizeUsername(draft->sourceUsername);
 		const auto finish = [=] {
-			if (clearField) {
+			if (!quiet && clearField) {
 				userField->setText(QString());
+				(*refreshUser)();
 			}
-			(*refreshUser)();
 			if (done) {
 				done();
 			}
@@ -777,7 +777,7 @@ void FillEditor(
 			draft->sourceUserTitle = previousTitle;
 			(*refreshUser)();
 		};
-		if (username.empty() || draft->sourceUserId) {
+		if (quiet || username.empty() || draft->sourceUserId) {
 			finish();
 			return;
 		}
@@ -808,7 +808,7 @@ void FillEditor(
 		})).send();
 	};
 	userRow->setClickedCallback([=] {
-		applyTypedUser(true, nullptr);
+		applyTypedUser(true, false, nullptr);
 	});
 
 	AddSkip(layout, st::boxLittleSkip);
@@ -1086,7 +1086,7 @@ void FillEditor(
 				st::boxDividerLabel),
 			st::boxRowPadding);
 	}
-	const auto commit = [=] {
+	const auto commit = [=](bool quiet) {
 		if (prepareSave) {
 			prepareSave();
 		}
@@ -1095,7 +1095,15 @@ void FillEditor(
 			if (saveFailed) {
 				saveFailed();
 			}
-			controller->showToast(error);
+			if (!quiet) {
+				controller->showToast(error);
+			}
+			return;
+		}
+		if (quiet) {
+			if (saveFailed) {
+				saveFailed();
+			}
 			return;
 		}
 		controller->showToast(u"已保存"_q);
@@ -1104,7 +1112,7 @@ void FillEditor(
 		}
 	};
 	if (installSave) {
-		installSave([=] {
+		installSave([=](bool quiet) {
 			draft->startMessageLink = linkField
 				->getLastText()
 				.trimmed()
@@ -1130,7 +1138,7 @@ void FillEditor(
 				? SendMode::KeepForwardedFrom
 				: SendMode::HideForwardedFrom;
 			draft->enabled = enabled->checked();
-			applyTypedUser(false, commit);
+			applyTypedUser(false, quiet, [=] { commit(quiet); });
 		});
 	}
 }
@@ -1145,18 +1153,22 @@ void EditRuleBox(
 	}
 	box->setTitle(rpl::single(
 		fields.id ? u"编辑转发规则"_q : u"添加转发规则"_q));
-	const auto save = box->lifetime().make_state<Fn<void()>>();
+	const auto save = box->lifetime().make_state<Fn<void(bool)>>();
 	FillEditor(
 		box->verticalLayout(),
 		controller,
 		std::move(fields),
 		nullptr,
 		nullptr,
-		[=] { box->closeBox(); },
-		[=](Fn<void()> callback) { *save = std::move(callback); });
+		[=] {
+			base::call_delayed(crl::time(0), box, [=] {
+				box->closeBox();
+			});
+		},
+		[=](Fn<void(bool)> callback) { *save = std::move(callback); });
 	box->addButton(rpl::single(u"保存"_q), [=] {
 		if (*save) {
-			(*save)();
+			(*save)(false);
 		}
 	});
 	box->addButton(rpl::single(u"取消"_q), [=] {
@@ -1205,19 +1217,26 @@ public:
 		QWidget *parent,
 		not_null<Window::SessionController*> controller);
 
+	void requestSave(bool quiet);
+	void closePanel();
+
 protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 
 private:
 	void rebuild();
+	void scheduleRebuild();
 
 	const not_null<Window::SessionController*> _controller;
 	Ui::ScrollArea *_scroll = nullptr;
 	Ui::VerticalLayout *_inner = nullptr;
+	Fn<void(bool quiet)> _save;
 	std::uint64_t _ruleId = 0;
 	bool _creating = false;
 	bool _pause = false;
+	bool _inSave = false;
+	bool _rebuildQueued = false;
 
 };
 
@@ -1262,16 +1281,49 @@ void RelaySidePanel::resizeEvent(QResizeEvent *e) {
 	RpWidget::resizeEvent(e);
 }
 
+void RelaySidePanel::requestSave(bool quiet) {
+	if (_inSave) {
+		return;
+	}
+	_inSave = true;
+	const auto save = _save;
+	if (save) {
+		save(quiet);
+	}
+	_inSave = false;
+}
+
+void RelaySidePanel::scheduleRebuild() {
+	// WHY: rebuilding here deletes the save button while its click is still
+	// on the stack, and that crashes when a backfill update is in flight.
+	if (_rebuildQueued) {
+		return;
+	}
+	_rebuildQueued = true;
+	base::call_delayed(crl::time(0), this, [=] {
+		_rebuildQueued = false;
+		_pause = false;
+		_creating = false;
+		if (const auto current = Controller::TryGet(&_controller->session())) {
+			for (const auto &rule : current->rules()) {
+				_ruleId = std::max(_ruleId, rule.id);
+			}
+		}
+		rebuild();
+	});
+}
+
+void RelaySidePanel::closePanel() {
+	_controller->widget()->showRightColumn(nullptr);
+}
+
 void RelaySidePanel::rebuild() {
 	auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
 	const auto layout = owned.data();
-	const auto save = layout->lifetime().make_state<Fn<void()>>();
 	AddSkip(layout);
 	layout->add(
 		object_ptr<PanelHeader>(layout, [=] {
-			if (*save) {
-				(*save)();
-			}
+			requestSave(false);
 		}),
 		st::boxRowPadding);
 	AddSkip(layout, st::boxLittleSkip);
@@ -1308,17 +1360,8 @@ void RelaySidePanel::rebuild() {
 		std::move(fields),
 		[=] { _pause = true; },
 		[=] { _pause = false; },
-		[=] {
-			_pause = false;
-			_creating = false;
-			if (const auto current = Controller::TryGet(&_controller->session())) {
-				for (const auto &rule : current->rules()) {
-					_ruleId = std::max(_ruleId, rule.id);
-				}
-			}
-			crl::on_main(this, [=] { rebuild(); });
-		},
-		[=](Fn<void()> callback) { *save = std::move(callback); });
+		[=] { scheduleRebuild(); },
+		[=](Fn<void(bool)> callback) { _save = std::move(callback); });
 	AddSkip(layout);
 	_inner = _scroll->setOwnedWidget(std::move(owned));
 	_inner->resizeToWidth(std::max(width(), st::columnMinimalWidthThird));
@@ -1437,6 +1480,17 @@ void AyuUserRelay::setupContent() {
 	AddSkip(_content);
 
 	Ui::ResizeFitChild(this, _content);
+}
+
+void SaveAndCloseAyuUserRelayPanel() {
+	const auto panel = OpenedRelayPanel().data();
+	if (!panel) {
+		return;
+	}
+	panel->requestSave(true);
+	if (const auto still = OpenedRelayPanel().data()) {
+		still->closePanel();
+	}
 }
 
 void OpenAyuUserRelayPanel(not_null<Window::SessionController*> controller) {

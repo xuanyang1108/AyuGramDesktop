@@ -32,5 +32,6 @@ private:
 };
 
 void OpenAyuUserRelayPanel(not_null<Window::SessionController*> controller);
+void SaveAndCloseAyuUserRelayPanel();
 
 } // namespace Settings

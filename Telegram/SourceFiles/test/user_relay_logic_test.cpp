@@ -478,6 +478,19 @@ void TestSeveralTargets() {
 	ApplyFields(state, edited);
 	Expect(state.targets.size() == 1 && state.targets[0].fields.peerId == 200, "removed target drops its progress");
 
+	state.targets[0].inFlight.push_back(PendingItem{
+		.sourcePeerId = 100,
+		.messageId = 9,
+	});
+	auto duringSend = state.fields;
+	duringSend.intervalMode = IntervalMode::Custom;
+	duringSend.customIntervalSeconds = 60;
+	ApplyFields(state, duringSend);
+	Expect(
+		state.targets[0].inFlight.size() == 1
+			&& state.targets[0].inFlight[0].messageId == 9,
+		"saving during a forward keeps that forward");
+
 	auto legacy = RuleState();
 	legacy.fields = BaseRule();
 	legacy.fields.targets.clear();
