@@ -1,0 +1,55 @@
+// This is the source code of AyuGram for Desktop.
+//
+// We do not and cannot prevent the use of our code,
+// but be respectful and credit the original author.
+//
+// Copyright @Radolyn, 2026
+#pragma once
+
+#include "ayu/features/search_collector/collector_types.h"
+
+#include <optional>
+#include <vector>
+
+class HistoryItem;
+
+namespace Ayu::SearchCollect {
+
+struct ParsedRow {
+	QString name;
+	QString link;
+	QString members;
+};
+
+struct MarkupButton {
+	int row = 0;
+	int column = 0;
+	QString text;
+	QByteArray data;
+	bool callback = false;
+	bool url = false;
+};
+
+struct CategoryHit {
+	Category category;
+	int row = 0;
+	int column = 0;
+	QByteArray data;
+	QString text;
+};
+
+[[nodiscard]] QString NormalizeLink(const QString &link);
+[[nodiscard]] bool IsTelegramLink(const QString &link);
+[[nodiscard]] QString MessageFingerprint(not_null<HistoryItem*> item);
+[[nodiscard]] std::vector<MarkupButton> ReadButtons(
+	not_null<HistoryItem*> item);
+[[nodiscard]] std::vector<CategoryHit> FindCategoryButtons(
+	const std::vector<MarkupButton> &buttons);
+[[nodiscard]] std::optional<MarkupButton> FindNextButton(
+	const std::vector<MarkupButton> &buttons);
+[[nodiscard]] std::vector<ParsedRow> ParseResultMessage(
+	not_null<HistoryItem*> item,
+	const QString &botUsername,
+	bool filterAds);
+
+} // namespace Ayu::SearchCollect

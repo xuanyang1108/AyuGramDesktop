@@ -1,0 +1,19 @@
+// This is the source code of AyuGram for Desktop.
+//
+// We do not and cannot prevent the use of our code,
+// but be respectful and credit the original author.
+//
+// Copyright @Radolyn, 2026
+#pragma once
+
+#include "ayu/features/search_collector/collector_types.h"
+
+namespace Ayu::SearchCollect {
+
+[[nodiscard]] QByteArray BuildCsv(const std::vector<ResultRow> &rows);
+[[nodiscard]] QByteArray BuildXlsx(const std::vector<ResultRow> &rows);
+[[nodiscard]] bool WriteExportFile(
+	const QString &path,
+	const QByteArray &bytes);
+
+} // namespace Ayu::SearchCollect

@@ -1,0 +1,1802 @@
+// This is the source code of AyuGram for Desktop.
+//
+// We do not and cannot prevent the use of our code,
+// but be respectful and credit the original author.
+//
+// Copyright @Radolyn, 2026
+#include "ayu/features/search_collector/collector_service.h"
+
+#include "ayu/features/search_collector/collector_parser.h"
+#include "ayu/features/search_collector/collector_section.h"
+#include "ayu/features/search_collector/collector_storage.h"
+#include "api/api_chat_participants.h"
+#include "api/api_common.h"
+#include "apiwrap.h"
+#include "base/unixtime.h"
+#include "core/application.h"
+#include "data/data_changes.h"
+#include "data/data_channel.h"
+#include "data/data_chat.h"
+#include "data/data_peer.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
+#include "history/history.h"
+#include "history/history_item.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
+#include "main/main_session.h"
+#include "mtproto/mtproto_response.h"
+#include "window/window_controller.h"
+#include "window/window_session_controller.h"
+
+#include <QtCore/QDateTime>
+#include <QtCore/QRandomGenerator>
+#include <QtCore/QRegularExpression>
+
+namespace Ayu::SearchCollect {
+namespace {
+
+constexpr auto kReplyWait = crl::time(45000);
+constexpr auto kSettle = crl::time(900);
+
+struct Failure {
+	bool fatal = false;
+	QString reason;
+	int floodSeconds = 0;
+};
+
+[[nodiscard]] int FloodSeconds(const QString &type) {
+	for (const auto prefix : { u"FLOOD_WAIT_"_q, u"FLOOD_PREMIUM_WAIT_"_q }) {
+		if (type.startsWith(prefix)) {
+			return type.mid(prefix.size()).toInt();
+		}
+	}
+	return 0;
+}
+
+[[nodiscard]] Failure Classify(const QString &type, int threshold) {
+	auto result = Failure();
+	const auto upper = type.toUpper();
+	if (upper.contains(u"FROZEN"_q)) {
+		result.fatal = true;
+		result.reason = u"冻结"_q;
+	} else if (upper == u"USER_DEACTIVATED_BAN"_q
+		|| upper == u"USER_DEACTIVATED"_q) {
+		result.fatal = true;
+		result.reason = u"封禁"_q;
+	} else if (upper == u"AUTH_KEY_UNREGISTERED"_q
+		|| upper == u"SESSION_REVOKED"_q
+		|| upper == u"SESSION_EXPIRED"_q
+		|| upper == u"AUTH_KEY_INVALID"_q) {
+		result.fatal = true;
+		result.reason = u"掉线"_q;
+	} else if (upper == u"PEER_FLOOD"_q) {
+		result.fatal = true;
+		result.reason = u"频控"_q;
+	} else if (upper == u"USER_BANNED_IN_CHANNEL"_q
+		|| upper == u"CHAT_WRITE_FORBIDDEN"_q
+		|| upper == u"USER_RESTRICTED"_q) {
+		result.fatal = true;
+		result.reason = u"受限"_q;
+	} else if (const auto seconds = FloodSeconds(type)) {
+		result.floodSeconds = seconds;
+		if (seconds > std::max(0, threshold)) {
+			result.fatal = true;
+			result.reason = u"频控"_q;
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] bool HiddenParticipants(const QString &type) {
+	return type == u"CHAT_ADMIN_REQUIRED"_q
+		|| type == u"CHANNEL_PRIVATE"_q
+		|| type == u"USER_NOT_PARTICIPANT"_q
+		|| type == u"PARTICIPANTS_HIDDEN"_q
+		|| type == u"CHAT_FORBIDDEN"_q;
+}
+
+[[nodiscard]] QString CleanUsername(QString username) {
+	username = username.trimmed();
+	if (username.startsWith(u'@')) {
+		username.remove(0, 1);
+	}
+	return username;
+}
+
+[[nodiscard]] QStringList KeywordsFrom(const QString &text) {
+	auto result = QStringList();
+	for (auto line : text.split(u'\n')) {
+		line = line.trimmed();
+		if (!line.isEmpty()) {
+			result.push_back(line);
+		}
+	}
+	return result;
+}
+
+struct LinkTarget {
+	QString username;
+	QString invite;
+	ChannelId channelId = 0;
+};
+
+[[nodiscard]] LinkTarget ParseCollectLink(const QString &link) {
+	auto path = NormalizeLink(link);
+	if (path.startsWith(u"https://"_q)) {
+		path = path.mid(8);
+	}
+	if (path.startsWith(u"t.me/"_q)) {
+		path = path.mid(5);
+	}
+	auto target = LinkTarget();
+	if (path.startsWith(u"+"_q)) {
+		target.invite = path.mid(1);
+	} else if (path.startsWith(u"joinchat/"_q)) {
+		target.invite = path.mid(9);
+	} else if (path.startsWith(u"c/"_q)) {
+		target.channelId = ChannelId(path.mid(2).section(u'/', 0, 0).toULongLong());
+	} else {
+		target.username = path.section(u'/', 0, 0);
+	}
+	return target;
+}
+
+[[nodiscard]] QString IdText(not_null<UserData*> user) {
+	return QString::number(peerToUser(user->id).bare);
+}
+
+[[nodiscard]] QString PersonText(
+		not_null<UserData*> user,
+		const QString &rank) {
+	auto text = user->name() + u"("_q;
+	const auto username = user->username();
+	if (!username.isEmpty()) {
+		text += u"@"_q + username + u", "_q;
+	}
+	text += IdText(user);
+	if (!rank.isEmpty()) {
+		text += u", "_q + rank;
+	}
+	text += u")"_q;
+	return text;
+}
+
+[[nodiscard]] QString AboutMentions(const QString &about) {
+	static const QRegularExpression kUser(
+		u"@[A-Za-z][A-Za-z0-9_]{3,31}"_q);
+	auto found = QStringList();
+	auto match = kUser.globalMatch(about);
+	while (match.hasNext()) {
+		const auto name = match.next().captured();
+		if (!found.contains(name, Qt::CaseInsensitive)) {
+			found.push_back(name);
+		}
+	}
+	if (found.isEmpty()) {
+		return u"管理员列表隐藏/不可见"_q;
+	}
+	return u"管理员列表隐藏/不可见；简介提及: "_q + found.join(u' ');
+}
+
+[[nodiscard]] QString ElapsedText(crl::time started) {
+	const auto seconds = int((crl::now() - started) / 1000);
+	if (seconds < 60) {
+		return u"%1 秒"_q.arg(seconds);
+	}
+	return u"%1 分 %2 秒"_q.arg(seconds / 60).arg(seconds % 60);
+}
+
+} // namespace
+
+Service::Bind::Bind(not_null<Main::Session*> session)
+: session(session)
+, api(&session->mtp()) {
+}
+
+Service &Service::Instance() {
+	static auto service = Service();
+	return service;
+}
+
+Service::Service()
+: _settings(LoadSettings())
+, _results(LoadResults()) {
+	_timer.setCallback([=] { onTimer(); });
+	_quiet.setCallback([=] { onQuiet(); });
+	rebuildLinkIndex();
+	for (const auto &row : _results) {
+		_nextId = std::max(_nextId, row.id);
+	}
+}
+
+void Service::saveSettings() {
+	SaveSettings(_settings);
+	publish();
+}
+
+void Service::resetSettings() {
+	const auto accounts = _settings.accounts;
+	const auto notify = _settings.notify;
+	_settings = DefaultSettings();
+	_settings.accounts = accounts;
+	_settings.notify = notify;
+	saveSettings();
+}
+
+void Service::clearResults() {
+	_results.clear();
+	_links.clear();
+	_nextId = 0;
+	_progress.collected = 0;
+	_progress.kept = 0;
+	_progress.skippedDupes = 0;
+	_progress.byType = {};
+	SaveResults(_results);
+	publish();
+}
+
+void Service::rebuildLinkIndex() {
+	_links.clear();
+	for (const auto &row : _results) {
+		_links.insert(NormalizeLink(row.link));
+	}
+}
+
+void Service::setKeepChatVisible(bool keep) {
+	_keepChat = keep;
+}
+
+void Service::rememberWindow(not_null<Window::SessionController*> controller) {
+	_controller = controller;
+}
+
+void Service::log(const QString &line) {
+	const auto stamp = QDateTime::currentDateTime().toString(u"HH:mm:ss"_q);
+	_progress.log.push_back(stamp + u"  "_q + line);
+	if (_progress.log.size() > 400) {
+		_progress.log.erase(
+			_progress.log.begin(),
+			_progress.log.begin() + 80);
+	}
+}
+
+void Service::publish() {
+	_progress.running = _running;
+	_progress.paused = _paused;
+	_progress.maxPages = std::max(0, _settings.maxPages);
+	_progress.page = _page;
+	_progress.backupsLeft = healthyBackups();
+	_progress.accountLine = _activeUserId
+		? u"当前工作号：%1 · 备用号剩余 %2 个"_q
+			.arg(accountLabel(_activeUserId))
+			.arg(_progress.backupsLeft)
+		: u"当前工作号：未选择"_q;
+	if (_keywordIndex >= 0 && _keywordIndex < _keywords.size()) {
+		_progress.keyword = _keywords[_keywordIndex];
+	}
+	if (_botIndex >= 0 && _botIndex < int(_bots.size())) {
+		_progress.botTitle = _bots[_botIndex].title.isEmpty()
+			? _bots[_botIndex].username
+			: _bots[_botIndex].title;
+	}
+	if (_categoryIndex >= 0 && _categoryIndex < int(_categories.size())) {
+		_progress.categoryLabel = CategoryLabel(_categories[_categoryIndex]);
+	}
+	_progress.bots.clear();
+	for (auto i = 0; i < int(_bots.size()); ++i) {
+		auto status = BotStatus();
+		status.username = _bots[i].username;
+		status.title = _bots[i].title;
+		if (i == _botIndex && _running) {
+			status.state = _paused ? u"已暂停"_q : u"进行中"_q;
+			status.detail = _progress.keyword;
+		} else if (i < _botIndex) {
+			status.state = u"已完成"_q;
+		} else {
+			status.state = u"待加入"_q;
+		}
+		_progress.bots.push_back(std::move(status));
+	}
+	_updates.fire({});
+}
+
+void Service::arm(crl::time delay, Fn<void()> action) {
+	if (!_running || _paused) {
+		_onTimer = std::move(action);
+		return;
+	}
+	if (delay <= 0) {
+		crl::on_main([
+			weak = base::make_weak(this),
+			action = std::move(action)
+		] {
+			if (!weak || !weak->_running || weak->_paused) {
+				return;
+			}
+			action();
+		});
+		return;
+	}
+	_onTimer = std::move(action);
+	_timer.callOnce(delay);
+}
+
+void Service::onTimer() {
+	if (!_running || _paused) {
+		return;
+	}
+	auto action = std::move(_onTimer);
+	_onTimer = nullptr;
+	if (action) {
+		action();
+	}
+}
+
+void Service::onQuiet() {
+	if (!_running || _paused) {
+		return;
+	}
+	if (_phase == Phase::WaitReply) {
+		enter(Phase::ClickCategory);
+	} else if (_phase == Phase::WaitCategory) {
+		afterCategorySettle();
+	} else if (_phase == Phase::WaitPage) {
+		afterPageSettle();
+	}
+}
+
+int Service::randomDelay(int minSeconds, int maxSeconds) const {
+	auto minValue = minSeconds;
+	auto maxValue = maxSeconds;
+	if (maxValue < minValue) {
+		std::swap(minValue, maxValue);
+	}
+	if (minValue < 0) {
+		minValue = 0;
+	}
+	if (maxValue < 0) {
+		maxValue = 0;
+	}
+	if (minValue == maxValue) {
+		return minValue;
+	}
+	return minValue + int(QRandomGenerator::global()->bounded(
+		maxValue - minValue + 1));
+}
+
+Main::Account *Service::accountFor(uint64 userId) const {
+	if (!Core::App().domain().started()) {
+		return nullptr;
+	}
+	for (const auto account : Core::App().domain().orderedAccounts()) {
+		if (account->sessionExists()
+			&& account->session().userId().bare == userId) {
+			return account.get();
+		}
+	}
+	return nullptr;
+}
+
+bool Service::failed(uint64 userId) const {
+	for (const auto &item : _settings.accounts.failed) {
+		if (item.userId == userId) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool Service::disabled(uint64 userId) const {
+	return ranges::contains(_settings.accounts.disabled, userId);
+}
+
+std::vector<not_null<Main::Account*>> Service::healthyAccounts() const {
+	auto result = std::vector<not_null<Main::Account*>>();
+	const auto push = [&](uint64 userId) {
+		if (!userId || failed(userId) || disabled(userId)) {
+			return;
+		}
+		const auto account = accountFor(userId);
+		if (!account || !account->sessionExists()) {
+			return;
+		}
+		if (account->session().frozen()) {
+			return;
+		}
+		for (const auto existing : result) {
+			if (static_cast<Main::Account*>(existing) == account) {
+				return;
+			}
+		}
+		result.push_back(account);
+	};
+	push(_settings.accounts.workingUserId);
+	for (const auto id : _settings.accounts.backupOrder) {
+		push(id);
+	}
+	if (Core::App().domain().started()) {
+		for (const auto account : Core::App().domain().orderedAccounts()) {
+			if (account->sessionExists()) {
+				push(account->session().userId().bare);
+			}
+		}
+	}
+	return result;
+}
+
+int Service::healthyBackups() const {
+	auto count = 0;
+	for (const auto account : healthyAccounts()) {
+		if (account->session().userId().bare != _activeUserId) {
+			++count;
+		}
+	}
+	return count;
+}
+
+QString Service::accountLabel(uint64 userId) const {
+	if (const auto account = accountFor(userId)) {
+		const auto user = account->session().user();
+		auto text = user->name();
+		if (const auto username = user->username(); !username.isEmpty()) {
+			text += u" (@"_q + username + u")"_q;
+		}
+		return text;
+	}
+	return QString::number(userId);
+}
+
+QString Service::checkpointText() const {
+	const auto keyword = _progress.keyword.isEmpty()
+		? u"-"_q
+		: _progress.keyword;
+	const auto bot = (_botIndex >= 0 && _botIndex < int(_bots.size()))
+		? _bots[_botIndex].username
+		: u"-"_q;
+	const auto category = _progress.categoryLabel.isEmpty()
+		? u"-"_q
+		: _progress.categoryLabel;
+	return u"关键词「%1」· @%2 · %3 · 第 %4 页"_q
+		.arg(keyword)
+		.arg(bot)
+		.arg(category)
+		.arg(std::max(1, _page));
+}
+
+void Service::rememberFailure(uint64 userId, const QString &reason) {
+	for (auto &item : _settings.accounts.failed) {
+		if (item.userId == userId) {
+			item.reason = reason;
+			saveSettings();
+			return;
+		}
+	}
+	_settings.accounts.failed.push_back({ userId, reason });
+	saveSettings();
+}
+
+std::vector<AccountRow> Service::accountRows() const {
+	auto rows = std::vector<AccountRow>();
+	auto seen = QSet<uint64>();
+	const auto pushAccount = [&](not_null<Main::Account*> account) {
+		if (!account->sessionExists()) {
+			return;
+		}
+		const auto user = account->session().user();
+		const auto userId = peerToUser(user->id).bare;
+		if (seen.contains(userId)) {
+			return;
+		}
+		seen.insert(userId);
+		auto row = AccountRow();
+		row.userId = userId;
+		row.name = user->name();
+		row.username = user->username();
+		row.phone = user->phone();
+		row.loggedIn = true;
+		row.working = (userId == _settings.accounts.workingUserId);
+		row.backup = !row.working && !disabled(userId);
+		if (failed(userId)) {
+			row.badge = AccountBadge::Failed;
+			for (const auto &item : _settings.accounts.failed) {
+				if (item.userId == userId) {
+					row.reason = item.reason;
+				}
+			}
+		} else if (!row.loggedIn) {
+			row.badge = AccountBadge::Offline;
+		} else if (disabled(userId)) {
+			row.badge = AccountBadge::Disabled;
+		} else if (_running && userId == _activeUserId) {
+			row.badge = AccountBadge::Working;
+		} else {
+			row.badge = AccountBadge::Standby;
+		}
+		rows.push_back(std::move(row));
+	};
+	if (Core::App().domain().started()) {
+		for (const auto account : Core::App().domain().orderedAccounts()) {
+			pushAccount(account);
+		}
+	}
+	return rows;
+}
+
+void Service::setWorkingAccount(uint64 userId) {
+	_settings.accounts.workingUserId = userId;
+	_settings.accounts.disabled.erase(
+		ranges::remove(_settings.accounts.disabled, userId),
+		_settings.accounts.disabled.end());
+	_settings.accounts.backupOrder.erase(
+		ranges::remove(_settings.accounts.backupOrder, userId),
+		_settings.accounts.backupOrder.end());
+	saveSettings();
+}
+
+void Service::setBackupEnabled(uint64 userId, bool enabled) {
+	if (userId == _settings.accounts.workingUserId) {
+		return;
+	}
+	auto &disabled = _settings.accounts.disabled;
+	auto &order = _settings.accounts.backupOrder;
+	disabled.erase(ranges::remove(disabled, userId), disabled.end());
+	if (!enabled) {
+		disabled.push_back(userId);
+		order.erase(ranges::remove(order, userId), order.end());
+	} else if (!ranges::contains(order, userId)) {
+		order.push_back(userId);
+	}
+	saveSettings();
+}
+
+void Service::moveBackup(uint64 userId, int delta) {
+	auto &order = _settings.accounts.backupOrder;
+	const auto it = ranges::find(order, userId);
+	if (it == order.end()) {
+		return;
+	}
+	const auto index = int(it - order.begin());
+	const auto next = index + delta;
+	if (next < 0 || next >= int(order.size())) {
+		return;
+	}
+	std::swap(order[index], order[next]);
+	saveSettings();
+}
+
+void Service::clearAccountFailure(uint64 userId) {
+	auto &failed = _settings.accounts.failed;
+	failed.erase(
+		ranges::remove(
+			failed,
+			userId,
+			&FailedAccount::userId),
+		failed.end());
+	saveSettings();
+}
+
+void Service::clearAllFailures() {
+	_settings.accounts.failed.clear();
+	saveSettings();
+}
+
+void Service::notice(
+		bool enabled,
+		Main::Session *session,
+		const QString &text) {
+	if (!_settings.notify.enabled || !enabled) {
+		return;
+	}
+	_notifier.send(_settings, session, text, [=](bool ok, const QString &detail) {
+		log(ok ? u"通知已发送"_q : detail);
+		publish();
+	});
+}
+
+void Service::bindSession(not_null<Main::Session*> session) {
+	_bind = std::make_unique<Bind>(session);
+	_activeUserId = session->userId().bare;
+	session->changes().messageUpdates(
+		Data::MessageUpdate::Flag::NewAdded
+		| Data::MessageUpdate::Flag::Edited
+		| Data::MessageUpdate::Flag::ReplyMarkup
+	) | rpl::on_next([=](const Data::MessageUpdate &update) {
+		onMessage(update.item);
+	}, _bind->lifetime);
+	session->account().sessionChanges(
+	) | rpl::on_next([=](Main::Session *current) {
+		if (!current && _running && _activeUserId == session->userId().bare) {
+			failover(u"掉线"_q, u"SESSION"_q);
+		}
+	}, _bind->lifetime);
+}
+
+void Service::dropPeer() {
+	if (_bind && _requestId) {
+		_bind->api.request(base::take(_requestId)).cancel();
+	}
+	_peerId = 0;
+	_sentId = 0;
+	_resultId = 0;
+	_lockedResult = false;
+	_fingerprint.clear();
+}
+
+void Service::failover(const QString &reason, const QString &code) {
+	if (_failoverQueued || !_running) {
+		return;
+	}
+	_failoverQueued = true;
+	const auto weak = base::make_weak(this);
+	crl::on_main([=] {
+		if (weak) {
+			weak->failoverNow(reason, code);
+		}
+	});
+}
+
+void Service::failoverNow(const QString &reason, const QString &code) {
+	_failoverQueued = false;
+	if (!_running) {
+		return;
+	}
+	const auto failedId = _activeUserId;
+	const auto detail = reason + u" ("_q + code + u")"_q;
+	rememberFailure(failedId, detail);
+	log(u"工作号异常：%1 %2"_q.arg(accountLabel(failedId)).arg(detail));
+	dropPeer();
+	_bind = nullptr;
+	const auto next = [&]() -> Main::Account* {
+		for (const auto account : healthyAccounts()) {
+			if (account->session().userId().bare != failedId) {
+				return account.get();
+			}
+		}
+		return nullptr;
+	}();
+	if (!next) {
+		_paused = true;
+		_progress.paused = true;
+		_progress.waitingAccounts = true;
+		_progress.headline = u"备用号已用尽，任务已暂停"_q;
+		log(u"没有健康的备用号，已暂停。补充账号后点继续"_q);
+		notice(
+			_settings.notify.onExhausted,
+			nullptr,
+			u"【搜索采集】备用号已用尽，任务已暂停\n已安全保存 %1 条结果（去重后 %2）\n请补充或更换账号后点击继续\n进度：%3"_q
+				.arg(_progress.collected)
+				.arg(_progress.kept)
+				.arg(checkpointText()));
+		publish();
+		return;
+	}
+	const auto left = [&] {
+		auto count = 0;
+		for (const auto account : healthyAccounts()) {
+			const auto id = account->session().userId().bare;
+			if (id != failedId && id != next->session().userId().bare) {
+				++count;
+			}
+		}
+		return count;
+	}();
+	log(u"切换到备用号 %1"_q.arg(accountLabel(next->session().userId().bare)));
+	notice(
+		_settings.notify.onFailover,
+		&next->session(),
+		u"【搜索采集】工作号已切换\n失败账号：%1\n原因：%2\n已切换到：%3\n剩余备用号：%4\n进度：%5"_q
+			.arg(accountLabel(failedId))
+			.arg(detail)
+			.arg(accountLabel(next->session().userId().bare))
+			.arg(left)
+			.arg(checkpointText()));
+	const auto nextPhase = (_phase == Phase::FetchAdmin || _adminOnly)
+		? Phase::FetchAdmin
+		: (_peerId ? Phase::SendKeyword : Phase::ResolveBot);
+	switchTo(next, nextPhase == Phase::FetchAdmin
+		? Phase::FetchAdmin
+		: Phase::ResolveBot);
+}
+
+void Service::switchTo(not_null<Main::Account*> account, Phase next) {
+	auto *window = Core::App().activePrimaryWindow();
+	const auto target = account->sessionExists()
+		? account->session().userId().bare
+		: 0;
+	if (!target) {
+		failover(u"掉线"_q, u"NO_SESSION"_q);
+		return;
+	}
+	const auto same = window
+		&& window->maybeSession()
+		&& window->maybeSession()->userId().bare == target;
+	if (!window || same) {
+		if (const auto controller = window
+			? window->sessionController()
+			: _controller.get()) {
+			_controller = controller;
+		}
+		bindSession(&account->session());
+		enter(next);
+		return;
+	}
+	_switchLifetime.destroy();
+	window->sessionControllerChanges(
+	) | rpl::filter([=](Window::SessionController *controller) {
+		return controller
+			&& controller->session().userId().bare == target;
+	}) | rpl::take(1) | rpl::on_next([=](Window::SessionController *controller) {
+		_controller = controller;
+		bindSession(&controller->session());
+		ShowPanel(controller, 1, false);
+		enter(next);
+	}, _switchLifetime);
+	Core::App().showAccount(account);
+}
+
+void Service::enter(Phase phase) {
+	if (!_running) {
+		return;
+	}
+	_phase = phase;
+	if (_paused) {
+		publish();
+		return;
+	}
+	if (_bind && _bind->session->frozen()) {
+		failover(u"冻结"_q, u"FROZEN"_q);
+		return;
+	}
+	_timer.cancel();
+	_quiet.cancel();
+	switch (phase) {
+	case Phase::ResolveBot:
+		resolveBot();
+		break;
+	case Phase::SendKeyword:
+		sendKeyword();
+		break;
+	case Phase::WaitReply:
+	case Phase::WaitCategory:
+	case Phase::WaitPage:
+		arm(kReplyWait, [=] {
+			if ((phase == Phase::WaitReply) && !_resultId) {
+				log(u"等待机器人回复超时，跳过该关键词"_q);
+				_keywordIndex++;
+				finishCategory();
+				return;
+			}
+			checkSentFailed();
+			onQuiet();
+		});
+		break;
+	case Phase::ClickCategory:
+		clickCategory();
+		break;
+	case Phase::ClickNext:
+		clickNext();
+		break;
+	case Phase::FetchAdmin:
+		fetchNextAdmin();
+		break;
+	case Phase::Finished:
+		finishRun(true);
+		break;
+	case Phase::Idle:
+		break;
+	}
+	publish();
+}
+
+void Service::checkSentFailed() {
+	if (!_bind || !_sentId || !_peerId) {
+		return;
+	}
+	const auto item = _bind->session->data().message(
+		FullMsgId(_peerId, _sentId));
+	if (item && item->hasFailed()) {
+		failover(u"发送失败"_q, u"SEND_FAIL"_q);
+	}
+}
+
+void Service::revealPeer() {
+	if (!_keepChat || !_controller || !_peerId || !_bind) {
+		return;
+	}
+	if (_controller->session().userId().bare != _activeUserId) {
+		return;
+	}
+	if (const auto peer = _bind->session->data().peerLoaded(_peerId)) {
+		_controller->showPeerHistory(
+			peer,
+			Window::SectionShow(
+				Window::SectionShow::Way::ClearStack,
+				anim::type::instant,
+				anim::activation::background));
+	}
+}
+
+void Service::onMessage(not_null<HistoryItem*> item) {
+	if (!_running || !_peerId || item->history()->peer->id != _peerId) {
+		return;
+	}
+	if (item->out()) {
+		if (item->id == _sentId) {
+			checkSentFailed();
+		}
+		return;
+	}
+	if (!item->isRegular()) {
+		return;
+	}
+	const auto waiting = (_phase == Phase::WaitReply)
+		|| (_phase == Phase::WaitCategory)
+		|| (_phase == Phase::WaitPage);
+	if (!waiting) {
+		return;
+	}
+	if (_phase == Phase::WaitReply) {
+		if (item->date() + 2 < _sentAt) {
+			return;
+		}
+		const auto buttons = ReadButtons(item);
+		const auto useful = !FindCategoryButtons(buttons).empty();
+		if (_lockedResult && item->id != _resultId && !useful) {
+			return;
+		}
+		if (!_resultId || useful || item->id == _resultId) {
+			_resultId = item->id;
+			if (useful) {
+				_lockedResult = true;
+			}
+		}
+	} else if (item->id != _resultId) {
+		return;
+	}
+	_quiet.callOnce(kSettle);
+}
+
+void Service::resolveBot() {
+	if (_botIndex >= int(_bots.size())) {
+		enter(Phase::Finished);
+		return;
+	}
+	if (!_bind) {
+		failover(u"掉线"_q, u"NO_SESSION"_q);
+		return;
+	}
+	const auto username = CleanUsername(_bots[_botIndex].username);
+	_progress.headline = u"@%1 准备搜索"_q.arg(username);
+	log(u"解析 @%1"_q.arg(username));
+	publish();
+	const auto session = _bind->session;
+	const auto adopt = [=](not_null<PeerData*> peer) {
+		const auto user = peer->asUser();
+		if (!user || !user->isBot()) {
+			log(u"@%1 不是机器人，跳过"_q.arg(username));
+			_botIndex++;
+			_keywordIndex = 0;
+			_categoryIndex = 0;
+			enter(Phase::ResolveBot);
+			return;
+		}
+		_peerId = peer->id;
+		++_botsQueried;
+		revealPeer();
+		enter(Phase::SendKeyword);
+	};
+	if (const auto peer = session->data().peerByUsername(username)) {
+		crl::on_main([=] { adopt(peer); });
+		return;
+	}
+	using Flag = MTPcontacts_ResolveUsername::Flag;
+	_requestId = _bind->api.request(MTPcontacts_ResolveUsername(
+		MTP_flags(Flag()),
+		MTP_string(username),
+		MTP_string(QString())
+	)).done([=](const MTPcontacts_ResolvedPeer &result) {
+		_requestId = 0;
+		result.match([&](const MTPDcontacts_resolvedPeer &data) {
+			session->data().processUsers(data.vusers());
+			session->data().processChats(data.vchats());
+			const auto peerId = peerFromMTP(data.vpeer());
+			if (const auto peer = session->data().peerLoaded(peerId)) {
+				adopt(peer);
+			} else {
+				log(u"没有找到 @%1"_q.arg(username));
+				_botIndex++;
+				enter(Phase::ResolveBot);
+			}
+		});
+	}).fail([=](const MTP::Error &error) {
+		_requestId = 0;
+		handleApiFail(error.type(), Phase::ResolveBot);
+	}).send();
+}
+
+void Service::sendKeyword() {
+	if (_keywordIndex >= _keywords.size()) {
+		_botIndex++;
+		_keywordIndex = 0;
+		_categoryIndex = 0;
+		dropPeer();
+		const auto seconds = randomDelay(
+			_settings.switchDelayMin,
+			_settings.switchDelayMax);
+		_progress.detail = u"切换机器人将在 %1 秒后"_q.arg(seconds);
+		log(_progress.detail);
+		publish();
+		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ResolveBot); });
+		return;
+	}
+	if (!_bind || !_peerId) {
+		enter(Phase::ResolveBot);
+		return;
+	}
+	const auto peer = _bind->session->data().peerLoaded(_peerId);
+	if (!peer) {
+		enter(Phase::ResolveBot);
+		return;
+	}
+	const auto keyword = _keywords[_keywordIndex];
+	_progress.headline = u"@%1 正在搜索「%2」"_q
+		.arg(_bots[_botIndex].username)
+		.arg(keyword);
+	_page = 0;
+	_categoryChanged = false;
+	_resultId = 0;
+	_lockedResult = false;
+	_fingerprint.clear();
+	log(u"发送关键词「%1」"_q.arg(keyword));
+	const auto history = _bind->session->data().history(peer);
+	const auto before = history->lastMessage();
+	const auto beforeId = before ? before->id : MsgId();
+	auto action = Api::SendAction(history);
+	action.clearDraft = false;
+	auto message = Api::MessageToSend(std::move(action));
+	message.textWithTags = { keyword };
+	_sentAt = base::unixtime::now();
+	_bind->session->api().sendMessage(std::move(message));
+	if (const auto sent = history->lastMessage()) {
+		if (sent->id != beforeId) {
+			_sentId = sent->id;
+		}
+	}
+	enter(Phase::WaitReply);
+}
+
+void Service::clickCategory() {
+	if (!_bind || !_resultId) {
+		log(u"没有可翻页的回复，跳过该关键词"_q);
+		_keywordIndex++;
+		finishCategory();
+		return;
+	}
+	if (_categoryIndex >= int(_categories.size())) {
+		_keywordIndex++;
+		_categoryIndex = 0;
+		finishCategory();
+		return;
+	}
+	const auto item = _bind->session->data().message(
+		FullMsgId(_peerId, _resultId));
+	if (!item) {
+		_keywordIndex++;
+		finishCategory();
+		return;
+	}
+	const auto category = _categories[_categoryIndex];
+	const auto buttons = FindCategoryButtons(ReadButtons(item));
+	const CategoryHit *hit = nullptr;
+	for (const auto &button : buttons) {
+		if (button.category == category) {
+			hit = &button;
+			break;
+		}
+	}
+	if (!hit) {
+		log(u"没有找到「%1」按钮，跳过该分类"_q.arg(CategoryLabel(category)));
+		_categoryIndex++;
+		enter(Phase::ClickCategory);
+		return;
+	}
+	_categoryData = QString::fromUtf8(hit->data);
+	_fingerprint = MessageFingerprint(item);
+	log(u"点击分类「%1」"_q.arg(CategoryLabel(category)));
+	_requestId = _bind->api.request(MTPmessages_GetBotCallbackAnswer(
+		MTP_flags(MTPmessages_GetBotCallbackAnswer::Flag::f_data),
+		item->history()->peer->input(),
+		MTP_int(item->id),
+		MTP_bytes(hit->data),
+		MTP_inputCheckPasswordEmpty()
+	)).done([=](const MTPmessages_BotCallbackAnswer &) {
+		_requestId = 0;
+	}).fail([=](const MTP::Error &error) {
+		_requestId = 0;
+		handleApiFail(error.type(), Phase::ClickCategory);
+	}).send();
+	enter(Phase::WaitCategory);
+}
+
+void Service::afterCategorySettle() {
+	if (!_bind) {
+		return;
+	}
+	const auto item = _bind->session->data().message(
+		FullMsgId(_peerId, _resultId));
+	if (!item) {
+		_categoryIndex++;
+		enter(Phase::ClickCategory);
+		return;
+	}
+	const auto fingerprint = MessageFingerprint(item);
+	if (fingerprint == _fingerprint && _categoryChanged) {
+		log(u"分类没有刷新，跳过"_q);
+		_categoryIndex++;
+		const auto seconds = randomDelay(
+			_settings.switchDelayMin,
+			_settings.switchDelayMax);
+		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ClickCategory); });
+		return;
+	}
+	_categoryChanged = _categoryChanged || (fingerprint != _fingerprint);
+	_fingerprint = fingerprint;
+	_page = 1;
+	collectPage(true);
+}
+
+void Service::clickNext() {
+	if (!_bind || !_resultId) {
+		finishCategory();
+		return;
+	}
+	const auto item = _bind->session->data().message(
+		FullMsgId(_peerId, _resultId));
+	if (!item) {
+		finishCategory();
+		return;
+	}
+	const auto next = FindNextButton(ReadButtons(item));
+	if (!next || !_settings.autoPage || !_settings.clickNext) {
+		log(u"没有下一页，换下一个分类"_q);
+		_categoryIndex++;
+		const auto seconds = randomDelay(
+			_settings.switchDelayMin,
+			_settings.switchDelayMax);
+		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ClickCategory); });
+		return;
+	}
+	if (_settings.stopWhenNoNext && next->data.isEmpty()) {
+		_categoryIndex++;
+		enter(Phase::ClickCategory);
+		return;
+	}
+	_fingerprint = MessageFingerprint(item);
+	log(u"点击下一页（第 %1 页）"_q.arg(_page + 1));
+	_requestId = _bind->api.request(MTPmessages_GetBotCallbackAnswer(
+		MTP_flags(MTPmessages_GetBotCallbackAnswer::Flag::f_data),
+		item->history()->peer->input(),
+		MTP_int(item->id),
+		MTP_bytes(next->data),
+		MTP_inputCheckPasswordEmpty()
+	)).done([=](const MTPmessages_BotCallbackAnswer &) {
+		_requestId = 0;
+	}).fail([=](const MTP::Error &error) {
+		_requestId = 0;
+		handleApiFail(error.type(), Phase::ClickNext);
+	}).send();
+	enter(Phase::WaitPage);
+}
+
+void Service::afterPageSettle() {
+	if (!_bind) {
+		return;
+	}
+	const auto item = _bind->session->data().message(
+		FullMsgId(_peerId, _resultId));
+	if (!item) {
+		finishCategory();
+		return;
+	}
+	const auto fingerprint = MessageFingerprint(item);
+	if (fingerprint == _fingerprint) {
+		log(u"内容没有变化，停止该分类"_q);
+		_categoryIndex++;
+		const auto seconds = randomDelay(
+			_settings.switchDelayMin,
+			_settings.switchDelayMax);
+		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ClickCategory); });
+		return;
+	}
+	_fingerprint = fingerprint;
+	++_page;
+	collectPage(false);
+}
+
+void Service::collectPage(bool fromCategory) {
+	if (!_bind || !_resultId) {
+		return;
+	}
+	const auto item = _bind->session->data().message(
+		FullMsgId(_peerId, _resultId));
+	if (!item || _categoryIndex >= int(_categories.size())) {
+		return;
+	}
+	const auto category = _categories[_categoryIndex];
+	const auto before = int(_results.size());
+	const auto rows = ParseResultMessage(
+		item,
+		_bots[_botIndex].username,
+		_settings.filterAds);
+	auto added = 0;
+	for (const auto &row : rows) {
+		++_progress.collected;
+		const auto key = NormalizeLink(row.link);
+		if (_settings.dedupeByLink && _links.contains(key)) {
+			++_progress.skippedDupes;
+			continue;
+		}
+		_links.insert(key);
+		auto stored = ResultRow();
+		stored.id = ++_nextId;
+		stored.bot = _bots[_botIndex].username;
+		stored.keyword = _keywords[_keywordIndex];
+		stored.name = row.name;
+		stored.link = key;
+		stored.members = row.members;
+		stored.type = category;
+		stored.time = QDateTime::currentDateTime().toString(u"HH:mm:ss"_q);
+		stored.accountId = _activeUserId;
+		_results.push_back(std::move(stored));
+		++_progress.kept;
+		++_progress.byType[int(category)];
+		++added;
+	}
+	SaveResults(_results);
+	log(u"第 %1 页解析 %2 条，新增 %3 条"_q
+		.arg(_page)
+		.arg(rows.size())
+		.arg(added));
+	enqueueAdmins(before);
+	const auto pageCap = std::max(0, _settings.maxPages);
+	const auto more = fromCategory
+		|| (_page < pageCap);
+	auto next = Phase::ClickCategory;
+	auto delaySeconds = randomDelay(
+		_settings.switchDelayMin,
+		_settings.switchDelayMax);
+	if (more
+		&& _settings.autoPage
+		&& _settings.clickNext
+		&& _page < pageCap) {
+		next = Phase::ClickNext;
+		delaySeconds = randomDelay(
+			_settings.pageDelayMin,
+			_settings.pageDelayMax);
+		_progress.detail = u"下一页将在 %1 秒后（间隔 %2–%3 秒）"_q
+			.arg(delaySeconds)
+			.arg(_settings.pageDelayMin)
+			.arg(_settings.pageDelayMax);
+	} else {
+		_categoryIndex++;
+		_progress.detail = u"切换分类将在 %1 秒后"_q.arg(delaySeconds);
+	}
+	if (!_adminQueue.empty()) {
+		_afterAdmins = next;
+		_progress.detail = u"先补采管理员，间隔 %1–%2 秒"_q
+			.arg(_settings.adminDelayMin)
+			.arg(_settings.adminDelayMax);
+		publish();
+		enter(Phase::FetchAdmin);
+		return;
+	}
+	publish();
+	arm(crl::time(delaySeconds) * 1000, [=] {
+		if (next == Phase::ClickCategory && _categoryIndex >= int(_categories.size())) {
+			_keywordIndex++;
+			_categoryIndex = 0;
+			_resultId = 0;
+			_lockedResult = false;
+			enter(Phase::SendKeyword);
+			return;
+		}
+		enter(next);
+	});
+}
+
+void Service::finishCategory() {
+	_resultId = 0;
+	_lockedResult = false;
+	if (_categoryIndex >= int(_categories.size())) {
+		_keywordIndex++;
+		_categoryIndex = 0;
+	}
+	if (_keywordIndex >= _keywords.size()) {
+		_botIndex++;
+		_keywordIndex = 0;
+		dropPeer();
+		if (_botIndex >= int(_bots.size())) {
+			enter(Phase::Finished);
+			return;
+		}
+		const auto seconds = randomDelay(
+			_settings.switchDelayMin,
+			_settings.switchDelayMax);
+		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ResolveBot); });
+		return;
+	}
+	enter(Phase::SendKeyword);
+}
+
+void Service::enqueueAdmins(int fromIndex) {
+	if (!_settings.collectAdmins && !_adminOnly) {
+		return;
+	}
+	for (auto i = std::max(0, fromIndex); i < int(_results.size()); ++i) {
+		const auto &row = _results[i];
+		if (row.type != Category::Group || !row.admins.isEmpty()) {
+			continue;
+		}
+		if (!ranges::contains(_adminQueue, i)) {
+			_adminQueue.push_back(i);
+		}
+	}
+}
+
+void Service::applyAdmins(
+		int index,
+		const QString &humans,
+		const QString &bots) {
+	if (index < 0 || index >= int(_results.size())) {
+		return;
+	}
+	_results[index].admins = humans;
+	_results[index].adminBots = bots;
+	SaveResults(_results);
+	if (!_adminQueue.empty() && _adminQueue.front() == index) {
+		_adminQueue.erase(_adminQueue.begin());
+	}
+	log(u"已写入群管理员：%1"_q.arg(_results[index].name));
+	const auto seconds = randomDelay(
+		_settings.adminDelayMin,
+		_settings.adminDelayMax);
+	_progress.detail = u"下一条管理员将在 %1 秒后"_q.arg(seconds);
+	publish();
+	arm(crl::time(seconds) * 1000, [=] { enter(Phase::FetchAdmin); });
+}
+
+void Service::noteHiddenAdmins(
+		int index,
+		not_null<PeerData*> peer,
+		const QString &status) {
+	const auto about = peer->about();
+	auto text = status.isEmpty()
+		? AboutMentions(about)
+		: status;
+	if (!about.isEmpty() && !text.contains(u"简介提及"_q)) {
+		const auto mentions = AboutMentions(about);
+		if (mentions.contains(u"简介提及"_q)) {
+			text = status + mentions.mid(mentions.indexOf(u"；"_q));
+		}
+	}
+	applyAdmins(index, text, QString());
+}
+
+void Service::loadAdmins(int index, not_null<PeerData*> peer) {
+	if (!_bind) {
+		return;
+	}
+	const auto session = _bind->session;
+	const auto finishUsers = [=](
+			const std::vector<Api::ChatParticipant> &list) {
+		auto humans = QStringList();
+		auto bots = QStringList();
+		for (const auto &participant : list) {
+			if (!participant.isCreatorOrAdmin() || !participant.isUser()) {
+				continue;
+			}
+			const auto user = session->data().userLoaded(participant.userId());
+			if (!user) {
+				continue;
+			}
+			if (user->isBot()) {
+				bots.push_back(PersonText(user, participant.rank()));
+			} else if (participant.isCreator()) {
+				humans.push_back(u"群主: "_q
+					+ PersonText(user, participant.rank()));
+			} else {
+				humans.push_back(u"管理员: "_q
+					+ PersonText(user, participant.rank()));
+			}
+		}
+		if (humans.isEmpty() && bots.isEmpty()) {
+			noteHiddenAdmins(index, peer, u"管理员列表隐藏/不可见"_q);
+			return;
+		}
+		applyAdmins(index, humans.join(u" | "_q), bots.join(u" | "_q));
+	};
+	if (const auto channel = peer->asChannel()) {
+		_requestId = _bind->api.request(MTPchannels_GetParticipants(
+			channel->inputChannel(),
+			MTP_channelParticipantsAdmins(),
+			MTP_int(0),
+			MTP_int(200),
+			MTP_long(0)
+		)).done([=](const MTPchannels_ChannelParticipants &result) {
+			_requestId = 0;
+			auto parsed = false;
+			result.match([&](const MTPDchannels_channelParticipants &data) {
+				session->data().processUsers(data.vusers());
+				session->data().processChats(data.vchats());
+				finishUsers(Api::ChatParticipants::Parse(channel, data).list);
+				parsed = true;
+			}, [&](const MTPDchannels_channelParticipantsNotModified &) {
+			});
+			if (!parsed) {
+				noteHiddenAdmins(index, peer, u"管理员列表隐藏/不可见"_q);
+			}
+		}).fail([=](const MTP::Error &error) {
+			_requestId = 0;
+			if (HiddenParticipants(error.type())) {
+				_requestId = _bind->api.request(MTPchannels_GetFullChannel(
+					channel->inputChannel()
+				)).done([=](const MTPmessages_ChatFull &result) {
+					_requestId = 0;
+					result.match([&](const MTPDmessages_chatFull &data) {
+						session->data().processUsers(data.vusers());
+						session->data().processChats(data.vchats());
+						data.vfull_chat().match([&](const MTPDchannelFull &full) {
+							peer->setAbout(qs(full.vabout()));
+						}, [](const auto &) {
+						});
+					});
+					noteHiddenAdmins(index, peer, u"管理员列表隐藏/不可见"_q);
+				}).fail([=](const MTP::Error &fullError) {
+					_requestId = 0;
+					handleApiFail(fullError.type(), Phase::FetchAdmin);
+				}).send();
+				return;
+			}
+			handleApiFail(error.type(), Phase::FetchAdmin);
+		}).send();
+		return;
+	}
+	if (const auto chat = peer->asChat()) {
+		_requestId = _bind->api.request(MTPmessages_GetFullChat(
+			chat->inputChat()
+		)).done([=](const MTPmessages_ChatFull &result) {
+			_requestId = 0;
+			result.match([&](const MTPDmessages_chatFull &data) {
+				session->data().processUsers(data.vusers());
+				session->data().processChats(data.vchats());
+				auto list = std::vector<Api::ChatParticipant>();
+				auto hidden = false;
+				data.vfull_chat().match([&](const MTPDchatFull &full) {
+					peer->setAbout(qs(full.vabout()));
+					full.vparticipants().match([&](const MTPDchatParticipantsForbidden &) {
+						hidden = true;
+					}, [&](const MTPDchatParticipants &participants) {
+						for (const auto &item : participants.vparticipants().v) {
+							item.match([&](const MTPDchatParticipantCreator &part) {
+								list.push_back(Api::ChatParticipant(
+									Api::ChatParticipant::Type::Creator,
+									peerFromUser(part.vuser_id()),
+									UserId(),
+									ChatRestrictionsInfo(),
+									ChatAdminRightsInfo(),
+									false,
+									qs(part.vrank().value_or_empty())));
+							}, [&](const MTPDchatParticipantAdmin &part) {
+								list.push_back(Api::ChatParticipant(
+									Api::ChatParticipant::Type::Admin,
+									peerFromUser(part.vuser_id()),
+									UserId(part.vinviter_id()),
+									ChatRestrictionsInfo(),
+									ChatAdminRightsInfo(),
+									false,
+									qs(part.vrank().value_or_empty())));
+							}, [](const MTPDchatParticipant &) {
+							});
+						}
+					});
+				}, [](const auto &) {
+				});
+				if (hidden) {
+					noteHiddenAdmins(index, peer, u"管理员列表隐藏/不可见"_q);
+				} else {
+					finishUsers(list);
+				}
+			});
+		}).fail([=](const MTP::Error &error) {
+			_requestId = 0;
+			if (HiddenParticipants(error.type())) {
+				noteHiddenAdmins(index, peer, u"管理员列表隐藏/不可见"_q);
+			} else {
+				handleApiFail(error.type(), Phase::FetchAdmin);
+			}
+		}).send();
+		return;
+	}
+	applyAdmins(index, u"不是群组"_q, QString());
+}
+
+void Service::fetchNextAdmin() {
+	if (!_running) {
+		return;
+	}
+	if (_adminQueue.empty()) {
+		continueAfterAdmins();
+		return;
+	}
+	if (!_bind) {
+		failover(u"掉线"_q, u"NO_SESSION"_q);
+		return;
+	}
+	const auto index = _adminQueue.front();
+	if (index < 0 || index >= int(_results.size())) {
+		_adminQueue.erase(_adminQueue.begin());
+		enter(Phase::FetchAdmin);
+		return;
+	}
+	const auto link = _results[index].link;
+	_progress.headline = u"补采管理员：%1"_q.arg(_results[index].name);
+	publish();
+	const auto session = _bind->session;
+	const auto target = ParseCollectLink(link);
+	const auto accept = [=](not_null<PeerData*> peer) {
+		if (peer->isUser()) {
+			applyAdmins(index, u"不是群组"_q, QString());
+			return;
+		}
+		loadAdmins(index, peer);
+	};
+	if (target.channelId) {
+		if (const auto channel = session->data().channelLoaded(target.channelId)) {
+			accept(channel);
+		} else {
+			applyAdmins(index, u"管理员列表隐藏/不可见"_q, QString());
+		}
+		return;
+	}
+	if (!target.invite.isEmpty()) {
+		session->api().checkChatInvite(
+			target.invite,
+			[=](const MTPChatInvite &invite) {
+				invite.match([&](const MTPDchatInviteAlready &data) {
+					if (const auto chat = session->data().processChat(data.vchat())) {
+						accept(chat);
+					} else {
+						applyAdmins(index, u"管理员列表隐藏/不可见"_q, QString());
+					}
+				}, [&](const MTPDchatInvitePeek &data) {
+					if (const auto chat = session->data().processChat(data.vchat())) {
+						accept(chat);
+					} else {
+						applyAdmins(index, u"管理员列表隐藏/不可见"_q, QString());
+					}
+				}, [&](const MTPDchatInvite &) {
+					applyAdmins(
+						index,
+						u"邀请链接未加入，无法查看管理员"_q,
+						QString());
+				});
+			},
+			[=](const MTP::Error &error) {
+				handleApiFail(error.type(), Phase::FetchAdmin);
+			});
+		return;
+	}
+	if (target.username.isEmpty()) {
+		applyAdmins(index, u"链接无法解析"_q, QString());
+		return;
+	}
+	if (const auto peer = session->data().peerByUsername(target.username)) {
+		accept(peer);
+		return;
+	}
+	using Flag = MTPcontacts_ResolveUsername::Flag;
+	_requestId = _bind->api.request(MTPcontacts_ResolveUsername(
+		MTP_flags(Flag()),
+		MTP_string(target.username),
+		MTP_string(QString())
+	)).done([=](const MTPcontacts_ResolvedPeer &result) {
+		_requestId = 0;
+		result.match([&](const MTPDcontacts_resolvedPeer &data) {
+			session->data().processUsers(data.vusers());
+			session->data().processChats(data.vchats());
+			const auto peerId = peerFromMTP(data.vpeer());
+			if (const auto peer = session->data().peerLoaded(peerId)) {
+				accept(peer);
+			} else {
+				applyAdmins(index, u"链接无法解析"_q, QString());
+			}
+		});
+	}).fail([=](const MTP::Error &error) {
+		_requestId = 0;
+		handleApiFail(error.type(), Phase::FetchAdmin);
+	}).send();
+}
+
+void Service::continueAfterAdmins() {
+	if (_adminOnly) {
+		_adminOnly = false;
+		finishRun(true);
+		return;
+	}
+	const auto next = _afterAdmins;
+	_afterAdmins = Phase::Idle;
+	if (next == Phase::ClickCategory
+		&& _categoryIndex >= int(_categories.size())) {
+		_keywordIndex++;
+		_categoryIndex = 0;
+		_resultId = 0;
+		enter(Phase::SendKeyword);
+		return;
+	}
+	if (next == Phase::Idle || next == Phase::Finished) {
+		enter(Phase::Finished);
+		return;
+	}
+	enter(next);
+}
+
+void Service::handleApiFail(const QString &type, Phase retry) {
+	const auto failure = Classify(
+		type,
+		_settings.accounts.floodFailoverSeconds);
+	if (failure.fatal) {
+		failover(failure.reason, type);
+		return;
+	}
+	if (failure.floodSeconds > 0) {
+		if (_settings.respectFloodWait) {
+			log(u"FLOOD_WAIT %1 秒，等待后继续"_q.arg(failure.floodSeconds));
+			_progress.detail = u"频控等待 %1 秒"_q.arg(failure.floodSeconds);
+			publish();
+			arm(crl::time(failure.floodSeconds + 1) * 1000, [=] { enter(retry); });
+		} else {
+			_paused = true;
+			_progress.paused = true;
+			log(u"遇到 FLOOD_WAIT，已暂停"_q);
+			publish();
+		}
+		return;
+	}
+	if (retry == Phase::ResolveBot) {
+		log(u"解析失败：%1，跳过该机器人"_q.arg(type));
+		_botIndex++;
+		enter(Phase::ResolveBot);
+		return;
+	}
+	if (retry == Phase::FetchAdmin && !_adminQueue.empty()) {
+		const auto index = _adminQueue.front();
+		log(u"读取管理员失败：%1"_q.arg(type));
+		applyAdmins(index, u"读取失败："_q + type, QString());
+		return;
+	}
+	log(u"请求失败：%1"_q.arg(type));
+	if (retry == Phase::ClickCategory || retry == Phase::ClickNext) {
+		_categoryIndex++;
+		enter(Phase::ClickCategory);
+	}
+}
+
+void Service::backfillAdmins() {
+	_adminQueue.clear();
+	for (auto i = 0; i < int(_results.size()); ++i) {
+		if (_results[i].type == Category::Group && _results[i].admins.isEmpty()) {
+			_adminQueue.push_back(i);
+		}
+	}
+	if (_adminQueue.empty()) {
+		log(u"没有需要补采管理员的群"_q);
+		publish();
+		return;
+	}
+	if (_running && !_adminOnly) {
+		log(u"已加入补采队列，共 %1 个群"_q.arg(_adminQueue.size()));
+		publish();
+		return;
+	}
+	const auto healthy = healthyAccounts();
+	if (healthy.empty()) {
+		log(u"没有可用账号来补采管理员"_q);
+		_adminQueue.clear();
+		publish();
+		return;
+	}
+	_adminOnly = true;
+	_running = true;
+	_paused = false;
+	_startedAt = crl::now();
+	_progress = Progress();
+	_progress.headline = u"补采管理员/机器人"_q;
+	log(u"开始补采 %1 个群"_q.arg(_adminQueue.size()));
+	auto *account = accountFor(_settings.accounts.workingUserId);
+	if (!account || failed(account->session().userId().bare)) {
+		account = healthy.front().get();
+	}
+	switchTo(account, Phase::FetchAdmin);
+}
+
+void Service::start(
+		not_null<Window::SessionController*> controller,
+		const QString &keywords) {
+	if (_running) {
+		log(u"任务已经在运行"_q);
+		publish();
+		return;
+	}
+	_controller = controller;
+	_keywords = KeywordsFrom(keywords);
+	_bots.clear();
+	for (const auto &bot : _settings.bots) {
+		if (bot.enabled && !CleanUsername(bot.username).isEmpty()) {
+			auto copy = bot;
+			copy.username = CleanUsername(bot.username);
+			_bots.push_back(std::move(copy));
+		}
+	}
+	_categories.clear();
+	for (const auto category : AllCategories()) {
+		if (_settings.categories[int(category)]) {
+			_categories.push_back(category);
+		}
+	}
+	if (_keywords.isEmpty()) {
+		log(u"请先输入关键词"_q);
+		publish();
+		return;
+	}
+	if (_bots.empty()) {
+		log(u"请至少启用一个有用户名的搜索机器人"_q);
+		publish();
+		return;
+	}
+	if (_categories.empty()) {
+		log(u"请至少勾选一种结果类型"_q);
+		publish();
+		return;
+	}
+	if (!_settings.accounts.workingUserId) {
+		_settings.accounts.workingUserId = controller->session().userId().bare;
+		SaveSettings(_settings);
+	}
+	const auto healthy = healthyAccounts();
+	if (healthy.empty()) {
+		_paused = true;
+		_running = true;
+		_progress.waitingAccounts = true;
+		_progress.headline = u"没有可用的工作号或备用号"_q;
+		log(_progress.headline);
+		notice(
+			_settings.notify.onExhausted,
+			nullptr,
+			u"【搜索采集】没有可用账号，任务未开始");
+		publish();
+		return;
+	}
+	_running = true;
+	_paused = false;
+	_adminOnly = false;
+	_botIndex = 0;
+	_keywordIndex = 0;
+	_categoryIndex = 0;
+	_page = 0;
+	_botsQueried = 0;
+	_startedAt = crl::now();
+	_progress = Progress();
+	_progress.headline = u"开始搜索"_q;
+	log(u"任务开始，关键词 %1 个，机器人 %2 个，分类 %3 个"_q
+		.arg(_keywords.size())
+		.arg(_bots.size())
+		.arg(_categories.size()));
+	auto *account = accountFor(_settings.accounts.workingUserId);
+	if (!account
+		|| !account->sessionExists()
+		|| account->session().frozen()
+		|| failed(account->session().userId().bare)) {
+		account = healthy.front().get();
+	}
+	switchTo(account, Phase::ResolveBot);
+}
+
+void Service::pause() {
+	if (!_running || _paused) {
+		return;
+	}
+	_paused = true;
+	_progress.paused = true;
+	_timer.cancel();
+	_quiet.cancel();
+	_progress.headline = u"已暂停"_q;
+	log(u"已暂停"_q);
+	publish();
+}
+
+void Service::resume() {
+	if (!_running) {
+		return;
+	}
+	_paused = false;
+	_progress.paused = false;
+	_progress.waitingAccounts = false;
+	log(u"继续任务"_q);
+	if (!_bind) {
+		const auto healthy = healthyAccounts();
+		if (healthy.empty()) {
+			_paused = true;
+			_progress.waitingAccounts = true;
+			log(u"仍然没有可用账号"_q);
+			publish();
+			return;
+		}
+		switchTo(healthy.front(), _adminOnly
+			? Phase::FetchAdmin
+			: Phase::ResolveBot);
+		return;
+	}
+	enter(_phase == Phase::Idle ? Phase::ResolveBot : _phase);
+}
+
+void Service::stop() {
+	_running = false;
+	_paused = false;
+	_adminOnly = false;
+	_failoverQueued = false;
+	_timer.cancel();
+	_quiet.cancel();
+	if (_bind && _requestId) {
+		_bind->api.request(base::take(_requestId)).cancel();
+	}
+	_adminQueue.clear();
+	_progress.running = false;
+	_progress.paused = false;
+	_progress.headline = u"已停止"_q;
+	log(u"已停止"_q);
+	SaveResults(_results);
+	publish();
+}
+
+void Service::finishRun(bool completed) {
+	_running = false;
+	_paused = false;
+	_adminOnly = false;
+	_progress.running = false;
+	_progress.headline = completed ? u"任务完成"_q : u"已停止"_q;
+	const auto elapsed = ElapsedText(_startedAt);
+	log(u"任务完成，采集 %1 条，去重后 %2 条，用时 %3"_q
+		.arg(_progress.collected)
+		.arg(_progress.kept)
+		.arg(elapsed));
+	SaveResults(_results);
+	if (completed) {
+		notice(
+			_settings.notify.onFinished,
+			_bind ? static_cast<Main::Session*>(_bind->session) : nullptr,
+			u"【搜索采集】任务完成\n关键词：%1 个\n机器人：%2 个\n采集：%3 条，去重后 %4 条\n用时：%5"_q
+				.arg(_keywords.size())
+				.arg(_botsQueried)
+				.arg(_progress.collected)
+				.arg(_progress.kept)
+				.arg(elapsed));
+	}
+	publish();
+}
+
+void Service::sendTest(Fn<void(bool, const QString &)> done) {
+	Main::Session *session = nullptr;
+	if (const auto healthy = healthyAccounts(); !healthy.empty()) {
+		session = &healthy.front()->session();
+	} else if (_controller) {
+		session = &_controller->session();
+	}
+	_notifier.send(
+		_settings,
+		session,
+		u"【搜索采集】测试通知\n通知频道已接通。冻结切号、备用号用尽和任务完成提醒会发到这里。"_q,
+		std::move(done));
+}
+
+} // namespace Ayu::SearchCollect

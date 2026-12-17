@@ -257,6 +257,20 @@ set(ayugram_files
         ayu/features/filters/filters_cache_controller.h
         ayu/features/filters/filters_utils.cpp
         ayu/features/filters/filters_utils.h
+        ayu/features/search_collector/collector_types.cpp
+        ayu/features/search_collector/collector_types.h
+        ayu/features/search_collector/collector_parser.cpp
+        ayu/features/search_collector/collector_parser.h
+        ayu/features/search_collector/collector_storage.cpp
+        ayu/features/search_collector/collector_storage.h
+        ayu/features/search_collector/collector_export.cpp
+        ayu/features/search_collector/collector_export.h
+        ayu/features/search_collector/collector_notify.cpp
+        ayu/features/search_collector/collector_notify.h
+        ayu/features/search_collector/collector_service.cpp
+        ayu/features/search_collector/collector_service.h
+        ayu/features/search_collector/collector_section.cpp
+        ayu/features/search_collector/collector_section.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h
