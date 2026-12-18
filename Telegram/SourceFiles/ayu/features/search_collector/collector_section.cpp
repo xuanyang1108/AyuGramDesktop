@@ -9,6 +9,8 @@
 #include "ayu/features/search_collector/collector_export.h"
 #include "ayu/features/search_collector/collector_service.h"
 #include "core/file_utilities.h"
+#include "data/data_user.h"
+#include "ui/layers/layer_widget.h"
 #include "main/main_session.h"
 #include "ui/painter.h"
 #include "window/section_memento.h"
@@ -679,7 +681,10 @@ QWidget *Panel::buildResults() {
 				if (path.isEmpty()) {
 					return;
 				}
-				WriteExportFile(path, asXlsx ? BuildXlsx(rows) : BuildCsv(rows));
+const auto bytes = asXlsx ? BuildXlsx(rows) : BuildCsv(rows);
+				if (!WriteExportFile(path, bytes)) {
+					return;
+				}
 			});
 	};
 	excel->connect(excel, &QPushButton::clicked, this, [=](bool) { saveAs(true); });
@@ -1141,7 +1146,14 @@ void Panel::refresh() {
 	}
 	if (_log && int(progress.log.size()) != _logCount) {
 		_logCount = int(progress.log.size());
-		_log->setPlainText(progress.log.join(u'\n'));
+		auto logText = QString();
+		for (const auto &line : progress.log) {
+			if (!logText.isEmpty()) {
+				logText += u'\n';
+			}
+			logText += line;
+		}
+		_log->setPlainText(logText);
 		_log->moveCursor(QTextCursor::End);
 	}
 	if (_botStates) {

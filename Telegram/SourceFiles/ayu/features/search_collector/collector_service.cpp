@@ -104,8 +104,8 @@ struct Failure {
 	return username;
 }
 
-[[nodiscard]] QStringList KeywordsFrom(const QString &text) {
-	auto result = QStringList();
+[[nodiscard]] std::vector<QString> KeywordsFrom(const QString &text) {
+	auto result = std::vector<QString>();
 	for (auto line : text.split(u'\n')) {
 		line = line.trimmed();
 		if (!line.isEmpty()) {
@@ -732,7 +732,7 @@ void Service::switchTo(not_null<Main::Account*> account, Phase next) {
 		ShowPanel(controller, 1, false);
 		enter(next);
 	}, _switchLifetime);
-	Core::App().showAccount(account);
+	window->showAccount(account);
 }
 
 void Service::enter(Phase phase) {
@@ -1644,7 +1644,7 @@ void Service::start(
 			_categories.push_back(category);
 		}
 	}
-	if (_keywords.isEmpty()) {
+	if (_keywords.empty()) {
 		log(u"请先输入关键词"_q);
 		publish();
 		return;
@@ -1673,7 +1673,7 @@ void Service::start(
 		notice(
 			_settings.notify.onExhausted,
 			nullptr,
-			u"【搜索采集】没有可用账号，任务未开始");
+			u"【搜索采集】没有可用账号，任务未开始"_q);
 		publish();
 		return;
 	}
