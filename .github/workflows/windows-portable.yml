@@ -1,6 +1,7 @@
 # Unsigned portable Windows build for this fork.
 # It does not create a GitHub Release.
 # A push to the search-collector branch starts a build. Manual dispatch still works.
+# The 2026-12-18 run was cancelled while compiling, so this push starts it again.
 # API credentials come from docs/api_credentials.md. A repository secret is
 # used only when it is already a bare numeric api_id and a 32-hex api_hash.
 
