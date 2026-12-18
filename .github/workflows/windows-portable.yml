@@ -115,9 +115,9 @@ jobs:
             echo vcvars 14.44 failed. AyuGram's Windows instructions require MSVC 14.44 from docs/building-win.md.
             exit /b 1
           )
-          rem One compiler, one file at a time. A long run can still
-          rem exhaust the compiler heap (C1060, C1076, C3859). The next
-          rem attempt continues from the object files that already built.
+          rem One compiler, one file at a time. A heap error used to
+          rem leave cl.exe running until the six-hour job limit. The
+          rem compile script stops that attempt and resumes the rest.
           set PreferredToolArchitecture=x64
           rem Qt's parallel install has died on this runner with no error,
           rem after flooding the log. Keep that output in a file.
@@ -136,24 +136,8 @@ jobs:
           call configure.bat x64 -C "%TDESKTOP_API_CACHE%"
           if errorlevel 1 exit /b 1
           set "_CL_=/MP1 /FS /Zm200"
-          set "BUILD_OK=0"
-          for /L %%R in (1,1,3) do (
-            if "!BUILD_OK!"=="0" (
-              echo Starting compile attempt %%R
-              if exist ..\out (
-                cmake --build ..\out --config Release --target Telegram -- /m:1 /nodeReuse:false
-              ) else (
-                cmake --build out --config Release --target Telegram -- /m:1 /nodeReuse:false
-              )
-              if errorlevel 1 (
-                echo Compile attempt %%R stopped. Retrying files that did not finish.
-                ping -n 16 127.0.0.1 >nul
-              ) else (
-                set "BUILD_OK=1"
-              )
-            )
-          )
-          if not "!BUILD_OK!"=="1" exit /b 1
+          powershell -NoProfile -ExecutionPolicy Bypass -File "%GITHUB_WORKSPACE%\tdesktop\.github\scripts\windows-portable-compile.ps1"
+          if errorlevel 1 exit /b 1
 
       - name: Pack portable folder
         shell: pwsh
