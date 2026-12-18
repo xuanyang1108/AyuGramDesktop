@@ -17,10 +17,13 @@
 #include "main/main_session.h"
 
 #include <QtCore/QUrlQuery>
+#include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
 namespace Ayu::SearchCollect {
+
+Notifier::Notifier() = default;
 
 Notifier::~Notifier() = default;
 

@@ -93,11 +93,16 @@ public:
 		not_null<Main::Session*> session,
 		Fn<void(not_null<PeerData*>)> chosen)
 	: ChatsListBoxController(session)
+	, _session(session)
 	, _chosen(std::move(chosen)) {
 	}
 
 	void rowClicked(not_null<PeerListRow*> row) override {
 		_chosen(row->peer());
+	}
+
+	[[nodiscard]] Main::Session &session() const override {
+		return *_session;
 	}
 
 protected:
@@ -121,6 +126,7 @@ protected:
 	}
 
 private:
+	const not_null<Main::Session*> _session;
 	Fn<void(not_null<PeerData*>)> _chosen;
 
 };
@@ -131,6 +137,7 @@ public:
 		not_null<Main::Session*> session,
 		not_null<Ayu::PrivateForward::Controller*> forwarder)
 	: ChatsListBoxController(session)
+	, _session(session)
 	, _forwarder(forwarder) {
 	}
 
@@ -138,6 +145,10 @@ public:
 		_forwarder->toggleExcluded(std::int64_t(row->peer()->id.value));
 		refreshStatus(row);
 		delegate()->peerListUpdateRow(row);
+	}
+
+	[[nodiscard]] Main::Session &session() const override {
+		return *_session;
 	}
 
 protected:
@@ -168,6 +179,7 @@ private:
 		row->setCustomStatus(on ? u"已排除"_q : QString());
 	}
 
+	const not_null<Main::Session*> _session;
 	const not_null<Ayu::PrivateForward::Controller*> _forwarder;
 
 };

@@ -1385,7 +1385,7 @@ void Controller::sendFront() {
 		sendForward(target, job);
 		return;
 	}
-	sendCopy(job.kind == JobKind::Relay ? nullptr : target.get(), job);
+	sendCopy(job.kind == JobKind::Relay ? nullptr : target, job);
 }
 
 void Controller::dropFront() {

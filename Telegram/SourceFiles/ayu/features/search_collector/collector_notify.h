@@ -19,6 +19,7 @@ namespace Ayu::SearchCollect {
 
 class Notifier final : public base::has_weak_ptr {
 public:
+	Notifier();
 	~Notifier();
 
 	void send(
