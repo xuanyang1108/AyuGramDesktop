@@ -763,7 +763,7 @@ Widget::Widget(
 	}
 
 	_collectSearch->setClickedCallback([=] {
-		Ayu::SearchCollect::ShowPanel(controller());
+		Ayu::SearchCollect::ShowPanel(controller);
 	});
 	_collectSearch->setBrushOverride(QBrush(QColor(0x1f, 0x6e, 0x43)));
 	_collectSearch->setTextFgOverride(QColor(0xff, 0xff, 0xff));

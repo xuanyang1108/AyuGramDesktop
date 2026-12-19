@@ -212,7 +212,7 @@ struct LineSpan {
 		return QString();
 	}
 	auto size = 1;
-	if (text[0].isHighSurrogate() && text.size() > 1) {
+	if (text.at(0).isHighSurrogate() && text.size() > 1) {
 		size = 2;
 	}
 	return text.left(size);
