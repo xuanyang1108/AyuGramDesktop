@@ -765,6 +765,8 @@ Widget::Widget(
 	_collectSearch->setClickedCallback([=] {
 		Ayu::SearchCollect::ShowPanel(controller());
 	});
+	_collectSearch->setBrushOverride(QBrush(QColor(0x1f, 0x6e, 0x43)));
+	_collectSearch->setTextFgOverride(QColor(0xff, 0xff, 0xff));
 	_collectSearch->setAccessibleName(u"搜索采集"_q);
 
 	_searchForNarrowLayout->setAccessibleName(tr::lng_dlg_filter(tr::now));

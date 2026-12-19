@@ -9,7 +9,6 @@
 
 using "ui/basic.style";
 using "ui/colors.palette";
-using "ayu/ui/ayu_collector.palette";
 using "ui/widgets/widgets.style";
 using "info/info.style";
 using "settings/settings.style";
@@ -128,10 +127,6 @@ ayuServiceTimeBadgeLastLineWidthAdd: 9px;
 
 collectSearchSkip: 6px;
 collectSearchButton: RoundButton(defaultActiveButton) {
-	textFg: collectSearchFg;
-	textFgOver: collectSearchFg;
-	textBg: collectSearchBg;
-	textBgOver: collectSearchBgOver;
 	height: 28px;
 	radius: 14px;
 	textTop: 5px;
