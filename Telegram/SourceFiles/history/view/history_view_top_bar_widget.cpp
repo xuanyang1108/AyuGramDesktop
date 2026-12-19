@@ -175,7 +175,6 @@ TopBarWidget::TopBarWidget(
 	_menuToggle->addClickHandler([=](auto) { showPeerMenu(); });
 	_menuToggle->setAcceptBoth(true, true);
 	_infoToggle->setClickedCallback([=] { toggleInfoSection(); });
-
 	_recentActions->setClickedCallback([=]
 	{
 		const auto channel = _activeChat.key.peer()->asChannel();

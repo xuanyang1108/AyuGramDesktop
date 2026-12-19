@@ -124,3 +124,14 @@ ayuServiceTimeBadgeVerticalPadding: 2px;
 ayuServiceTimeBadgeGap: 8px;
 ayuServiceTimeBadgeTrailingInset: 3px;
 ayuServiceTimeBadgeLastLineWidthAdd: 9px;
+
+collectSearchSkip: 6px;
+collectSearchButton: RoundButton(defaultActiveButton) {
+	height: 28px;
+	radius: 14px;
+	textTop: 5px;
+	padding: margins(10px, 0px, 10px, 0px);
+	style: TextStyle(semiboldTextStyle) {
+		font: font(13px semibold);
+	}
+}

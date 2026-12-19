@@ -105,6 +105,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/features/forward/ayu_forward.h"
+#include "ayu/features/search_collector/collector_section.h"
 
 
 namespace {
@@ -3023,9 +3024,11 @@ void MainWidget::updateThirdColumnToCurrentChat(
 		&& settings.tabbedSelectorSectionEnabled()
 		&& key) {
 		if (!canWrite) {
-			switchInfoFast();
-			settings.setTabbedSelectorSectionEnabled(true);
-			settings.setTabbedReplacedWithInfo(true);
+			if (!Ayu::SearchCollect::IsPanel(_thirdSection.data())) {
+				switchInfoFast();
+				settings.setTabbedSelectorSectionEnabled(true);
+				settings.setTabbedReplacedWithInfo(true);
+			}
 		} else if (settings.tabbedReplacedWithInfo()
 			&& key.thread()
 			&& switchTabbedFast(key.thread())) {
@@ -3034,13 +3037,15 @@ void MainWidget::updateThirdColumnToCurrentChat(
 	} else {
 		settings.setTabbedReplacedWithInfo(false);
 		if (!key) {
-			if (_thirdSection) {
+			if (_thirdSection
+				&& !Ayu::SearchCollect::IsPanel(_thirdSection.data())) {
 				destroyThirdSection();
 				_thirdShadow.destroy();
 				updateControlsGeometry();
 			}
 		} else if (isThreeColumn()
-			&& settings.thirdSectionInfoEnabled()) {
+			&& settings.thirdSectionInfoEnabled()
+			&& !Ayu::SearchCollect::IsPanel(_thirdSection.data())) {
 			switchInfoFast();
 		}
 	}

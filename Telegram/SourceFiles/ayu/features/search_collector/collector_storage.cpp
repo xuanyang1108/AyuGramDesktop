@@ -1,0 +1,285 @@
+// This is the source code of AyuGram for Desktop.
+//
+// We do not and cannot prevent the use of our code,
+// but be respectful and credit the original author.
+//
+// Copyright @Radolyn, 2026
+#include "ayu/features/search_collector/collector_storage.h"
+
+#include "ayu/libs/json.hpp"
+#include "ayu/libs/json_ext.hpp"
+
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+
+namespace Ayu::SearchCollect {
+namespace {
+
+using Json = nlohmann::json;
+
+[[nodiscard]] QString ConfigPath() {
+	return StorageDir() + u"/config.json"_q;
+}
+
+[[nodiscard]] QString ResultsPath() {
+	return StorageDir() + u"/results.json"_q;
+}
+
+bool WriteJson(const QString &path, const Json &json) {
+	QDir().mkpath(StorageDir());
+	auto file = QFile(path);
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		return false;
+	}
+	const auto bytes = QByteArray::fromStdString(json.dump(2));
+	return file.write(bytes) == bytes.size();
+}
+
+[[nodiscard]] Json ReadJson(const QString &path) {
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return Json::object();
+	}
+	try {
+		return Json::parse(file.readAll().toStdString());
+	} catch (...) {
+		return Json::object();
+	}
+}
+
+[[nodiscard]] std::vector<uint64> ReadIds(const Json &json, const char *key) {
+	auto result = std::vector<uint64>();
+	if (!json.contains(key) || !json[key].is_array()) {
+		return result;
+	}
+	for (const auto &item : json[key]) {
+		if (item.is_number_unsigned() || item.is_number_integer()) {
+			result.push_back(item.get<uint64>());
+		}
+	}
+	return result;
+}
+
+} // namespace
+
+QString StorageDir() {
+	return cWorkingDir() + u"tdata/ayu_search_collector"_q;
+}
+
+Settings LoadSettings() {
+	auto result = DefaultSettings();
+	const auto json = ReadJson(ConfigPath());
+	if (!json.is_object() || json.empty()) {
+		return result;
+	}
+	try {
+	if (json.contains("bots") && json["bots"].is_array()) {
+		auto bots = std::vector<BotEntry>();
+		for (const auto &item : json["bots"]) {
+			if (!item.is_object()) {
+				continue;
+			}
+			auto bot = BotEntry();
+			bot.username = QString::fromStdString(
+				item.value("username", std::string()));
+			bot.title = QString::fromStdString(
+				item.value("title", std::string()));
+			bot.enabled = item.value("enabled", false);
+			bots.push_back(std::move(bot));
+		}
+		if (!bots.empty()) {
+			result.bots = std::move(bots);
+		}
+	}
+	for (auto &bot : result.bots) {
+		if (bot.title == u"海搜"_q && bot.username.isEmpty()) {
+			bot.username = u"haisou"_q;
+		}
+	}
+	result.maxPages = json.value("maxPages", result.maxPages);
+	result.stopWhenNoNext = json.value(
+		"stopWhenNoNext",
+		result.stopWhenNoNext);
+	result.clickNext = json.value("clickNext", result.clickNext);
+	result.autoPage = json.value("autoPage", result.autoPage);
+	result.pageDelayMin = json.value("pageDelayMin", result.pageDelayMin);
+	result.pageDelayMax = json.value("pageDelayMax", result.pageDelayMax);
+	result.switchDelayMin = json.value(
+		"switchDelayMin",
+		json.value("botDelayMin", result.switchDelayMin));
+	result.switchDelayMax = json.value(
+		"switchDelayMax",
+		json.value("botDelayMax", result.switchDelayMax));
+	result.adminDelayMin = json.value("adminDelayMin", result.adminDelayMin);
+	result.adminDelayMax = json.value("adminDelayMax", result.adminDelayMax);
+	result.collectAdmins = json.value("collectAdmins", result.collectAdmins);
+	result.respectFloodWait = json.value(
+		"respectFloodWait",
+		result.respectFloodWait);
+	result.dedupeByLink = json.value("dedupeByLink", result.dedupeByLink);
+	result.filterAds = json.value("filterAds", result.filterAds);
+	if (json.contains("categories") && json["categories"].is_object()) {
+		const auto &categories = json["categories"];
+		for (auto i = 0; i < kCategoryCount; ++i) {
+			const auto key = CategoryKey(AllCategories()[i]).toStdString();
+			result.categories[i] = categories.value(
+				key,
+				result.categories[i]);
+		}
+	}
+	const auto accounts = json.contains("accounts")
+		? json["accounts"]
+		: Json::object();
+	result.accounts.workingUserId = accounts.value(
+		"workingUserId",
+		uint64(0));
+	result.accounts.backupOrder = ReadIds(accounts, "backupOrder");
+	result.accounts.disabled = ReadIds(accounts, "disabled");
+	result.accounts.floodFailoverSeconds = accounts.value(
+		"floodFailoverSeconds",
+		result.accounts.floodFailoverSeconds);
+	if (accounts.contains("failed") && accounts["failed"].is_array()) {
+		for (const auto &item : accounts["failed"]) {
+			if (!item.is_object()) {
+				continue;
+			}
+			result.accounts.failed.push_back({
+				item.value("userId", uint64(0)),
+				QString::fromStdString(item.value("reason", std::string())),
+			});
+		}
+	}
+	if (json.contains("notify") && json["notify"].is_object()) {
+		const auto &notify = json["notify"];
+		result.notify.enabled = notify.value("enabled", false);
+		result.notify.target = QString::fromStdString(
+			notify.value("target", std::string()));
+		result.notify.botToken = QString::fromStdString(
+			notify.value("botToken", std::string()));
+		result.notify.onFailover = notify.value("onFailover", true);
+		result.notify.onExhausted = notify.value("onExhausted", true);
+		result.notify.onFinished = notify.value("onFinished", true);
+	}
+	} catch (...) {
+		return DefaultSettings();
+	}
+	return result;
+}
+
+void SaveSettings(const Settings &settings) {
+	auto bots = Json::array();
+	for (const auto &bot : settings.bots) {
+		bots.push_back({
+			{ "username", bot.username.toStdString() },
+			{ "title", bot.title.toStdString() },
+			{ "enabled", bot.enabled },
+		});
+	}
+	auto categories = Json::object();
+	for (auto i = 0; i < kCategoryCount; ++i) {
+		categories[CategoryKey(AllCategories()[i]).toStdString()]
+			= settings.categories[i];
+	}
+	auto failed = Json::array();
+	for (const auto &item : settings.accounts.failed) {
+		failed.push_back({
+			{ "userId", item.userId },
+			{ "reason", item.reason.toStdString() },
+		});
+	}
+	const auto json = Json{
+		{ "version", 1 },
+		{ "bots", std::move(bots) },
+		{ "maxPages", settings.maxPages },
+		{ "stopWhenNoNext", settings.stopWhenNoNext },
+		{ "clickNext", settings.clickNext },
+		{ "autoPage", settings.autoPage },
+		{ "pageDelayMin", settings.pageDelayMin },
+		{ "pageDelayMax", settings.pageDelayMax },
+		{ "switchDelayMin", settings.switchDelayMin },
+		{ "switchDelayMax", settings.switchDelayMax },
+		{ "adminDelayMin", settings.adminDelayMin },
+		{ "adminDelayMax", settings.adminDelayMax },
+		{ "collectAdmins", settings.collectAdmins },
+		{ "respectFloodWait", settings.respectFloodWait },
+		{ "dedupeByLink", settings.dedupeByLink },
+		{ "filterAds", settings.filterAds },
+		{ "categories", std::move(categories) },
+		{ "accounts", {
+			{ "workingUserId", settings.accounts.workingUserId },
+			{ "backupOrder", settings.accounts.backupOrder },
+			{ "disabled", settings.accounts.disabled },
+			{ "floodFailoverSeconds", settings.accounts.floodFailoverSeconds },
+			{ "failed", std::move(failed) },
+		} },
+		{ "notify", {
+			{ "enabled", settings.notify.enabled },
+			{ "target", settings.notify.target.toStdString() },
+			{ "botToken", settings.notify.botToken.toStdString() },
+			{ "onFailover", settings.notify.onFailover },
+			{ "onExhausted", settings.notify.onExhausted },
+			{ "onFinished", settings.notify.onFinished },
+		} },
+	};
+	WriteJson(ConfigPath(), json);
+}
+
+std::vector<ResultRow> LoadResults() {
+	auto result = std::vector<ResultRow>();
+	const auto json = ReadJson(ResultsPath());
+	if (!json.contains("items") || !json["items"].is_array()) {
+		return result;
+	}
+	for (const auto &item : json["items"]) {
+		if (!item.is_object()) {
+			continue;
+		}
+		auto row = ResultRow();
+		row.id = item.value("id", 0);
+		row.bot = QString::fromStdString(item.value("bot", std::string()));
+		row.keyword = QString::fromStdString(
+			item.value("keyword", std::string()));
+		row.name = QString::fromStdString(item.value("name", std::string()));
+		row.link = QString::fromStdString(item.value("link", std::string()));
+		row.members = QString::fromStdString(
+			item.value("members", std::string()));
+		row.admins = QString::fromStdString(
+			item.value("admins", std::string()));
+		row.adminBots = QString::fromStdString(
+			item.value("adminBots", std::string()));
+		row.remark = QString::fromStdString(
+			item.value("remark", std::string()));
+		row.time = QString::fromStdString(item.value("time", std::string()));
+		row.accountId = item.value("accountId", uint64(0));
+		const auto type = CategoryFromKey(QString::fromStdString(
+			item.value("type", std::string("channel"))));
+		row.type = type.value_or(Category::Channel);
+		result.push_back(std::move(row));
+	}
+	return result;
+}
+
+void SaveResults(const std::vector<ResultRow> &results) {
+	auto items = Json::array();
+	for (const auto &row : results) {
+		items.push_back({
+			{ "id", row.id },
+			{ "bot", row.bot.toStdString() },
+			{ "keyword", row.keyword.toStdString() },
+			{ "name", row.name.toStdString() },
+			{ "link", row.link.toStdString() },
+			{ "members", row.members.toStdString() },
+			{ "admins", row.admins.toStdString() },
+			{ "adminBots", row.adminBots.toStdString() },
+			{ "remark", row.remark.toStdString() },
+			{ "type", CategoryKey(row.type).toStdString() },
+			{ "time", row.time.toStdString() },
+			{ "accountId", row.accountId },
+		});
+	}
+	WriteJson(ResultsPath(), Json{
+		{ "items", std::move(items) },
+	});
+}
+
+} // namespace Ayu::SearchCollect
