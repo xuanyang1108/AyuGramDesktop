@@ -92,6 +92,7 @@ struct ResultRow {
 	QString admins;
 	QString adminBots;
 	Category type = Category::Channel;
+	QString remark;
 	QString time;
 	uint64 accountId = 0;
 };

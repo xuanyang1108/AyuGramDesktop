@@ -37,7 +37,8 @@ namespace Ayu::SearchCollect {
 namespace {
 
 constexpr auto kReplyWait = crl::time(45000);
-constexpr auto kSettle = crl::time(900);
+constexpr auto kSettle = crl::time(1800);
+constexpr auto kSettleRetries = 2;
 
 struct Failure {
 	bool fatal = false;
@@ -338,12 +339,56 @@ void Service::onQuiet() {
 		return;
 	}
 	if (_phase == Phase::WaitReply) {
+		if (!searchReplyReady()) {
+			return;
+		}
 		enter(Phase::ClickCategory);
 	} else if (_phase == Phase::WaitCategory) {
 		afterCategorySettle();
 	} else if (_phase == Phase::WaitPage) {
 		afterPageSettle();
 	}
+}
+
+bool Service::searchReplyReady() const {
+	if (!_bind || !_resultId || !_peerId) {
+		return false;
+	}
+	const auto item = _bind->session->data().message(
+		FullMsgId(_peerId, _resultId));
+	if (!item) {
+		return false;
+	}
+	const auto text = item->originalText().text;
+	if (text.contains(u"人机验证"_q) || text.contains(u"请点击下方按钮"_q)) {
+		return false;
+	}
+	const auto buttons = ReadButtons(item);
+	if (!FindCategoryButtons(buttons).empty() || FindNextButton(buttons)) {
+		return true;
+	}
+	for (const auto &line : text.split(u'\n')) {
+		const auto trimmed = line.trimmed();
+		if (trimmed.startsWith(u"📢"_q)
+			|| trimmed.startsWith(u"📣"_q)
+			|| trimmed.startsWith(u"👥"_q)
+			|| trimmed.startsWith(u"👤"_q)
+			|| trimmed.startsWith(u"🎬"_q)
+			|| trimmed.startsWith(u"🎥"_q)
+			|| trimmed.startsWith(u"🖼"_q)
+			|| trimmed.startsWith(u"📷"_q)
+			|| trimmed.startsWith(u"🎧"_q)
+			|| trimmed.startsWith(u"🎵"_q)
+			|| trimmed.startsWith(u"💬"_q)
+			|| trimmed.startsWith(u"📝"_q)
+			|| trimmed.startsWith(u"🤖"_q)
+			|| trimmed.startsWith(u"📁"_q)
+			|| trimmed.startsWith(u"📄"_q)
+			|| trimmed.startsWith(u"🗂"_q)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 int Service::randomDelay(int minSeconds, int maxSeconds) const {
@@ -729,7 +774,7 @@ void Service::switchTo(not_null<Main::Account*> account, Phase next) {
 	}) | rpl::take(1) | rpl::on_next([=](Window::SessionController *controller) {
 		_controller = controller;
 		bindSession(&controller->session());
-		ShowPanel(controller, 1, false);
+		ShowPanel(controller, 1, false, false);
 		enter(next);
 	}, _switchLifetime);
 	window->showAccount(account);
@@ -761,10 +806,9 @@ void Service::enter(Phase phase) {
 	case Phase::WaitCategory:
 	case Phase::WaitPage:
 		arm(kReplyWait, [=] {
-			if ((phase == Phase::WaitReply) && !_resultId) {
-				log(u"等待机器人回复超时，跳过该关键词"_q);
-				_keywordIndex++;
-				finishCategory();
+			if ((phase == Phase::WaitReply) && !searchReplyReady()) {
+				log(u"等待机器人回复超时，换下一个机器人"_q);
+				finishBotKeyword();
 				return;
 			}
 			checkSentFailed();
@@ -840,8 +884,14 @@ void Service::onMessage(not_null<HistoryItem*> item) {
 		if (item->date() + 2 < _sentAt) {
 			return;
 		}
+		const auto text = item->originalText().text;
+		if (text.contains(u"人机验证"_q)
+			|| text.contains(u"请点击下方按钮"_q)) {
+			return;
+		}
 		const auto buttons = ReadButtons(item);
-		const auto useful = !FindCategoryButtons(buttons).empty();
+		const auto useful = !FindCategoryButtons(buttons).empty()
+			|| FindNextButton(buttons).has_value();
 		if (_lockedResult && item->id != _resultId && !useful) {
 			return;
 		}
@@ -858,8 +908,12 @@ void Service::onMessage(not_null<HistoryItem*> item) {
 }
 
 void Service::resolveBot() {
-	if (_botIndex >= int(_bots.size())) {
+	if (_keywordIndex >= int(_keywords.size())) {
 		enter(Phase::Finished);
+		return;
+	}
+	if (_botIndex >= int(_bots.size())) {
+		finishBotKeyword();
 		return;
 	}
 	if (!_bind) {
@@ -875,10 +929,7 @@ void Service::resolveBot() {
 		const auto user = peer->asUser();
 		if (!user || !user->isBot()) {
 			log(u"@%1 不是机器人，跳过"_q.arg(username));
-			_botIndex++;
-			_keywordIndex = 0;
-			_categoryIndex = 0;
-			enter(Phase::ResolveBot);
+			finishBotKeyword();
 			return;
 		}
 		_peerId = peer->id;
@@ -905,8 +956,7 @@ void Service::resolveBot() {
 				adopt(peer);
 			} else {
 				log(u"没有找到 @%1"_q.arg(username));
-				_botIndex++;
-				enter(Phase::ResolveBot);
+				finishBotKeyword();
 			}
 		});
 	}).fail([=](const MTP::Error &error) {
@@ -916,18 +966,12 @@ void Service::resolveBot() {
 }
 
 void Service::sendKeyword() {
-	if (_keywordIndex >= _keywords.size()) {
-		_botIndex++;
-		_keywordIndex = 0;
-		_categoryIndex = 0;
-		dropPeer();
-		const auto seconds = randomDelay(
-			_settings.switchDelayMin,
-			_settings.switchDelayMax);
-		_progress.detail = u"切换机器人将在 %1 秒后"_q.arg(seconds);
-		log(_progress.detail);
-		publish();
-		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ResolveBot); });
+	if (_keywordIndex >= int(_keywords.size())) {
+		enter(Phase::Finished);
+		return;
+	}
+	if (_botIndex >= int(_bots.size())) {
+		finishBotKeyword();
 		return;
 	}
 	if (!_bind || !_peerId) {
@@ -945,6 +989,7 @@ void Service::sendKeyword() {
 		.arg(keyword);
 	_page = 0;
 	_categoryChanged = false;
+	_settleRetries = 0;
 	_resultId = 0;
 	_lockedResult = false;
 	_fingerprint.clear();
@@ -968,22 +1013,18 @@ void Service::sendKeyword() {
 
 void Service::clickCategory() {
 	if (!_bind || !_resultId) {
-		log(u"没有可翻页的回复，跳过该关键词"_q);
-		_keywordIndex++;
-		finishCategory();
+		log(u"没有可翻页的回复，换下一个机器人"_q);
+		finishBotKeyword();
 		return;
 	}
 	if (_categoryIndex >= int(_categories.size())) {
-		_keywordIndex++;
-		_categoryIndex = 0;
-		finishCategory();
+		finishBotKeyword();
 		return;
 	}
 	const auto item = _bind->session->data().message(
 		FullMsgId(_peerId, _resultId));
 	if (!item) {
-		_keywordIndex++;
-		finishCategory();
+		finishBotKeyword();
 		return;
 	}
 	const auto category = _categories[_categoryIndex];
@@ -1003,6 +1044,7 @@ void Service::clickCategory() {
 	}
 	_categoryData = QString::fromUtf8(hit->data);
 	_fingerprint = MessageFingerprint(item);
+	_settleRetries = 0;
 	log(u"点击分类「%1」"_q.arg(CategoryLabel(category)));
 	_requestId = _bind->api.request(MTPmessages_GetBotCallbackAnswer(
 		MTP_flags(MTPmessages_GetBotCallbackAnswer::Flag::f_data),
@@ -1032,6 +1074,12 @@ void Service::afterCategorySettle() {
 	}
 	const auto fingerprint = MessageFingerprint(item);
 	if (fingerprint == _fingerprint && _categoryChanged) {
+		if (_settleRetries < kSettleRetries) {
+			++_settleRetries;
+			log(u"分类结果还没刷新，继续等待"_q);
+			_quiet.callOnce(kSettle);
+			return;
+		}
 		log(u"分类没有刷新，跳过"_q);
 		_categoryIndex++;
 		const auto seconds = randomDelay(
@@ -1040,6 +1088,7 @@ void Service::afterCategorySettle() {
 		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ClickCategory); });
 		return;
 	}
+	_settleRetries = 0;
 	_categoryChanged = _categoryChanged || (fingerprint != _fingerprint);
 	_fingerprint = fingerprint;
 	_page = 1;
@@ -1073,6 +1122,7 @@ void Service::clickNext() {
 		return;
 	}
 	_fingerprint = MessageFingerprint(item);
+	_settleRetries = 0;
 	log(u"点击下一页（第 %1 页）"_q.arg(_page + 1));
 	_requestId = _bind->api.request(MTPmessages_GetBotCallbackAnswer(
 		MTP_flags(MTPmessages_GetBotCallbackAnswer::Flag::f_data),
@@ -1101,6 +1151,12 @@ void Service::afterPageSettle() {
 	}
 	const auto fingerprint = MessageFingerprint(item);
 	if (fingerprint == _fingerprint) {
+		if (_settleRetries < kSettleRetries) {
+			++_settleRetries;
+			log(u"下一页还没刷新，继续等待"_q);
+			_quiet.callOnce(kSettle);
+			return;
+		}
 		log(u"内容没有变化，停止该分类"_q);
 		_categoryIndex++;
 		const auto seconds = randomDelay(
@@ -1109,6 +1165,7 @@ void Service::afterPageSettle() {
 		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ClickCategory); });
 		return;
 	}
+	_settleRetries = 0;
 	_fingerprint = fingerprint;
 	++_page;
 	collectPage(false);
@@ -1131,9 +1188,28 @@ void Service::collectPage(bool fromCategory) {
 		_settings.filterAds);
 	auto added = 0;
 	for (const auto &row : rows) {
+		const auto rowCategory = row.category.value_or(category);
+		if (row.remark.isEmpty()
+			&& row.category
+			&& !_settings.categories[int(*row.category)]) {
+			continue;
+		}
+		if (row.remark.isEmpty()
+			&& row.category
+			&& *row.category != category) {
+			continue;
+		}
 		++_progress.collected;
 		const auto key = NormalizeLink(row.link);
 		if (_settings.dedupeByLink && _links.contains(key)) {
+			if (!row.remark.isEmpty()) {
+				for (auto &stored : _results) {
+					if (NormalizeLink(stored.link) == key
+						&& stored.remark.isEmpty()) {
+						stored.remark = row.remark;
+					}
+				}
+			}
 			++_progress.skippedDupes;
 			continue;
 		}
@@ -1145,12 +1221,13 @@ void Service::collectPage(bool fromCategory) {
 		stored.name = row.name;
 		stored.link = key;
 		stored.members = row.members;
-		stored.type = category;
+		stored.type = rowCategory;
+		stored.remark = row.remark;
 		stored.time = QDateTime::currentDateTime().toString(u"HH:mm:ss"_q);
 		stored.accountId = _activeUserId;
 		_results.push_back(std::move(stored));
 		++_progress.kept;
-		++_progress.byType[int(category)];
+		++_progress.byType[int(rowCategory)];
 		++added;
 	}
 	SaveResults(_results);
@@ -1193,12 +1270,9 @@ void Service::collectPage(bool fromCategory) {
 	}
 	publish();
 	arm(crl::time(delaySeconds) * 1000, [=] {
-		if (next == Phase::ClickCategory && _categoryIndex >= int(_categories.size())) {
-			_keywordIndex++;
-			_categoryIndex = 0;
-			_resultId = 0;
-			_lockedResult = false;
-			enter(Phase::SendKeyword);
+		if (next == Phase::ClickCategory
+			&& _categoryIndex >= int(_categories.size())) {
+			finishBotKeyword();
 			return;
 		}
 		enter(next);
@@ -1209,24 +1283,39 @@ void Service::finishCategory() {
 	_resultId = 0;
 	_lockedResult = false;
 	if (_categoryIndex >= int(_categories.size())) {
-		_keywordIndex++;
-		_categoryIndex = 0;
+		finishBotKeyword();
+		return;
 	}
-	if (_keywordIndex >= _keywords.size()) {
-		_botIndex++;
-		_keywordIndex = 0;
-		dropPeer();
-		if (_botIndex >= int(_bots.size())) {
-			enter(Phase::Finished);
-			return;
-		}
+	enter(Phase::ClickCategory);
+}
+
+void Service::finishBotKeyword() {
+	dropPeer();
+	_categoryIndex = 0;
+	_page = 0;
+	++_botIndex;
+	if (_botIndex < int(_bots.size())) {
 		const auto seconds = randomDelay(
 			_settings.switchDelayMin,
 			_settings.switchDelayMax);
+		_progress.detail = u"切换机器人将在 %1 秒后"_q.arg(seconds);
+		log(_progress.detail);
+		publish();
 		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ResolveBot); });
 		return;
 	}
-	enter(Phase::SendKeyword);
+	++_keywordIndex;
+	_botIndex = 0;
+	if (_keywordIndex >= int(_keywords.size())) {
+		enter(Phase::Finished);
+		return;
+	}
+	log(u"关键词「%1」已完成，开始下一个关键词"_q.arg(
+		_keywords[_keywordIndex - 1]));
+	const auto seconds = randomDelay(
+		_settings.switchDelayMin,
+		_settings.switchDelayMax);
+	arm(crl::time(seconds) * 1000, [=] { enter(Phase::ResolveBot); });
 }
 
 void Service::enqueueAdmins(int fromIndex) {
@@ -1528,10 +1617,7 @@ void Service::continueAfterAdmins() {
 	_afterAdmins = Phase::Idle;
 	if (next == Phase::ClickCategory
 		&& _categoryIndex >= int(_categories.size())) {
-		_keywordIndex++;
-		_categoryIndex = 0;
-		_resultId = 0;
-		enter(Phase::SendKeyword);
+		finishBotKeyword();
 		return;
 	}
 	if (next == Phase::Idle || next == Phase::Finished) {
@@ -1565,8 +1651,7 @@ void Service::handleApiFail(const QString &type, Phase retry) {
 	}
 	if (retry == Phase::ResolveBot) {
 		log(u"解析失败：%1，跳过该机器人"_q.arg(type));
-		_botIndex++;
-		enter(Phase::ResolveBot);
+		finishBotKeyword();
 		return;
 	}
 	if (retry == Phase::FetchAdmin && !_adminQueue.empty()) {

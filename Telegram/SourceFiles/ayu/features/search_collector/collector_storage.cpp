@@ -91,6 +91,11 @@ Settings LoadSettings() {
 			result.bots = std::move(bots);
 		}
 	}
+	for (auto &bot : result.bots) {
+		if (bot.title == u"海搜"_q && bot.username.isEmpty()) {
+			bot.username = u"haisou"_q;
+		}
+	}
 	result.maxPages = json.value("maxPages", result.maxPages);
 	result.stopWhenNoNext = json.value(
 		"stopWhenNoNext",
@@ -242,6 +247,8 @@ std::vector<ResultRow> LoadResults() {
 			item.value("admins", std::string()));
 		row.adminBots = QString::fromStdString(
 			item.value("adminBots", std::string()));
+		row.remark = QString::fromStdString(
+			item.value("remark", std::string()));
 		row.time = QString::fromStdString(item.value("time", std::string()));
 		row.accountId = item.value("accountId", uint64(0));
 		const auto type = CategoryFromKey(QString::fromStdString(
@@ -264,6 +271,7 @@ void SaveResults(const std::vector<ResultRow> &results) {
 			{ "members", row.members.toStdString() },
 			{ "admins", row.admins.toStdString() },
 			{ "adminBots", row.adminBots.toStdString() },
+			{ "remark", row.remark.toStdString() },
 			{ "type", CategoryKey(row.type).toStdString() },
 			{ "time", row.time.toStdString() },
 			{ "accountId", row.accountId },

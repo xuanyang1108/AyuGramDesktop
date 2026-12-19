@@ -111,6 +111,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
+#include "ayu/features/search_collector/collector_section.h"
+#include "styles/style_ayu_styles.h"
 #include "base/platform/base_platform_haptic.h"
 
 
@@ -472,6 +474,10 @@ Widget::Widget(
 })
 , _searchForNarrowLayout(_searchControls, st::dialogsSearchForNarrowFilters)
 , _search(_searchControls, st::dialogsFilter, tr::lng_dlg_filter())
+, _collectSearch(
+	_searchControls,
+	rpl::single(u"🔍 采集"_q),
+	st::collectSearchButton)
 , _chooseFromUser(
 	_searchControls,
 	object_ptr<Ui::IconButton>(this, st::dialogsSearchFrom))
@@ -755,6 +761,11 @@ Widget::Widget(
 	if (_stories) {
 		setupStories();
 	}
+
+	_collectSearch->setClickedCallback([=] {
+		Ayu::SearchCollect::ShowPanel(controller());
+	});
+	_collectSearch->setAccessibleName(u"搜索采集"_q);
 
 	_searchForNarrowLayout->setAccessibleName(tr::lng_dlg_filter(tr::now));
 	_searchForNarrowLayout->setClickedCallback([=] {
@@ -4123,6 +4134,9 @@ void Widget::openChildList(
 		update();
 		_inner->update();
 		_search->setVisible(value < 1.);
+		if (_collectSearch) {
+			_collectSearch->setVisible(value < 1.);
+		}
 		if (!value && _childListShadow.get() != shadow) {
 			delete shadow;
 		}
@@ -4660,9 +4674,12 @@ void Widget::updateControlsGeometry() {
 		+ st::dialogsFilterPadding.x();
 	const auto filterRight = st::dialogsFilterSkip
 		+ st::dialogsFilterPadding.x();
-	const auto filterWidth = std::max(ratiow, smallw)
-		- filterLeft
-		- filterRight;
+	const auto collectWidth = (_collectSearch && _layout != Layout::Child)
+		? (_collectSearch->width() + st::collectSearchSkip)
+		: 0;
+	const auto filterWidth = std::max(
+		0,
+		std::max(ratiow, smallw) - filterLeft - filterRight - collectWidth);
 	const auto filterAreaHeight = st::topBarHeight;
 	_searchControls->setGeometry(0, filterAreaTop, ratiow, filterAreaHeight);
 	if (_subsectionTopBar) {
@@ -4679,6 +4696,17 @@ void Widget::updateControlsGeometry() {
 		filterTop,
 		filterWidth,
 		_search->height());
+	if (_collectSearch) {
+		const auto collectVisible = (_layout != Layout::Child)
+			&& (narrowRatio < 1.)
+			&& _search->isVisible();
+		_collectSearch->setVisible(collectVisible);
+		if (collectVisible) {
+			_collectSearch->moveToLeft(
+				filterLeft + filterWidth + st::collectSearchSkip,
+				filterTop + (_search->height() - _collectSearch->height()) / 2);
+		}
+	}
 
 	auto mainMenuLeft = anim::interpolate(
 		st::dialogsFilterPadding.x(),

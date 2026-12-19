@@ -131,6 +131,8 @@ private:
 	void afterPageSettle();
 	void collectPage(bool fromCategory);
 	void finishCategory();
+	void finishBotKeyword();
+	[[nodiscard]] bool searchReplyReady() const;
 	void finishRun(bool completed);
 	void enqueueAdmins(int fromIndex);
 	void fetchNextAdmin();
@@ -156,6 +158,7 @@ private:
 	bool _failoverQueued = false;
 	bool _lockedResult = false;
 	bool _categoryChanged = false;
+	int _settleRetries = 0;
 	Phase _phase = Phase::Idle;
 	base::weak_ptr<Window::SessionController> _controller;
 	std::unique_ptr<Bind> _bind;

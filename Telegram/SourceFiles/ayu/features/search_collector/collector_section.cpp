@@ -8,6 +8,8 @@
 
 #include "ayu/features/search_collector/collector_export.h"
 #include "ayu/features/search_collector/collector_service.h"
+#include "core/application.h"
+#include "core/core_settings.h"
 #include "core/file_utilities.h"
 #include "data/data_user.h"
 #include "ui/layers/layer_widget.h"
@@ -17,6 +19,7 @@
 #include "window/section_widget.h"
 #include "window/window_session_controller.h"
 
+#include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QTextCursor>
 #include <QtWidgets/QAbstractItemView>
@@ -39,6 +42,9 @@
 
 namespace Ayu::SearchCollect {
 namespace {
+
+class Panel;
+QPointer<Panel> ShownPanel;
 
 constexpr auto kPageSize = 10;
 
@@ -116,6 +122,7 @@ public:
 		int tab,
 		bool wide,
 		Window::Column column);
+	~Panel();
 
 	Dialogs::RowDescriptor activeChat() const override {
 		return {};
@@ -135,6 +142,7 @@ public:
 	}
 
 	void showTab(int tab);
+	void requestClose();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -149,6 +157,7 @@ private:
 	void refresh();
 	void refillTable();
 	void refillAccounts();
+	void refillBotChecks();
 	[[nodiscard]] std::vector<ResultRow> filtered() const;
 
 	const Window::Column _column;
@@ -177,6 +186,9 @@ private:
 	QLabel *_pageLabel = nullptr;
 	QWidget *_accountHost = nullptr;
 	QVBoxLayout *_accountLayout = nullptr;
+	QWidget *_botChecks = nullptr;
+	QVBoxLayout *_botChecksLayout = nullptr;
+	QString _botChecksStamp;
 	int _resultPage = 0;
 	int _tableStamp = -1;
 	int _logCount = 0;
@@ -229,12 +241,19 @@ Panel::Panel(
 	Service::Instance().rememberWindow(controller);
 	Service::Instance().setKeepChatVisible(column == Window::Column::Third);
 	build();
+	ShownPanel = this;
 	Service::Instance().updates(
 	) | rpl::on_next([=] {
 		refresh();
 	}, lifetime());
 	refresh();
 	showTab(_tab);
+}
+
+Panel::~Panel() {
+	if (ShownPanel == this) {
+		ShownPanel = nullptr;
+	}
 }
 
 void Panel::resizeEvent(QResizeEvent *e) {
@@ -251,6 +270,10 @@ void Panel::paintEvent(QPaintEvent *e) {
 	}
 	Painter p(this);
 	p.fillRect(e->rect(), QColor(0xE6, 0xEE, 0xE8));
+}
+
+void Panel::requestClose() {
+	_remove.fire({});
 }
 
 void Panel::showTab(int tab) {
@@ -308,11 +331,7 @@ void Panel::build() {
 	const auto close = new QPushButton(u"关闭"_q, _root);
 	close->setObjectName(u"ghost"_q);
 	close->connect(close, &QPushButton::clicked, this, [=](bool) {
-		if (_column == Window::Column::Third) {
-			_remove.fire({});
-		} else {
-			controller()->showBackFromStack();
-		}
+		ClosePanel(controller());
 	});
 	header->addWidget(close);
 	layout->addLayout(header);
@@ -410,32 +429,12 @@ QWidget *Panel::buildTask() {
 	const auto botCard = MakeCard(host);
 	const auto botLayout = new QVBoxLayout(botCard);
 	botLayout->addWidget(new QLabel(u"搜索机器人"_q, botCard));
-	for (auto i = 0; i < int(settings.bots.size()); ++i) {
-		const auto row = new QHBoxLayout();
-		const auto box = new QCheckBox(botCard);
-		const auto bot = settings.bots[i];
-		const auto title = bot.title.isEmpty() ? bot.username : bot.title;
-		box->setText(bot.username.isEmpty()
-			? (title + u" · 待提供用户名"_q)
-			: (title + u" @"_q + bot.username));
-		box->setChecked(bot.enabled && !bot.username.isEmpty());
-		box->setEnabled(!bot.username.isEmpty());
-		box->connect(box, &QCheckBox::toggled, this, [=](bool checked) {
-			auto &bots = Service::Instance().settings().bots;
-			if (i < int(bots.size())) {
-				bots[i].enabled = checked;
-				Service::Instance().saveSettings();
-			}
-		});
-		row->addWidget(box, 1);
-		if (bot.username == u"kuai"_q) {
-			const auto badge = new QLabel(u"本次测试"_q, botCard);
-			badge->setObjectName(u"badgeWork"_q);
-			row->addWidget(badge);
-		}
-		botLayout->addLayout(row);
-	}
+	_botChecks = new QWidget(botCard);
+	_botChecksLayout = new QVBoxLayout(_botChecks);
+	_botChecksLayout->setContentsMargins(0, 0, 0, 0);
+	botLayout->addWidget(_botChecks);
 	layout->addWidget(botCard);
+	refillBotChecks();
 
 	const auto start = new QPushButton(u"开始搜索"_q, host);
 	start->setObjectName(u"primary"_q);
@@ -562,6 +561,12 @@ std::vector<ResultRow> Panel::filtered() const {
 		if (!keyword.isEmpty() && row.keyword != keyword) {
 			continue;
 		}
+		if (type == -2 && row.remark != u"广告"_q) {
+			continue;
+		}
+		if (type == -3 && row.remark == u"广告"_q) {
+			continue;
+		}
 		if (type >= 0 && int(row.type) != type) {
 			continue;
 		}
@@ -597,6 +602,7 @@ void Panel::refillTable() {
 			row.link,
 			row.members,
 			CategoryLabel(row.type),
+			row.remark,
 			row.admins,
 			row.adminBots,
 			row.time,
@@ -628,6 +634,8 @@ QWidget *Panel::buildResults() {
 	for (const auto category : AllCategories()) {
 		_filterType->addItem(CategoryLabel(category), int(category));
 	}
+	_filterType->addItem(u"仅广告"_q, -2);
+	_filterType->addItem(u"不含广告"_q, -3);
 	const auto changed = [=] {
 		_resultPage = 0;
 		_tableStamp = -1;
@@ -681,7 +689,7 @@ QWidget *Panel::buildResults() {
 				if (path.isEmpty()) {
 					return;
 				}
-const auto bytes = asXlsx ? BuildXlsx(rows) : BuildCsv(rows);
+				const auto bytes = asXlsx ? BuildXlsx(rows) : BuildCsv(rows);
 				if (!WriteExportFile(path, bytes)) {
 					return;
 				}
@@ -701,7 +709,7 @@ const auto bytes = asXlsx ? BuildXlsx(rows) : BuildCsv(rows);
 	layout->addLayout(actions);
 
 	_table = new QTableWidget(page);
-	_table->setColumnCount(10);
+	_table->setColumnCount(11);
 	_table->setHorizontalHeaderLabels({
 		u"#"_q,
 		u"来源机器人"_q,
@@ -710,6 +718,7 @@ const auto bytes = asXlsx ? BuildXlsx(rows) : BuildCsv(rows);
 		u"链接"_q,
 		u"人数"_q,
 		u"类型"_q,
+		u"备注"_q,
 		u"群管理员"_q,
 		u"管理机器人"_q,
 		u"采集时间"_q,
@@ -922,7 +931,7 @@ QWidget *Panel::buildSettings() {
 		Service::Instance().settings().stopWhenNoNext = checked;
 		Service::Instance().saveSettings();
 	});
-	const auto ads = new QCheckBox(u"排除广告 / 热搜条目"_q, timing);
+	const auto ads = new QCheckBox(u"广告标成「广告」，热搜不采集"_q, timing);
 	ads->setChecked(settings.filterAds);
 	ads->connect(ads, &QCheckBox::toggled, this, [=](bool checked) {
 		Service::Instance().settings().filterAds = checked;
@@ -1107,6 +1116,57 @@ QWidget *Panel::buildSettings() {
 	return page;
 }
 
+void Panel::refillBotChecks() {
+	if (!_botChecksLayout) {
+		return;
+	}
+	auto stamp = QString();
+	for (const auto &bot : Service::Instance().settings().bots) {
+		stamp += bot.title + u'\n' + bot.username + u'\n'
+			+ (bot.enabled ? u'1' : u'0') + u'\n';
+	}
+	if (stamp == _botChecksStamp) {
+		return;
+	}
+	_botChecksStamp = stamp;
+	while (auto *item = _botChecksLayout->takeAt(0)) {
+		if (auto *widget = item->widget()) {
+			widget->deleteLater();
+		}
+		delete item;
+	}
+	const auto &bots = Service::Instance().settings().bots;
+	for (auto i = 0; i < int(bots.size()); ++i) {
+		const auto line = new QWidget(_botChecks);
+		const auto row = new QHBoxLayout(line);
+		row->setContentsMargins(0, 0, 0, 0);
+		const auto box = new QCheckBox(line);
+		const auto &bot = bots[i];
+		const auto title = bot.title.isEmpty() ? bot.username : bot.title;
+		box->setText(bot.username.isEmpty()
+			? (title + u" · 待提供用户名"_q)
+			: (title + u" @"_q + bot.username));
+		box->setChecked(bot.enabled && !bot.username.isEmpty());
+		box->setEnabled(!bot.username.isEmpty());
+		box->connect(box, &QCheckBox::toggled, this, [=](bool checked) {
+			auto &now = Service::Instance().settings().bots;
+			if (i < int(now.size())) {
+				now[i].enabled = checked;
+				Service::Instance().saveSettings();
+			}
+		});
+		row->addWidget(box, 1);
+		if (bot.username == u"kuai"_q || bot.username == u"haisou"_q) {
+			const auto badge = new QLabel(
+				bot.username == u"kuai"_q ? u"本次测试"_q : u"可勾选"_q,
+				line);
+			badge->setObjectName(u"badgeWork"_q);
+			row->addWidget(badge);
+		}
+		_botChecksLayout->addWidget(line);
+	}
+}
+
 void Panel::refresh() {
 	const auto user = controller()->session().user();
 	if (_accountChip) {
@@ -1156,6 +1216,7 @@ void Panel::refresh() {
 		_log->setPlainText(logText);
 		_log->moveCursor(QTextCursor::End);
 	}
+	refillBotChecks();
 	if (_botStates) {
 		auto lines = QStringList();
 		for (const auto &bot : progress.bots) {
@@ -1206,24 +1267,85 @@ void Panel::refresh() {
 
 } // namespace
 
+namespace {
+
+bool ForcedThirdColumn = false;
+bool PreviousInfoEnabled = false;
+bool PreviousTabbedEnabled = false;
+
+void RestoreThirdColumnFlags(
+		not_null<Window::SessionController*> controller) {
+	if (!ForcedThirdColumn) {
+		return;
+	}
+	auto &settings = Core::App().settings();
+	settings.setThirdSectionInfoEnabled(PreviousInfoEnabled);
+	settings.setTabbedSelectorSectionEnabled(PreviousTabbedEnabled);
+	ForcedThirdColumn = false;
+	controller->updateColumnLayout();
+}
+
+} // namespace
+
+void ClosePanel(not_null<Window::SessionController*> controller) {
+	if (!ShownPanel) {
+		return;
+	}
+	const auto panel = ShownPanel;
+	ShownPanel = nullptr;
+	if (ForcedThirdColumn) {
+		controller->closeThirdSection();
+		RestoreThirdColumnFlags(controller);
+	} else if (controller->adaptive().isThreeColumn() && panel) {
+		panel->requestClose();
+	} else {
+		controller->showBackFromStack();
+	}
+}
+
 void ShowPanel(
 		not_null<Window::SessionController*> controller,
 		int tab,
-		bool wide) {
+		bool wide,
+		bool toggle) {
+	if (toggle && ShownPanel) {
+		ClosePanel(controller);
+		return;
+	}
+	if (ShownPanel) {
+		ShownPanel->showTab(tab);
+		return;
+	}
 	auto memento = std::make_shared<Memento>(tab, wide);
-	if (!wide && controller->canShowThirdSection()) {
+	if (!wide && (controller->canShowThirdSection()
+		|| controller->adaptive().isThreeColumn())) {
+		auto &settings = Core::App().settings();
+		PreviousInfoEnabled = settings.thirdSectionInfoEnabled();
+		PreviousTabbedEnabled = settings.tabbedSelectorSectionEnabled();
+		if (!PreviousInfoEnabled && !PreviousTabbedEnabled) {
+			settings.setThirdSectionInfoEnabled(true);
+			ForcedThirdColumn = true;
+		}
+		if (!controller->adaptive().isThreeColumn()) {
+			controller->resizeForThirdSection();
+			controller->updateColumnLayout();
+		}
 		controller->showSection(
 			std::move(memento),
 			Window::SectionShow(
 				Window::SectionShow::Way::Forward,
 				anim::type::instant).withThirdColumn());
-	} else {
-		controller->showSection(std::move(memento));
+		return;
 	}
+	controller->showSection(std::move(memento));
 }
 
 bool IsPanel(QWidget *widget) {
 	return widget && (dynamic_cast<Panel*>(widget) != nullptr);
+}
+
+bool PanelShown() {
+	return ShownPanel != nullptr;
 }
 
 } // namespace Ayu::SearchCollect

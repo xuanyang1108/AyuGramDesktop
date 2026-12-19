@@ -19,6 +19,8 @@ struct ParsedRow {
 	QString name;
 	QString link;
 	QString members;
+	QString remark;
+	std::optional<Category> category;
 };
 
 struct MarkupButton {

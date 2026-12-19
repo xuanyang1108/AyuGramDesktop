@@ -205,18 +205,74 @@ struct LineSpan {
 	return lines.empty() ? nullptr : &lines.back();
 }
 
+[[nodiscard]] QString LeadingMark(const QString &line) {
+	auto text = line.trimmed();
+	text.replace(QChar(0xFE0F), QString());
+	if (text.isEmpty()) {
+		return QString();
+	}
+	auto size = 1;
+	if (text[0].isHighSurrogate() && text.size() > 1) {
+		size = 2;
+	}
+	return text.left(size);
+}
+
+[[nodiscard]] std::optional<Category> CategoryFromMark(const QString &mark) {
+	if (mark == u"📢"_q || mark == u"📣"_q) {
+		return Category::Channel;
+	}
+	if (mark == u"👥"_q || mark == u"👤"_q) {
+		return Category::Group;
+	}
+	if (mark == u"🎬"_q || mark == u"🎥"_q) {
+		return Category::Video;
+	}
+	if (mark == u"🖼"_q || mark == u"📷"_q) {
+		return Category::Image;
+	}
+	if (mark == u"🎧"_q || mark == u"🎵"_q) {
+		return Category::Audio;
+	}
+	if (mark == u"💬"_q || mark == u"📝"_q) {
+		return Category::Text;
+	}
+	if (mark == u"🤖"_q) {
+		return Category::Bot;
+	}
+	if (mark == u"📁"_q
+		|| mark == u"📄"_q
+		|| mark == u"🗂"_q
+		|| mark == u"📂"_q) {
+		return Category::File;
+	}
+	return std::nullopt;
+}
+
+[[nodiscard]] bool IsHotLine(const QString &line) {
+	const auto text = line.trimmed();
+	return text.startsWith(u"热搜"_q) || text.startsWith(u"🔥"_q);
+}
+
+[[nodiscard]] bool IsAdMark(const QString &mark) {
+	return mark == u"🥇"_q
+		|| mark == u"🥈"_q
+		|| mark == u"🥉"_q
+		|| mark == u"🥕"_q;
+}
+
 [[nodiscard]] bool IsAdLine(const QString &line) {
 	const auto text = line.trimmed();
-	if (text.isEmpty()) {
+	if (text.isEmpty() || IsHotLine(text)) {
 		return false;
 	}
-	return ContainsAny(text, {
-		u"热搜"_q,
-		u"广告"_q,
-		u"推广"_q,
-		u"赞助"_q,
-		u"sponsored"_q,
-	});
+	if (text.startsWith(u"广告"_q)
+		|| text.startsWith(u"推广"_q)
+		|| text.startsWith(u"赞助"_q)
+		|| text.startsWith(u"sponsored"_q, Qt::CaseInsensitive)) {
+		return true;
+	}
+	return IsAdMark(LeadingMark(text));
 }
 
 [[nodiscard]] bool NameChar(QChar ch) {
@@ -322,7 +378,9 @@ void AddRow(
 		QString name,
 		const QString &link,
 		const QString &members,
-		const QString &botUsername) {
+		const QString &botUsername,
+		const QString &remark,
+		std::optional<Category> category) {
 	const auto normalized = NormalizeLink(link);
 	if (!IsTelegramLink(normalized) || SkipTelegramPath(normalized)) {
 		return;
@@ -333,15 +391,18 @@ void AddRow(
 			return;
 		}
 	}
-	for (const auto &row : rows) {
+	for (auto &row : rows) {
 		if (NormalizeLink(row.link) == normalized) {
+			if (!remark.isEmpty()) {
+				row.remark = remark;
+			}
 			return;
 		}
 	}
 	if (name.isEmpty()) {
 		name = normalized;
 	}
-	rows.push_back({ name, normalized, members });
+	rows.push_back({ name, normalized, members, remark, category });
 }
 
 } // namespace
@@ -546,88 +607,76 @@ std::optional<MarkupButton> FindNextButton(
 std::vector<ParsedRow> ParseResultMessage(
 		not_null<HistoryItem*> item,
 		const QString &botUsername,
-		bool filterAds) {
+		bool) {
 	const auto &text = item->originalText();
 	const auto lines = SplitLines(text.text);
-	auto dropped = std::vector<bool>(lines.size(), false);
-	if (filterAds) {
-		for (auto i = 0; i < int(lines.size()); ++i) {
-			const auto trimmed = lines[i].text.trimmed();
-			if (trimmed.startsWith(u"热搜"_q)
-				|| trimmed.startsWith(u"广告"_q)) {
-				for (auto j = i; j < int(lines.size()); ++j) {
-					dropped[j] = true;
-				}
-				break;
-			}
-			if (IsAdLine(trimmed)) {
-				dropped[i] = true;
-			}
-		}
-	}
 	auto rows = std::vector<ParsedRow>();
+	const auto takeLine = [&](const LineSpan &line, const QString &link) {
+		const auto trimmed = line.text.trimmed();
+		if (trimmed.isEmpty() || IsHotLine(trimmed)) {
+			return;
+		}
+		const auto category = CategoryFromMark(LeadingMark(trimmed));
+		const auto ad = IsAdLine(trimmed)
+			|| (!category && !link.isEmpty());
+		if (!category && !ad) {
+			return;
+		}
+		const auto members = SplitMembers(trimmed);
+		auto name = CleanName(
+			members.rest.isEmpty() ? trimmed : members.rest,
+			members.members);
+		if (name.isEmpty()) {
+			name = link;
+		}
+		AddRow(
+			rows,
+			name,
+			link,
+			members.members,
+			botUsername,
+			ad ? u"广告"_q : QString(),
+			category);
+	};
 	for (const auto &entity : text.entities) {
 		const auto link = EntityLink(text, entity);
 		if (link.isEmpty()) {
 			continue;
 		}
-		const auto line = LineAt(lines, entity.offset());
-		if (!line) {
-			continue;
+		if (const auto line = LineAt(lines, entity.offset())) {
+			takeLine(*line, link);
 		}
-		const auto index = int(line - lines.data());
-		if (index >= 0
-			&& index < int(dropped.size())
-			&& dropped[index]) {
-			continue;
-		}
-		const auto members = SplitMembers(line->text);
-		auto name = CleanName(
-			members.rest.isEmpty() ? line->text : members.rest,
-			members.members);
-		if (name.isEmpty()) {
-			name = text.text.mid(entity.offset(), entity.length()).trimmed();
-		}
-		AddRow(rows, name, link, members.members, botUsername);
 	}
 	static const QRegularExpression kRawLink(
 		uR"((?:https?://)?(?:t\.me|telegram\.me)/[A-Za-z0-9_+/=-]{3,})"_q);
-	for (auto i = 0; i < int(lines.size()); ++i) {
-		if (dropped[i]) {
-			continue;
-		}
-		auto cursor = kRawLink.globalMatch(lines[i].text);
+	for (const auto &line : lines) {
+		auto cursor = kRawLink.globalMatch(line.text);
 		while (cursor.hasNext()) {
-			const auto match = cursor.next();
-			const auto members = SplitMembers(lines[i].text);
-			auto name = CleanName(
-				members.rest.isEmpty() ? lines[i].text : members.rest,
-				members.members);
-			name.replace(match.captured(), QString());
-			name = CleanName(name, QString());
-			AddRow(
-				rows,
-				name,
-				match.captured(),
-				members.members,
-				botUsername);
+			takeLine(line, cursor.next().captured());
 		}
 	}
 	for (const auto &button : ReadButtons(item)) {
 		if (!button.url || button.data.isEmpty()) {
 			continue;
 		}
-		if (MatchCategoryText(button.text) || IsNoiseButton(button.text)) {
+		if (MatchCategoryText(button.text)
+			|| IsNoiseButton(button.text)
+			|| IsNextText(button.text)) {
 			continue;
 		}
 		const auto link = QString::fromUtf8(button.data);
+		if (!IsTelegramLink(link)) {
+			continue;
+		}
 		const auto members = SplitMembers(button.text);
 		AddRow(
 			rows,
 			CleanName(button.text, members.members),
 			link,
 			members.members,
-			botUsername);
+			botUsername,
+			u"广告"_q,
+			std::nullopt);
 	}
 	return rows;
 }

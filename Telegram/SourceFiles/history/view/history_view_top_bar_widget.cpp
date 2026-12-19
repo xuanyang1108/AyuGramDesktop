@@ -79,7 +79,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/admin_log/history_admin_log_section.h"
 #include "styles/style_ayu_styles.h"
 #include "styles/style_ayu_icons.h"
-#include "ayu/features/search_collector/collector_section.h"
 
 
 namespace HistoryView {
@@ -137,7 +136,6 @@ TopBarWidget::TopBarWidget(
 , _call(this, st::topBarCall)
 , _groupCall(this, st::topBarGroupCall)
 , _search(this, st::topBarSearch)
-, _collect(this, st::topBarSearch)
 , _infoToggle(this, st::topBarInfo)
 , _menuToggle(this, st::topBarMenuToggle)
 , _recentActions(this, st::topBarRecentActions)
@@ -177,11 +175,6 @@ TopBarWidget::TopBarWidget(
 	_menuToggle->addClickHandler([=](auto) { showPeerMenu(); });
 	_menuToggle->setAcceptBoth(true, true);
 	_infoToggle->setClickedCallback([=] { toggleInfoSection(); });
-	_collect->setClickedCallback([=] {
-		Ayu::SearchCollect::ShowPanel(_controller);
-	});
-	_collect->setToolTip(u"搜索采集"_q);
-
 	_recentActions->setClickedCallback([=]
 	{
 		const auto channel = _activeChat.key.peer()->asChannel();
@@ -1158,7 +1151,6 @@ void TopBarWidget::updateSearchVisibility() {
 		|| (_activeChat.section == Section::SavedSublist
 			&& _activeChat.key.sublist());
 	_search->setVisible(searchAllowedMode && !_chooseForReportReason);
-	_collect->setVisible(searchAllowedMode && !_chooseForReportReason);
 }
 
 void TopBarWidget::updateInfoButtonVisibility() {
@@ -1348,10 +1340,6 @@ void TopBarWidget::updateControlsGeometry() {
 	_search->moveToRight(_rightTaken, otherButtonsTop);
 	if (!_search->isHidden()) {
 		_rightTaken += _search->width() + st::topBarCallSkip;
-	}
-	_collect->moveToRight(_rightTaken, otherButtonsTop);
-	if (!_collect->isHidden()) {
-		_rightTaken += _collect->width() + st::topBarCallSkip;
 	}
 
 	updateMembersShowArea();

@@ -17,7 +17,10 @@ namespace Ayu::SearchCollect {
 void ShowPanel(
 	not_null<Window::SessionController*> controller,
 	int tab = 0,
-	bool wide = false);
+	bool wide = false,
+	bool toggle = true);
+void ClosePanel(not_null<Window::SessionController*> controller);
 [[nodiscard]] bool IsPanel(QWidget *widget);
+[[nodiscard]] bool PanelShown();
 
 } // namespace Ayu::SearchCollect
