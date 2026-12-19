@@ -1,7 +1,8 @@
 # Continues a Release build of Telegram.exe.
-# A compiler heap error (C1060, C1076, C3859) makes cl.exe sit until the
-# job's six-hour limit. Stop that attempt so the next one resumes from
-# the object files that already compiled.
+# Killing the compiler as soon as C1060 appears makes the next attempt
+# rebuild files that already compiled, and that rebuild misses the
+# six-hour job limit. Let the attempt finish. Stop it only when the
+# compiler has printed nothing for 15 minutes.
 $ErrorActionPreference = 'Continue'
 
 $out = if (Test-Path '..\out') { '..\out' } else { 'out' }
@@ -31,8 +32,13 @@ function Show-FreeMemory {
 
 function Receive-Lines($queue) {
     $line = $null
+    $got = $false
     while ($queue.TryDequeue([ref]$line)) {
         Write-Host $line
+        $got = $true
+    }
+    if ($got) {
+        $script:lastOutput = Get-Date
     }
 }
 
@@ -41,6 +47,7 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
     Show-FreeMemory
     $shared = @{ Heap = $false; Pattern = $heapPattern }
     $queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+    $stopped = $false
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'cmake'
     $psi.Arguments = "--build $out --config Release --target Telegram -- /m:1 /nodeReuse:false"
@@ -59,11 +66,14 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
     [void]$errJob.AddScript($reader.ToString()).AddArgument($proc.StandardError).AddArgument($shared).AddArgument($queue)
     $errHandle = $errJob.BeginInvoke()
 
+    $script:lastOutput = Get-Date
     while (-not $proc.HasExited) {
         Receive-Lines $queue
-        if ($shared.Heap) {
-            Write-Host "Compiler heap error on attempt $attempt. Stopping this attempt so the next one can continue."
+        $silent = ((Get-Date) - $script:lastOutput).TotalMinutes
+        if ($silent -ge 15) {
+            Write-Host "No compiler output for 15 minutes on attempt $attempt. Stopping this attempt so the next one can continue."
             & taskkill.exe /F /T /PID $proc.Id | Out-Host
+            $stopped = $true
             break
         }
         Start-Sleep -Seconds 2
@@ -89,10 +99,10 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
     $outJob.Dispose()
     $errJob.Dispose()
 
-    if (-not $shared.Heap -and $proc.ExitCode -eq 0) {
+    if (-not $stopped -and $proc.ExitCode -eq 0) {
         exit 0
     }
-    if (-not $shared.Heap) {
+    if (-not $stopped -and -not $shared.Heap) {
         Write-Host "Compile attempt $attempt failed with exit code $($proc.ExitCode)."
         exit 1
     }

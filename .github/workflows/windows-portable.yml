@@ -115,9 +115,10 @@ jobs:
             echo vcvars 14.44 failed. AyuGram's Windows instructions require MSVC 14.44 from docs/building-win.md.
             exit /b 1
           )
-          rem One compiler, one file at a time. A heap error used to
-          rem leave cl.exe running until the six-hour job limit. The
-          rem compile script stops that attempt and resumes the rest.
+          rem One compiler, one file at a time. A heap error can leave
+          rem cl.exe silent until the six-hour job limit. The compile
+          rem script waits for the attempt to finish, and stops it only
+          rem after 15 minutes with no output.
           set PreferredToolArchitecture=x64
           rem Qt's parallel install has died on this runner with no error,
           rem after flooding the log. Keep that output in a file.
