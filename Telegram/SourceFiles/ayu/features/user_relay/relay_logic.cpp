@@ -38,17 +38,17 @@ void MarkSeen(TargetState &target, std::uint64_t sourcePeerId, std::uint64_t mes
 	}
 }
 
-void RememberSkip(
+bool RememberSkip(
 		TargetState &target,
 		std::uint64_t sourcePeerId,
 		std::uint64_t messageId,
 		SkipReason reason) {
 	if (sourcePeerId
 		&& target.handledSources.contains(SeenKey(sourcePeerId, messageId))) {
-		return;
+		return false;
 	}
 	if (!sourcePeerId && IsHandled(target, messageId)) {
-		return;
+		return false;
 	}
 	MarkSeen(target, sourcePeerId, messageId);
 	++target.skippedCount;
@@ -57,6 +57,7 @@ void RememberSkip(
 	} else if (reason == SkipReason::ViewOnce) {
 		target.lastError = "阅后即焚";
 	}
+	return true;
 }
 
 [[nodiscard]] MessageView AsMessage(
@@ -200,6 +201,63 @@ void SyncTargets(RuleState &state) {
 		}
 	}
 	return false;
+}
+
+[[nodiscard]] bool Digits(const std::string &text, std::uint64_t &value);
+[[nodiscard]] std::string TrimCopy(std::string text);
+
+[[nodiscard]] bool LooksLikeUsername(const std::string &text) {
+	if (text.size() < 4) {
+		return false;
+	}
+	for (const auto ch : text) {
+		const auto ok = (ch >= '0' && ch <= '9')
+			|| (ch >= 'A' && ch <= 'Z')
+			|| (ch >= 'a' && ch <= 'z')
+			|| ch == '_';
+		if (!ok) {
+			return false;
+		}
+	}
+	return true;
+}
+
+[[nodiscard]] bool InviteHash(const std::string &text, std::string &hash) {
+	if (text.size() < 2) {
+		return false;
+	}
+	for (const auto ch : text) {
+		const auto ok = (ch >= '0' && ch <= '9')
+			|| (ch >= 'A' && ch <= 'Z')
+			|| (ch >= 'a' && ch <= 'z')
+			|| ch == '_'
+			|| ch == '-'
+			|| ch == '.';
+		if (!ok) {
+			return false;
+		}
+	}
+	hash = text;
+	return true;
+}
+
+[[nodiscard]] bool ParseBarePeer(
+		std::string text,
+		ParsedGroupLink &parsed) {
+	text = TrimCopy(std::move(text));
+	if (text.size() > 4
+		&& text[0] == '-'
+		&& text[1] == '1'
+		&& text[2] == '0'
+		&& text[3] == '0') {
+		text.erase(0, 4);
+	}
+	if (!Digits(text, parsed.privateId)) {
+		return false;
+	}
+	parsed.privateLink = true;
+	parsed.ok = true;
+	return true;
 }
 
 [[nodiscard]] bool Digits(const std::string &text, std::uint64_t &value) {
@@ -355,6 +413,22 @@ ParsedGroupLink ParseGroupLink(std::string text) {
 	if (query != std::string::npos) {
 		text.resize(query);
 	}
+	if (text.empty()) {
+		return parsed;
+	}
+	if (ParseBarePeer(text, parsed)) {
+		return parsed;
+	}
+	if (text.front() == '@') {
+		parsed.username = text.substr(1);
+		parsed.ok = LooksLikeUsername(NormalizeUsername(parsed.username));
+		return parsed;
+	}
+	if (text.front() == '+') {
+		parsed.invite = InviteHash(text.substr(1), parsed.inviteHash);
+		parsed.ok = parsed.invite;
+		return parsed;
+	}
 	auto lower = text;
 	std::transform(
 		lower.begin(),
@@ -374,6 +448,13 @@ ParsedGroupLink ParseGroupLink(std::string text) {
 		hostLength = std::string("t.me/").size();
 	}
 	if (host == std::string::npos) {
+		if (LooksLikeUsername(text)) {
+			parsed.username = text;
+			parsed.ok = true;
+		} else if (NormalizeUsername(text).rfind("joinchat/", 0) == 0) {
+			parsed.invite = InviteHash(text.substr(9), parsed.inviteHash);
+			parsed.ok = parsed.invite;
+		}
 		return parsed;
 	}
 	auto path = text.substr(host + hostLength);
@@ -396,6 +477,19 @@ ParsedGroupLink ParseGroupLink(std::string text) {
 		parts.erase(parts.begin());
 	}
 	if (parts.empty()) {
+		return parsed;
+	}
+	if (!parts.front().empty() && parts.front().front() == '+') {
+		parsed.invite = InviteHash(parts.front().substr(1), parsed.inviteHash);
+		parsed.ok = parsed.invite;
+		return parsed;
+	}
+	if (NormalizeUsername(parts.front()) == "joinchat") {
+		if (parts.size() < 2) {
+			return parsed;
+		}
+		parsed.invite = InviteHash(parts[1], parsed.inviteHash);
+		parsed.ok = parsed.invite;
 		return parsed;
 	}
 	if (NormalizeUsername(parts.front()) == "c") {
@@ -523,7 +617,7 @@ std::string PrepareRule(RuleFields &fields) {
 			}
 		}
 		if (!matched) {
-			return "这条链接不是来源群里的消息";
+			return "这条链接不是来源群/频道里的消息";
 		}
 		fields.startSourcePeerId = matched;
 	}
@@ -538,12 +632,14 @@ std::string PrepareRule(RuleFields &fields) {
 
 std::string Validate(const RuleFields &fields) {
 	if (fields.sources.empty() && !fields.sourcePeerId) {
-		return "请添加来源群";
+		return "请添加来源群/频道";
 	}
 	if (fields.targets.empty()) {
 		return "请选择目标群";
 	}
-	if (!fields.sourceUserId && NormalizeUsername(fields.sourceUsername).empty()) {
+	if (NeedsSourceUser(fields)
+		&& !fields.sourceUserId
+		&& NormalizeUsername(fields.sourceUsername).empty()) {
 		return "请指定要转发的用户";
 	}
 	auto seen = std::vector<TargetFields>();
@@ -552,11 +648,11 @@ std::string Validate(const RuleFields &fields) {
 			return "请选择目标群";
 		}
 		if (target.peerId == fields.sourcePeerId) {
-			return "来源群和目标群不能是同一个";
+			return "来源群/频道和目标群不能是同一个";
 		}
 		for (const auto &source : fields.sources) {
 			if (source.peerId && source.peerId == target.peerId) {
-				return "来源群和目标群不能是同一个";
+				return "来源群/频道和目标群不能是同一个";
 			}
 		}
 		if (target.isForum && !target.topicId) {
@@ -614,13 +710,15 @@ Decision Decide(
 	if (message.ownOutput) {
 		return rejected(SkipReason::OwnOutput);
 	}
-	const auto username = NormalizeUsername(message.fromUsername);
-	const auto wanted = NormalizeUsername(fields.sourceUsername);
-	const auto userOk = fields.sourceUserId
-		? (message.fromUserId == fields.sourceUserId)
-		: (!wanted.empty() && username == wanted);
-	if (!userOk) {
-		return rejected(SkipReason::UserMismatch);
+	if (!SourceIsBroadcast(fields, message.peerId)) {
+		const auto username = NormalizeUsername(message.fromUsername);
+		const auto wanted = NormalizeUsername(fields.sourceUsername);
+		const auto userOk = fields.sourceUserId
+			? (message.fromUserId == fields.sourceUserId)
+			: (!wanted.empty() && username == wanted);
+		if (!userOk) {
+			return rejected(SkipReason::UserMismatch);
+		}
 	}
 	const auto boundToMessage = fields.startMode == StartMode::ByMessage
 		&& (!fields.startSourcePeerId
@@ -686,7 +784,8 @@ void InsertPending(TargetState &target, PendingItem item) {
 bool EnqueueLive(
 		RuleState &state,
 		const MessageView &message,
-		std::int64_t nowMs) {
+		std::int64_t nowMs,
+		std::vector<SkipEvent> *skips) {
 	// WHY: history pages walk newest to oldest, so a message that arrives
 	// after the first page is never fetched again and must stay queued.
 	const auto followLive = state.fields.enabled
@@ -699,6 +798,7 @@ bool EnqueueLive(
 	auto fields = state.fields;
 	fields.enabled = true;
 	auto changed = false;
+	auto targetIndex = 0;
 	for (auto &target : state.targets) {
 		const auto decision = Decide(
 			fields,
@@ -706,17 +806,32 @@ bool EnqueueLive(
 			AlreadyQueued(target, message.peerId, message.messageId));
 		if (decision.reason == SkipReason::ProtectedContent
 			|| decision.reason == SkipReason::ViewOnce) {
-			const auto before = target.skippedCount;
-			RememberSkip(target, message.peerId, message.messageId, decision.reason);
-			changed = changed || target.skippedCount != before;
+			if (RememberSkip(
+					target,
+					message.peerId,
+					message.messageId,
+					decision.reason)) {
+				changed = true;
+				if (skips) {
+					skips->push_back(SkipEvent{
+						.sourcePeerId = message.peerId,
+						.messageId = message.messageId,
+						.targetIndex = targetIndex,
+						.reason = decision.reason,
+					});
+				}
+			}
+			++targetIndex;
 			continue;
 		}
 		if (!decision.accept) {
+			++targetIndex;
 			continue;
 		}
 		auto queued = 0;
 		QueueAccepted(target, message, true, nowMs, queued);
 		changed = changed || queued > 0;
+		++targetIndex;
 	}
 	return changed;
 }
@@ -790,6 +905,7 @@ PageResult ApplyHistoryPage(
 		}
 		auto message = AsMessage(state.fields, row);
 		message.peerId = source.fields.peerId;
+		auto targetIndex = 0;
 		for (auto &target : state.targets) {
 			const auto decision = Decide(
 				state.fields,
@@ -797,15 +913,28 @@ PageResult ApplyHistoryPage(
 				AlreadyQueued(target, message.peerId, message.messageId));
 			if (decision.reason == SkipReason::ProtectedContent
 				|| decision.reason == SkipReason::ViewOnce) {
-				const auto before = target.skippedCount;
-				RememberSkip(target, message.peerId, message.messageId, decision.reason);
-				result.skipped += int(target.skippedCount - before);
+				if (RememberSkip(
+						target,
+						message.peerId,
+						message.messageId,
+						decision.reason)) {
+					++result.skipped;
+					result.skips.push_back(SkipEvent{
+						.sourcePeerId = message.peerId,
+						.messageId = message.messageId,
+						.targetIndex = targetIndex,
+						.reason = decision.reason,
+					});
+				}
+				++targetIndex;
 				continue;
 			}
 			if (!decision.accept) {
+				++targetIndex;
 				continue;
 			}
 			QueueAccepted(target, message, false, 0, result.queued);
+			++targetIndex;
 		}
 	}
 	if (source.scanOffsetId && oldest >= source.scanOffsetId) {
@@ -1110,6 +1239,132 @@ std::string ProgressText(const RuleState &state) {
 		text += "（" + title + " " + target.lastError + "）";
 	}
 	return text;
+}
+
+bool SourceIsBroadcast(const RuleFields &fields, std::uint64_t peerId) {
+	if (fields.sources.empty()) {
+		return false;
+	}
+	for (const auto &source : fields.sources) {
+		if (source.peerId == peerId) {
+			return source.broadcast;
+		}
+	}
+	return false;
+}
+
+bool NeedsSourceUser(const RuleFields &fields) {
+	if (fields.sources.empty()) {
+		return true;
+	}
+	for (const auto &source : fields.sources) {
+		if (!source.broadcast) {
+			return true;
+		}
+	}
+	return false;
+}
+
+std::string EscapeCsv(std::string text) {
+	const auto quote = text.find_first_of(",\"\r\n") != std::string::npos;
+	if (!quote) {
+		return text;
+	}
+	auto escaped = std::string("\"");
+	for (const auto ch : text) {
+		if (ch == '"') {
+			escaped += "\"\"";
+		} else {
+			escaped.push_back(ch);
+		}
+	}
+	escaped.push_back('"');
+	return escaped;
+}
+
+std::string FormatBeijingTime(std::int64_t unixSeconds) {
+	auto seconds = unixSeconds + 8 * 3600;
+	if (seconds < 0) {
+		seconds = 0;
+	}
+	const auto days = seconds / 86400;
+	auto remain = seconds % 86400;
+	const auto hour = int(remain / 3600);
+	remain %= 3600;
+	const auto minute = int(remain / 60);
+	const auto second = int(remain % 60);
+	auto z = days + 719468;
+	const auto era = (z >= 0 ? z : z - 146096) / 146097;
+	const auto doe = std::uint64_t(z - era * 146097);
+	const auto yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	auto year = int(yoe) + int(era) * 400;
+	const auto doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	const auto mp = (5 * doy + 2) / 153;
+	const auto day = int(doy - (153 * mp + 2) / 5 + 1);
+	const auto month = int(mp + (mp < 10 ? 3 : -9));
+	year += (month <= 2);
+	const auto pad = [](int value, int width) {
+		auto text = std::to_string(value);
+		while (int(text.size()) < width) {
+			text.insert(text.begin(), '0');
+		}
+		return text;
+	};
+	return pad(year, 4)
+		+ "-"
+		+ pad(month, 2)
+		+ "-"
+		+ pad(day, 2)
+		+ " "
+		+ pad(hour, 2)
+		+ ":"
+		+ pad(minute, 2)
+		+ ":"
+		+ pad(second, 2);
+}
+
+std::string RecordsCsvHeader() {
+	return "转发时间,执行账号,来源群/频道,发件人,目标群,转发内容,原消息链接,转发后链接,状态";
+}
+
+std::string FormatRecordCsv(const RecordFields &fields) {
+	return EscapeCsv(fields.time)
+		+ ","
+		+ EscapeCsv(fields.account)
+		+ ","
+		+ EscapeCsv(fields.source)
+		+ ","
+		+ EscapeCsv(fields.sender)
+		+ ","
+		+ EscapeCsv(fields.target)
+		+ ","
+		+ EscapeCsv(fields.content)
+		+ ","
+		+ EscapeCsv(fields.sourceLink)
+		+ ","
+		+ EscapeCsv(fields.targetLink)
+		+ ","
+		+ EscapeCsv(fields.status);
+}
+
+std::string MakeMessageLink(
+		const std::string &username,
+		std::uint64_t linkId,
+		std::uint64_t messageId) {
+	if (!messageId) {
+		return {};
+	}
+	const auto name = NormalizeUsername(username);
+	if (!name.empty()) {
+		return "https://t.me/" + name + "/" + std::to_string(messageId);
+	}
+	if (linkId) {
+		return "https://t.me/c/"
+			+ std::to_string(linkId)
+			+ "/"
+			+ std::to_string(messageId);
+	}
+	return {};
 }
 
 } // namespace UserRelay

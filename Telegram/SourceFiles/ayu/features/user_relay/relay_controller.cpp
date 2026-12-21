@@ -12,7 +12,10 @@
 #include "base/call_delayed.h"
 #include "base/random.h"
 #include "data/business/data_shortcut_messages.h"
+#include "core/file_utilities.h"
+#include "data/data_document.h"
 #include "data/data_forum_topic.h"
+#include "data/data_media_types.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -22,6 +25,7 @@
 #include "settings.h"
 
 #include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QSaveFile>
 
@@ -100,6 +104,102 @@ using json = nlohmann::json;
 	return false;
 }
 
+[[nodiscard]] QString ClipSummary(QString text) {
+	if (text.size() > 300) {
+		text = text.left(300);
+	}
+	return text;
+}
+
+[[nodiscard]] QString DocumentLabel(not_null<DocumentData*> document) {
+	if (document->sticker()) {
+		return u"[贴纸]"_q;
+	} else if (document->isVoiceMessage()) {
+		return u"[语音]"_q;
+	} else if (document->isAnimation()) {
+		return u"[GIF]"_q;
+	} else if (document->isVideoFile()) {
+		return u"[视频]"_q;
+	}
+	return u"[文件]"_q;
+}
+
+[[nodiscard]] QString MediaLabel(const MTPMessageMedia &media) {
+	if (media.type() == mtpc_messageMediaPhoto) {
+		return u"[图片]"_q;
+	} else if (media.type() != mtpc_messageMediaDocument) {
+		return {};
+	}
+	const auto &data = media.c_messageMediaDocument();
+	if (data.is_voice() || data.is_round()) {
+		return data.is_voice() ? u"[语音]"_q : u"[视频]"_q;
+	} else if (data.is_video()) {
+		return u"[视频]"_q;
+	}
+	const auto document = data.vdocument();
+	if (!document || document->type() != mtpc_document) {
+		return u"[文件]"_q;
+	}
+	auto sticker = false;
+	auto animated = false;
+	auto voice = false;
+	auto video = false;
+	for (const auto &attribute : document->c_document().vattributes().v) {
+		switch (attribute.type()) {
+		case mtpc_documentAttributeSticker:
+			sticker = true;
+			break;
+		case mtpc_documentAttributeAnimated:
+			animated = true;
+			break;
+		case mtpc_documentAttributeAudio:
+			voice = voice || attribute.c_documentAttributeAudio().is_voice();
+			break;
+		case mtpc_documentAttributeVideo:
+			video = true;
+			break;
+		default:
+			break;
+		}
+	}
+	if (sticker) {
+		return u"[贴纸]"_q;
+	} else if (voice) {
+		return u"[语音]"_q;
+	} else if (animated) {
+		return u"[GIF]"_q;
+	} else if (video) {
+		return u"[视频]"_q;
+	}
+	return u"[文件]"_q;
+}
+
+[[nodiscard]] QString JoinSummary(const QString &label, const QString &text) {
+	if (label.isEmpty()) {
+		return ClipSummary(text);
+	} else if (text.trimmed().isEmpty()) {
+		return label;
+	}
+	return ClipSummary(label + u" "_q + text);
+}
+
+[[nodiscard]] QString ItemSummary(not_null<HistoryItem*> item) {
+	const auto text = item->originalText().text;
+	const auto media = item->media();
+	if (!media) {
+		return ClipSummary(text);
+	} else if (media->photo()) {
+		return JoinSummary(u"[图片]"_q, text);
+	} else if (const auto document = media->document()) {
+		return JoinSummary(DocumentLabel(document), text);
+	}
+	return ClipSummary(text);
+}
+
+[[nodiscard]] QString ItemSender(not_null<HistoryItem*> item) {
+	return item->from()->name();
+}
+
 [[nodiscard]] HistoryRow ReadRow(
 		not_null<Main::Session*> session,
 		not_null<PeerData*> peer,
@@ -132,11 +232,44 @@ using json = nlohmann::json;
 	return row;
 }
 
+struct ParsedHint {
+	std::uint64_t messageId = 0;
+	QString sender;
+	QString summary;
+};
+
 struct ParsedPage {
 	std::vector<HistoryRow> rows;
+	std::vector<ParsedHint> hints;
 	bool noMore = false;
 	bool recognized = false;
 };
+
+[[nodiscard]] ParsedHint ReadHint(
+		not_null<Main::Session*> session,
+		not_null<PeerData*> peer,
+		const MTPMessage &message) {
+	auto hint = ParsedHint();
+	if (message.type() != mtpc_message) {
+		return hint;
+	}
+	const auto &data = message.c_message();
+	hint.messageId = std::uint64_t(data.vid().v);
+	hint.sender = peer->name();
+	if (const auto fromId = data.vfrom_id()) {
+		const auto fromPeer = peerFromMTP(*fromId);
+		if (const auto from = session->data().peerLoaded(fromPeer)) {
+			hint.sender = from->name();
+		}
+	}
+	const auto text = qs(data.vmessage());
+	if (const auto media = data.vmedia()) {
+		hint.summary = JoinSummary(MediaLabel(*media), text);
+	} else {
+		hint.summary = ClipSummary(text);
+	}
+	return hint;
+}
 
 [[nodiscard]] ParsedPage ParsePage(
 		not_null<Main::Session*> session,
@@ -186,6 +319,7 @@ struct ParsedPage {
 		}
 		auto row = ReadRow(session, peer, message);
 		if (row.messageId) {
+			parsed.hints.push_back(ReadHint(session, peer, message));
 			parsed.rows.push_back(std::move(row));
 		}
 	}
@@ -279,7 +413,9 @@ Controller::Controller(not_null<Main::Session*> session)
 		+ u"tdata/ayu_user_relay_"_q
 		+ QString::number(_session->userId().bare)
 		+ u".json"_q;
+	_recordsPath = cWorkingDir() + u"relay_records.csv"_q;
 	load();
+	refreshSourceKinds();
 }
 
 Controller *Controller::TryGet(not_null<Main::Session*> session) {
@@ -351,6 +487,13 @@ rpl::producer<QString> Controller::watchProgress(std::uint64_t id) const {
 }
 
 QString Controller::saveRule(RuleFields fields) {
+	refreshSourceKinds();
+	for (auto &source : fields.sources) {
+		if (const auto peer = _session->data().peerLoaded(
+				PeerId(PeerIdHelper{ source.peerId }))) {
+			source.broadcast = peer->isBroadcast();
+		}
+	}
 	if (const auto error = PrepareRule(fields); !error.empty()) {
 		return QString::fromStdString(error);
 	}
@@ -430,10 +573,22 @@ void Controller::consider(not_null<HistoryItem*> item) {
 	if (const auto media = item->media()) {
 		message.viewOnce = media->ttlSeconds() > 0;
 	}
+	rememberHint(
+		message.peerId,
+		message.messageId,
+		peer->name(),
+		ItemSender(item),
+		ItemSummary(item));
+	refreshSourceKinds();
 	auto changed = false;
 	const auto now = NowMs();
 	for (auto &state : _rules) {
-		if (EnqueueLive(state, message, now)) {
+		auto skips = std::vector<SkipEvent>();
+		if (EnqueueLive(state, message, now, &skips)) {
+			changed = true;
+		}
+		if (!skips.empty()) {
+			writeSkips(state, skips);
 			changed = true;
 		}
 	}
@@ -472,9 +627,10 @@ void Controller::rememberOutput(OutputKey key) {
 	}
 }
 
-void Controller::rememberOutputs(
+std::vector<std::uint64_t> Controller::rememberOutputs(
 		const MTPUpdates &updates,
 		std::uint64_t targetPeerId) {
+	auto forwarded = std::vector<std::uint64_t>();
 	const auto takeMessage = [&](const MTPMessage &message) {
 		auto peerId = PeerId();
 		auto msgId = std::uint64_t(0);
@@ -493,6 +649,7 @@ void Controller::rememberOutputs(
 			return;
 		}
 		rememberOutput(OutputKey{ peerId.value, msgId });
+		forwarded.push_back(msgId);
 		for (auto &state : _rules) {
 			if (state.fields.sourcePeerId == peerId.value) {
 				DropQueued(state, msgId);
@@ -523,6 +680,7 @@ void Controller::rememberOutputs(
 		const auto msgId = std::uint64_t(data.vid().v);
 		if (msgId && peerId == targetPeerId) {
 			rememberOutput(OutputKey{ peerId, msgId });
+			forwarded.push_back(msgId);
 			for (auto &state : _rules) {
 				if (state.fields.sourcePeerId == peerId) {
 					DropQueued(state, msgId);
@@ -530,6 +688,7 @@ void Controller::rememberOutputs(
 			}
 		}
 	}
+	return forwarded;
 }
 
 void Controller::pump() {
@@ -576,6 +735,7 @@ void Controller::pump() {
 				waitMs = waitMs ? std::min(waitMs, 2000) : 2000;
 				continue;
 			}
+			refreshSourceKinds();
 			_cursor = (index + 1) % count;
 			const auto ruleId = state.fields.id;
 			const auto scanSourceId = sourceId;
@@ -602,7 +762,21 @@ void Controller::pump() {
 						rule->lastError = "历史读取失败";
 						rule->retryAtMs = NowMs() + 5000;
 					} else {
-						ApplyHistoryPage(*rule, sourceIndex, page.rows, page.noMore);
+						for (const auto &hint : page.hints) {
+							rememberHint(
+								scanSourceId,
+								hint.messageId,
+								loaded->name(),
+								hint.sender,
+								hint.summary);
+						}
+						refreshSourceKinds();
+						const auto applied = ApplyHistoryPage(
+							*rule,
+							sourceIndex,
+							page.rows,
+							page.noMore);
+						writeSkips(*rule, applied.skips);
 					}
 					bumpProgress();
 					saveNow();
@@ -637,6 +811,24 @@ void Controller::pump() {
 			UndoTake(state, action.targetIndex);
 			waitMs = waitMs ? std::min(waitMs, 2000) : 2000;
 			continue;
+		}
+		if (!forwardFrom->allowsForwarding()) {
+			const auto blocked = state.targets[action.targetIndex].inFlight;
+			for (const auto &item : blocked) {
+				writeRecord(
+					state,
+					action.targetIndex,
+					item.sourcePeerId,
+					item.messageId,
+					0,
+					u"跳过（禁止转发）"_q);
+			}
+			CompleteFailure(state, action.targetIndex, "禁止转发");
+			bumpProgress();
+			saveNow();
+			_timer.callOnce(1);
+			leave();
+			return;
 		}
 		const auto targetPeer = _session->data().peerLoaded(
 			PeerId(PeerIdHelper{ targetFields.peerId }));
@@ -685,12 +877,28 @@ void Controller::pump() {
 			MTP_long(0),
 			Api::SuggestToMTP(SuggestOptions())
 		)).done(crl::guard(this, [=](const MTPUpdates &result) {
-			rememberOutputs(result, targetPeerId);
+			const auto forwarded = rememberOutputs(result, targetPeerId);
 			_session->api().applyUpdates(result);
 			_requestId = 0;
 			const auto rule = find(ruleId);
 			if (rule) {
+				const auto sent = (targetIndex >= 0
+					&& targetIndex < int(rule->targets.size()))
+					? rule->targets[targetIndex].inFlight
+					: std::vector<PendingItem>();
 				CompleteSuccess(*rule, targetIndex, NowMs());
+				for (auto i = 0; i < int(sent.size()); ++i) {
+					const auto forwardedId = (i < int(forwarded.size()))
+						? forwarded[i]
+						: std::uint64_t(0);
+					writeRecord(
+						*rule,
+						targetIndex,
+						sent[i].sourcePeerId,
+						sent[i].messageId,
+						forwardedId,
+						u"已转发"_q);
+				}
 				bumpProgress();
 				saveNow();
 				_timer.callOnce(1);
@@ -716,10 +924,26 @@ void Controller::pump() {
 				|| type == u"MESSAGE_ID_INVALID"_q
 				|| type == u"CHAT_ADMIN_REQUIRED"_q
 				|| type.startsWith(u"CHAT_SEND_"_q);
+			const auto sent = (targetIndex >= 0
+				&& targetIndex < int(rule->targets.size()))
+				? rule->targets[targetIndex].inFlight
+				: std::vector<PendingItem>();
 			if (flood) {
 				CompleteFlood(*rule, targetIndex, std::max(seconds, 1), NowMs());
 			} else if (permanent) {
 				CompleteFailure(*rule, targetIndex, type.toStdString());
+				const auto status = (type == u"CHAT_FORWARDS_RESTRICTED"_q)
+					? u"跳过（禁止转发）"_q
+					: (u"失败（"_q + type + u"）"_q);
+				for (const auto &item : sent) {
+					writeRecord(
+						*rule,
+						targetIndex,
+						item.sourcePeerId,
+						item.messageId,
+						0,
+						status);
+				}
 			} else {
 				CompleteFlood(*rule, targetIndex, std::max(seconds, 5), NowMs());
 			}
@@ -809,6 +1033,7 @@ void Controller::load() {
 					source.fields.title = sourceNode.value("title", std::string());
 					source.fields.username = sourceNode.value("username", std::string());
 					source.fields.linkId = ReadU64(sourceNode, "linkId");
+					source.fields.broadcast = sourceNode.value("broadcast", false);
 					source.scanFinished = sourceNode.value("scanFinished", false);
 					source.scanOffsetId = ReadU64(sourceNode, "scanOffsetId");
 					if (source.fields.peerId) {
@@ -886,6 +1111,7 @@ void Controller::load() {
 
 void Controller::saveNow() {
 	try {
+	refreshSourceKinds();
 	auto root = json::object();
 	root["version"] = 1;
 	auto outputs = json::array();
@@ -906,6 +1132,7 @@ void Controller::saveNow() {
 				{ "title", source.fields.title },
 				{ "username", source.fields.username },
 				{ "linkId", U64(source.fields.linkId) },
+				{ "broadcast", source.fields.broadcast },
 				{ "scanFinished", source.scanFinished },
 				{ "scanOffsetId", U64(source.scanOffsetId) },
 			});
@@ -957,6 +1184,190 @@ void Controller::saveNow() {
 	}
 	} catch (...) {
 	}
+}
+
+void Controller::refreshSourceKinds() {
+	for (auto &state : _rules) {
+		for (auto &source : state.sources) {
+			if (const auto peer = _session->data().peerLoaded(
+					PeerId(PeerIdHelper{ source.fields.peerId }))) {
+				source.fields.broadcast = peer->isBroadcast();
+			}
+		}
+		for (auto &source : state.fields.sources) {
+			if (const auto peer = _session->data().peerLoaded(
+					PeerId(PeerIdHelper{ source.peerId }))) {
+				source.broadcast = peer->isBroadcast();
+			}
+		}
+	}
+}
+
+void Controller::rememberHint(
+		std::uint64_t peerId,
+		std::uint64_t messageId,
+		QString sourceTitle,
+		QString sender,
+		QString summary) {
+	if (!peerId || !messageId) {
+		return;
+	}
+	_hints[std::make_pair(peerId, messageId)] = RecordHint{
+		std::move(sourceTitle),
+		std::move(sender),
+		std::move(summary),
+	};
+	while (_hints.size() > 4000) {
+		_hints.erase(_hints.begin());
+	}
+}
+
+QString Controller::recordsPath() const {
+	return _recordsPath;
+}
+
+bool Controller::ensureRecordsFile() {
+	try {
+		QDir().mkpath(QFileInfo(_recordsPath).absolutePath());
+		auto file = QFile(_recordsPath);
+		if (file.exists() && file.size() > 0) {
+			return true;
+		}
+		if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+			return false;
+		}
+		auto bytes = QByteArray("\xEF\xBB\xBF", 3);
+		bytes += QByteArray::fromStdString(RecordsCsvHeader());
+		bytes += '\n';
+		return file.write(bytes) == bytes.size();
+	} catch (...) {
+		return false;
+	}
+}
+
+void Controller::writeRecord(
+		const RuleState &state,
+		int targetIndex,
+		std::uint64_t sourcePeerId,
+		std::uint64_t messageId,
+		std::uint64_t forwardedId,
+		const QString &status) {
+	try {
+		if (!ensureRecordsFile()) {
+			return;
+		}
+		auto sourceTitle = QString();
+		auto sourceUsername = std::string();
+		auto sourceLinkId = std::uint64_t(0);
+		for (const auto &source : state.fields.sources) {
+			if (source.peerId == sourcePeerId) {
+				sourceTitle = QString::fromStdString(source.title);
+				sourceUsername = source.username;
+				sourceLinkId = source.linkId;
+				break;
+			}
+		}
+		if (sourceTitle.isEmpty()) {
+			sourceTitle = QString::fromStdString(state.fields.sourceTitle);
+		}
+		auto sender = sourceTitle;
+		auto summary = QString();
+		const auto hint = _hints.find(std::make_pair(sourcePeerId, messageId));
+		if (hint != _hints.end()) {
+			if (!hint->second.sourceTitle.isEmpty()) {
+				sourceTitle = hint->second.sourceTitle;
+			}
+			if (!hint->second.sender.isEmpty()) {
+				sender = hint->second.sender;
+			}
+			summary = hint->second.summary;
+		} else if (const auto item = _session->data().message(
+				PeerId(PeerIdHelper{ sourcePeerId }),
+				MsgId(messageId))) {
+			sender = ItemSender(item);
+			summary = ItemSummary(item);
+			sourceTitle = item->history()->peer->name();
+		}
+		auto targetTitle = QString();
+		auto targetUsername = std::string();
+		auto targetLinkId = std::uint64_t(0);
+		if (targetIndex >= 0 && targetIndex < int(state.targets.size())) {
+			const auto &target = state.targets[targetIndex].fields;
+			targetTitle = QString::fromStdString(target.title);
+			if (const auto peer = _session->data().peerLoaded(
+					PeerId(PeerIdHelper{ target.peerId }))) {
+				targetTitle = peer->name();
+				targetUsername = NormalizeUsername(
+					peer->username().toStdString());
+				if (peer->isChannel()) {
+					targetLinkId = peerToChannel(peer->id).bare;
+				}
+			}
+		}
+		if (const auto peer = _session->data().peerLoaded(
+				PeerId(PeerIdHelper{ sourcePeerId }))) {
+			sourceTitle = peer->name();
+			sourceUsername = NormalizeUsername(peer->username().toStdString());
+			if (peer->isChannel()) {
+				sourceLinkId = peerToChannel(peer->id).bare;
+			}
+		}
+		const auto account = _session->user()->name()
+			+ u" / "_q
+			+ QString::number(_session->userId().bare);
+		const auto line = FormatRecordCsv(RecordFields{
+			.time = FormatBeijingTime(NowMs() / 1000),
+			.account = account.toStdString(),
+			.source = sourceTitle.toStdString(),
+			.sender = sender.toStdString(),
+			.target = targetTitle.toStdString(),
+			.content = summary.toStdString(),
+			.sourceLink = MakeMessageLink(
+				sourceUsername,
+				sourceLinkId,
+				messageId),
+			.targetLink = MakeMessageLink(
+				targetUsername,
+				targetLinkId,
+				forwardedId),
+			.status = status.toStdString(),
+		});
+		auto file = QFile(_recordsPath);
+		if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+			return;
+		}
+		auto bytes = QByteArray::fromStdString(line);
+		bytes += '\n';
+		if (file.write(bytes) != bytes.size()) {
+			return;
+		}
+	} catch (...) {
+	}
+}
+
+void Controller::writeSkips(
+		const RuleState &state,
+		const std::vector<SkipEvent> &skips) {
+	for (const auto &skip : skips) {
+		const auto status = (skip.reason == SkipReason::ViewOnce)
+			? u"跳过（阅后即焚）"_q
+			: u"跳过（禁止转发）"_q;
+		writeRecord(
+			state,
+			skip.targetIndex,
+			skip.sourcePeerId,
+			skip.messageId,
+			0,
+			status);
+	}
+}
+
+void Controller::openRecords() {
+	if (!ensureRecordsFile()) {
+		File::ShowInFolder(cWorkingDir());
+		return;
+	}
+	File::Launch(_recordsPath);
 }
 
 } // namespace UserRelay

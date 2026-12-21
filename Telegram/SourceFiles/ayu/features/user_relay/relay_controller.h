@@ -16,7 +16,9 @@
 #include <QtCore/QString>
 
 #include <deque>
+#include <map>
 #include <unordered_set>
+#include <utility>
 
 class HistoryItem;
 
@@ -43,6 +45,8 @@ public:
 	[[nodiscard]] QString saveRule(RuleFields fields);
 	void deleteRule(std::uint64_t id);
 	void setEnabled(std::uint64_t id, bool enabled);
+	void openRecords();
+	[[nodiscard]] QString recordsPath() const;
 
 private:
 	struct OutputKey {
@@ -68,7 +72,25 @@ private:
 	[[nodiscard]] RuleState *find(std::uint64_t id);
 	[[nodiscard]] const RuleState *find(std::uint64_t id) const;
 	void rememberOutput(OutputKey key);
-	void rememberOutputs(const MTPUpdates &updates, std::uint64_t targetPeerId);
+	[[nodiscard]] std::vector<std::uint64_t> rememberOutputs(
+		const MTPUpdates &updates,
+		std::uint64_t targetPeerId);
+	void refreshSourceKinds();
+	void rememberHint(
+		std::uint64_t peerId,
+		std::uint64_t messageId,
+		QString sourceTitle,
+		QString sender,
+		QString summary);
+	void writeRecord(
+		const RuleState &state,
+		int targetIndex,
+		std::uint64_t sourcePeerId,
+		std::uint64_t messageId,
+		std::uint64_t forwardedId,
+		const QString &status);
+	void writeSkips(const RuleState &state, const std::vector<SkipEvent> &skips);
+	[[nodiscard]] bool ensureRecordsFile();
 
 	const not_null<Main::Session*> _session;
 	std::vector<RuleState> _rules;
@@ -82,7 +104,15 @@ private:
 	bool _pumpAgain = false;
 	rpl::variable<int> _progressRevision = 0;
 	rpl::event_stream<> _structure;
+	struct RecordHint {
+		QString sourceTitle;
+		QString sender;
+		QString summary;
+	};
+
 	QString _path;
+	QString _recordsPath;
+	std::map<std::pair<std::uint64_t, std::uint64_t>, RecordHint> _hints;
 
 	friend void Start(not_null<Main::Session*> session);
 

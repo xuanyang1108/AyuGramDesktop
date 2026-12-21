@@ -40,6 +40,7 @@
 #include "ui/widgets/scroll_area.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
+#include "core/file_utilities.h"
 #include "mainwindow.h"
 #include "window/window_session_controller.h"
 
@@ -129,10 +130,23 @@ void UsePanelBackground(not_null<QWidget*> widget) {
 
 [[nodiscard]] QString RuleTitle(const RuleFields &fields) {
 	auto source = fields.sourceTitle.empty()
-		? u"来源群"_q
+		? u"来源群/频道"_q
 		: QString::fromStdString(fields.sourceTitle);
 	if (fields.sources.size() > 1) {
-		source = QString::number(fields.sources.size()) + u" 个来源群"_q;
+		source = QString::number(fields.sources.size()) + u" 个来源"_q;
+	}
+	if (!NeedsSourceUser(fields) && UserLabel(fields) == u"未选择"_q) {
+		auto target = fields.targetTitle.empty()
+			? u"目标群"_q
+			: QString::fromStdString(fields.targetTitle);
+		if (fields.targets.size() > 1) {
+			target = QString::number(fields.targets.size()) + u" 个目标群"_q;
+		}
+		auto text = source + u" → "_q + target;
+		if (fields.targetIsForum && fields.targetTopicId) {
+			text += u" / "_q + TopicLabel(fields);
+		}
+		return text;
 	}
 	auto target = fields.targetTitle.empty()
 		? u"目标群"_q
@@ -538,19 +552,45 @@ void ResolveGroupLink(
 		not_null<Main::Session*> session,
 		not_null<QWidget*> guard,
 		const QString &text,
+		bool allowBroadcast,
 		Fn<void(not_null<PeerData*>)> done) {
 	const auto parsed = ParseGroupLink(text.trimmed().toStdString());
 	if (!parsed.ok) {
-		controller->showToast(u"群链接无法识别"_q);
+		controller->showToast(allowBroadcast
+			? u"群或频道链接无法识别"_q
+			: u"群链接无法识别"_q);
 		return;
 	}
 	const auto accept = [=](not_null<PeerData*> peer) {
-		if (!peer->isChat() && !peer->isMegagroup()) {
-			controller->showToast(u"请添加群，不是频道或用户"_q);
+		const auto group = peer->isChat() || peer->isMegagroup();
+		if (group || (allowBroadcast && peer->isBroadcast())) {
+			done(peer);
 			return;
 		}
-		done(peer);
+		controller->showToast(allowBroadcast
+			? u"请添加群或频道，不是个人用户"_q
+			: u"请添加群，不是频道或用户"_q);
 	};
+	if (parsed.invite) {
+		session->api().request(MTPmessages_CheckChatInvite(
+			MTP_string(QString::fromStdString(parsed.inviteHash))
+		)).done(crl::guard(guard, [=](const MTPChatInvite &result) {
+			PeerData *peer = nullptr;
+			result.match([&](const MTPDchatInviteAlready &data) {
+				peer = session->data().processChat(data.vchat());
+			}, [&](const MTPDchatInvitePeek &data) {
+				peer = session->data().processChat(data.vchat());
+			}, [&](const MTPDchatInvite &) {
+				controller->showToast(u"请先加入这个群或频道"_q);
+			});
+			if (peer) {
+				accept(peer);
+			}
+		})).fail(crl::guard(guard, [=] {
+			controller->showToast(u"没能打开这个邀请链接"_q);
+		})).send();
+		return;
+	}
 	if (!parsed.username.empty()) {
 		session->api().request(MTPcontacts_ResolveUsername(
 			MTP_flags(0),
@@ -562,21 +602,32 @@ void ResolveGroupLink(
 			session->data().processChats(data.vchats());
 			const auto peer = session->data().peerLoaded(peerFromMTP(data.vpeer()));
 			if (!peer) {
-				controller->showToast(u"没能打开这个群链接"_q);
+				controller->showToast(allowBroadcast
+					? u"没能打开这个群或频道"_q
+					: u"没能打开这个群链接"_q);
 				return;
 			}
 			accept(peer);
 		})).fail(crl::guard(guard, [=] {
-			controller->showToast(u"没能打开这个群链接"_q);
+			controller->showToast(allowBroadcast
+				? u"没能打开这个群或频道"_q
+				: u"没能打开这个群链接"_q);
 		})).send();
 		return;
 	}
-	const auto peerId = peerFromChannel(ChannelId{ parsed.privateId });
-	if (const auto peer = session->data().peerLoaded(peerId)) {
+	const auto channelId = peerFromChannel(ChannelId{ parsed.privateId });
+	if (const auto peer = session->data().peerLoaded(channelId)) {
 		accept(peer);
 		return;
 	}
-	controller->showToast(u"请先在对话列表里打开过这个群"_q);
+	const auto chatId = peerFromChat(ChatId{ parsed.privateId });
+	if (const auto peer = session->data().peerLoaded(chatId)) {
+		accept(peer);
+		return;
+	}
+	controller->showToast(allowBroadcast
+		? u"请先在对话列表里打开过这个群或频道"_q
+		: u"请先在对话列表里打开过这个群"_q);
 }
 
 void FillEditor(
@@ -598,6 +649,13 @@ void FillEditor(
 			.username = fields.sourceLinkUsername,
 			.linkId = fields.sourceLinkId,
 		});
+	}
+	for (auto &source : fields.sources) {
+		if (const auto peer = controller->session().data().peerLoaded(
+				PeerId(PeerIdHelper{ source.peerId }))) {
+			source.broadcast = peer->isBroadcast();
+			source.title = peer->name().toStdString();
+		}
 	}
 	if (fields.targets.empty() && fields.targetPeerId) {
 		fields.targets.push_back(TargetFields{
@@ -631,10 +689,10 @@ void FillEditor(
 		return box->inner();
 	};
 
-	const auto sourceInner = addSection(u"来源群"_q);
+	const auto sourceInner = addSection(u"来源群/频道"_q);
 	const auto sourceRow = sourceInner->add(object_ptr<FieldActionRow>(
 		sourceInner,
-		rpl::single(u"输入群链接"_q),
+		rpl::single(u"输入群或频道链接"_q),
 		u"添加"_q,
 		true));
 	const auto sourceField = sourceRow->field();
@@ -647,7 +705,7 @@ void FillEditor(
 		rows.reserve(draft->sources.size());
 		for (auto index = 0; index < int(draft->sources.size()); ++index) {
 			const auto title = draft->sources[index].title.empty()
-				? u"来源群"_q
+				? u"来源群/频道"_q
 				: QString::fromStdString(draft->sources[index].title);
 			rows.push_back({
 				.id = draft->sources[index].peerId,
@@ -670,10 +728,11 @@ void FillEditor(
 			session,
 			layout,
 			sourceField->getLastText(),
+			true,
 			[=](not_null<PeerData*> peer) {
 				for (const auto &source : draft->sources) {
 					if (source.peerId == peer->id.value) {
-						controller->showToast(u"这个来源群已经加过了"_q);
+						controller->showToast(u"这个来源已经加过了"_q);
 						return;
 					}
 				}
@@ -682,6 +741,7 @@ void FillEditor(
 				added.title = peer->name().toStdString();
 				added.username = NormalizeUsername(
 					peer->username().toStdString());
+				added.broadcast = peer->isBroadcast();
 				if (peer->isChannel()) {
 					added.linkId = peerToChannel(peer->id).bare;
 				}
@@ -711,7 +771,11 @@ void FillEditor(
 		const auto peer = session->data().peerLoaded(
 			PeerId(PeerIdHelper{ sourceId }));
 		if (!peer) {
-			controller->showToast(u"请先添加来源群"_q);
+			controller->showToast(u"请先添加来源群/频道"_q);
+			return;
+		}
+		if (peer->isBroadcast()) {
+			controller->showToast(u"频道帖子不用指定用户，群来源才需要"_q);
 			return;
 		}
 		const auto holder = std::make_shared<QPointer<Ui::BoxContent>>();
@@ -753,6 +817,12 @@ void FillEditor(
 		userHost->setRows(std::move(rows));
 	};
 	(*refreshUser)();
+	userInner->add(
+		object_ptr<Ui::FlatLabel>(
+			userInner,
+			rpl::single(u"群来源只转这个用户。来源全是频道时可以不填。"_q),
+			st::boxDividerLabel),
+		rowsPad);
 	const auto applyTypedUser = [=](bool clearField, bool quiet, Fn<void()> done) {
 		const auto typed = userField->getLastText().trimmed();
 		const auto previousId = draft->sourceUserId;
@@ -882,10 +952,11 @@ void FillEditor(
 			session,
 			layout,
 			targetField->getLastText(),
+			false,
 			[=](not_null<PeerData*> peer) {
 				for (const auto &source : draft->sources) {
 					if (source.peerId == peer->id.value) {
-						controller->showToast(u"来源群不能作为目标群"_q);
+						controller->showToast(u"来源群/频道不能作为目标群"_q);
 						return;
 					}
 				}
@@ -1129,6 +1200,7 @@ void FillEditor(
 				if (peer->isChannel()) {
 					source.linkId = peerToChannel(peer->id).bare;
 				}
+				source.broadcast = peer->isBroadcast();
 			}
 			auto secondsOk = false;
 			const auto seconds = secondsField->getLastText().trimmed().toInt(
@@ -1166,6 +1238,11 @@ void EditRuleBox(
 			});
 		},
 		[=](Fn<void(bool)> callback) { *save = std::move(callback); });
+	box->addButton(rpl::single(u"打开记录表"_q), [=] {
+		if (const auto relay = Controller::TryGet(&controller->session())) {
+			relay->openRecords();
+		}
+	});
 	box->addButton(rpl::single(u"保存"_q), [=] {
 		if (*save) {
 			(*save)(false);
@@ -1362,6 +1439,15 @@ void RelaySidePanel::rebuild() {
 		[=] { _pause = false; },
 		[=] { scheduleRebuild(); },
 		[=](Fn<void(bool)> callback) { _save = std::move(callback); });
+	AddSkip(layout, st::boxLittleSkip);
+	layout->add(
+		object_ptr<SideAction>(layout, u"打开记录表"_q, false),
+		st::boxRowPadding
+	)->setClickedCallback([=] {
+		if (const auto current = Controller::TryGet(&_controller->session())) {
+			current->openRecords();
+		}
+	});
 	AddSkip(layout);
 	_inner = _scroll->setOwnedWidget(std::move(owned));
 	_inner->resizeToWidth(std::max(width(), st::columnMinimalWidthThird));
@@ -1407,7 +1493,7 @@ void AyuUserRelay::setupContent() {
 	AddSubsectionTitle(_content, rpl::single(u"发言转发"_q));
 	_content->add(object_ptr<Ui::FlatLabel>(
 		_content,
-		rpl::single(u"用当前登录的账号，把来源群里某一个用户的发言转发到目标群。可以选多个目标群。只转这个用户的文字、图片、视频、文件、语音、贴纸和相册。其他群成员的发言不转。规则按账号分开保存，默认关闭。"_q),
+		rpl::single(u"用当前登录的账号，把来源群里某一个用户的发言，或来源频道里的帖子，转发到目标群。可以选多个目标群。群来源只转指定用户的文字、图片、视频、文件、语音、贴纸和相册。频道来源转发该频道的帖子。规则按账号分开保存，默认关闭。"_q),
 		st::boxDividerLabel));
 	AddButtonWithIcon(
 		_content,
@@ -1475,7 +1561,7 @@ void AyuUserRelay::setupContent() {
 	AddSkip(_content);
 	_content->add(object_ptr<Ui::FlatLabel>(
 		_content,
-		rpl::single(u"来源群不能出现在目标群里。目标群如果开了话题，必须选一个话题，包括「常规」。开始处可以按北京时间，或按一条消息链接。时间间隔可以跟原来的发言间隔，或自己填秒数。禁止转发的群和阅后即焚内容会跳过并记在进度里。"_q),
+		rpl::single(u"来源群/频道不能出现在目标群里。目标群如果开了话题，必须选一个话题，包括「常规」。开始处可以按北京时间，或按一条消息链接。时间间隔可以跟原来的发言间隔，或自己填秒数。禁止转发的群、频道和阅后即焚内容会跳过并记在进度里。"_q),
 		st::boxDividerLabel));
 	AddSkip(_content);
 

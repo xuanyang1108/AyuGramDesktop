@@ -502,6 +502,132 @@ void TestSeveralTargets() {
 	Expect(legacy.fields.targetTitle == "old", "legacy title stays on the first target");
 }
 
+RuleFields ChannelRule() {
+	auto fields = BaseRule();
+	fields.sourceUserId = 0;
+	fields.sourceUsername.clear();
+	fields.sources.push_back(SourceFields{
+		.peerId = 100,
+		.title = "news",
+		.username = "newschannel",
+		.linkId = 100,
+		.broadcast = true,
+	});
+	fields.sourcePeerId = 100;
+	return fields;
+}
+
+void TestBroadcastChannels() {
+	auto channel = ChannelRule();
+	Expect(Validate(channel).empty(), "channel-only rule needs no user");
+	auto post = Message(4, 0, 1'500);
+	Expect(Decide(channel, post, false).accept, "channel post without user id");
+	auto signedPost = Message(5, 99, 1'500);
+	Expect(Decide(channel, signedPost, false).accept, "signed channel post");
+
+	auto mixed = ChannelRule();
+	mixed.sources.push_back(SourceFields{
+		.peerId = 101,
+		.title = "group",
+		.username = "group",
+		.linkId = 101,
+		.broadcast = false,
+	});
+	Expect(!Validate(mixed).empty(), "mixed sources still need a user");
+	mixed.sourceUserId = 7;
+	Expect(Validate(mixed).empty(), "mixed sources accept a user");
+	auto groupHit = Message(6, 7, 1'500);
+	groupHit.peerId = 101;
+	Expect(Decide(mixed, groupHit, false).accept, "group still matches the user");
+	auto groupMiss = Message(7, 8, 1'500);
+	groupMiss.peerId = 101;
+	Expect(
+		Decide(mixed, groupMiss, false).reason == SkipReason::UserMismatch,
+		"group still rejects other users");
+	auto channelPost = Message(8, 0, 1'500);
+	Expect(Decide(mixed, channelPost, false).accept, "mixed channel ignores user");
+
+	auto hidden = channel;
+	hidden.sendMode = SendMode::HideForwardedFrom;
+	auto protectedPost = Message(9, 0, 1'500);
+	protectedPost.noForwards = true;
+	Expect(
+		Decide(hidden, protectedPost, false).reason == SkipReason::ProtectedContent,
+		"protected channel is not copied");
+
+	auto state = RuleState();
+	state.fields = channel;
+	auto row = Row(11, 0, 1'500);
+	const auto applied = ApplyHistoryPage(state, { row }, true);
+	Expect(applied.queued == 1, "channel history queues the post");
+	auto live = Message(12, 0, 1'600);
+	Expect(EnqueueLive(state, live, 2'000), "channel live post queues");
+
+	auto skips = RuleState();
+	skips.fields = channel;
+	auto blocked = Row(13, 0, 1'500);
+	blocked.noForwards = true;
+	const auto skipped = ApplyHistoryPage(skips, { blocked }, true);
+	Expect(skipped.skipped == 1 && skipped.skips.size() == 1, "protected skip is recorded");
+	Expect(skipped.skips.front().reason == SkipReason::ProtectedContent, "skip reason");
+
+	auto linked = channel;
+	linked.startMode = StartMode::ByMessage;
+	linked.startMessageLink = "https://t.me/newschannel/321";
+	Expect(PrepareRule(linked).empty(), "channel message link");
+	Expect(linked.startMessageId == 321, "channel link stores message id");
+	auto before = Message(320, 0, 9'000);
+	Expect(
+		Decide(linked, before, false).reason == SkipReason::BeforeStart,
+		"channel link start");
+	auto at = Message(321, 0, 1);
+	Expect(Decide(linked, at, false).accept, "channel anchor included");
+
+	const auto atName = ParseGroupLink("@NewsChannel");
+	Expect(atName.ok && NormalizeUsername(atName.username) == "newschannel", "at username");
+	const auto bare = ParseGroupLink("NewsChannel");
+	Expect(bare.ok && NormalizeUsername(bare.username) == "newschannel", "bare username");
+	const auto id = ParseGroupLink("123456");
+	Expect(id.ok && id.privateLink && id.privateId == 123456, "numeric id");
+	const auto botId = ParseGroupLink("-100123456");
+	Expect(botId.ok && botId.privateId == 123456, "bot api channel id");
+	const auto invite = ParseGroupLink("https://t.me/+AbC_d-1");
+	Expect(invite.ok && invite.invite && invite.inviteHash == "AbC_d-1", "invite link");
+	const auto join = ParseGroupLink("https://t.me/joinchat/AbC_d-1");
+	Expect(join.ok && join.invite && join.inviteHash == "AbC_d-1", "joinchat link");
+}
+
+void TestRecordsCsv() {
+	Expect(EscapeCsv("plain") == "plain", "plain csv");
+	Expect(EscapeCsv("a,b") == "\"a,b\"", "comma csv");
+	Expect(EscapeCsv("say \"hi\"") == "\"say \"\"hi\"\"\"", "quote csv");
+	Expect(EscapeCsv("a\nb") == "\"a\nb\"", "newline csv");
+	Expect(
+		FormatBeijingTime(1'700'000'000) == "2023-11-15 06:13:20",
+		"beijing time");
+	Expect(
+		RecordsCsvHeader().find("转发时间") == 0,
+		"chinese header");
+	Expect(
+		MakeMessageLink("NewsChannel", 0, 9) == "https://t.me/newschannel/9",
+		"public message link");
+	Expect(
+		MakeMessageLink("", 55, 9) == "https://t.me/c/55/9",
+		"private message link");
+	const auto line = FormatRecordCsv(RecordFields{
+		.time = "2023-11-15 06:13:20",
+		.account = "me / 1",
+		.source = "频道,一",
+		.sender = "频道,一",
+		.target = "目标",
+		.content = "[图片]",
+		.sourceLink = "https://t.me/c/55/9",
+		.targetLink = {},
+		.status = "已转发",
+	});
+	Expect(line.find("\"频道,一\"") != std::string::npos, "record escapes comma");
+}
+
 } // namespace
 
 int main() {
@@ -516,6 +642,8 @@ int main() {
 	TestMessageLinks();
 	TestIntervals();
 	TestSeveralTargets();
+	TestBroadcastChannels();
+	TestRecordsCsv();
 	if (gFailures) {
 		std::cerr << gFailures << " failed\n";
 		return 1;

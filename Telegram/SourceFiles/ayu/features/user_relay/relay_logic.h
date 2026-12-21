@@ -58,6 +58,7 @@ struct SourceFields {
 	std::string title;
 	std::string username;
 	std::uint64_t linkId = 0;
+	bool broadcast = false;
 };
 
 struct TargetFields {
@@ -131,7 +132,9 @@ struct ParsedMessageLink {
 struct ParsedGroupLink {
 	bool ok = false;
 	bool privateLink = false;
+	bool invite = false;
 	std::string username;
+	std::string inviteHash;
 	std::uint64_t privateId = 0;
 };
 
@@ -180,10 +183,30 @@ struct RuleState {
 	std::int64_t retryAtMs = 0;
 };
 
+struct SkipEvent {
+	std::uint64_t sourcePeerId = 0;
+	std::uint64_t messageId = 0;
+	int targetIndex = 0;
+	SkipReason reason = SkipReason::Accept;
+};
+
 struct PageResult {
 	int queued = 0;
 	int skipped = 0;
 	bool scanFinished = false;
+	std::vector<SkipEvent> skips;
+};
+
+struct RecordFields {
+	std::string time;
+	std::string account;
+	std::string source;
+	std::string sender;
+	std::string target;
+	std::string content;
+	std::string sourceLink;
+	std::string targetLink;
+	std::string status;
 };
 
 struct SendBatch {
@@ -223,7 +246,11 @@ void MirrorTargets(RuleFields &fields);
 	std::uint64_t sourcePeerId,
 	std::uint64_t messageId);
 void InsertPending(TargetState &target, PendingItem item);
-bool EnqueueLive(RuleState &state, const MessageView &message, std::int64_t nowMs);
+bool EnqueueLive(
+	RuleState &state,
+	const MessageView &message,
+	std::int64_t nowMs,
+	std::vector<SkipEvent> *skips = nullptr);
 PageResult ApplyHistoryPage(
 	RuleState &state,
 	int sourceIndex,
@@ -249,5 +276,17 @@ bool DropQueued(RuleState &state, std::uint64_t messageId);
 
 [[nodiscard]] bool CaughtUp(const RuleState &state);
 [[nodiscard]] std::string ProgressText(const RuleState &state);
+[[nodiscard]] bool SourceIsBroadcast(
+	const RuleFields &fields,
+	std::uint64_t peerId);
+[[nodiscard]] bool NeedsSourceUser(const RuleFields &fields);
+[[nodiscard]] std::string EscapeCsv(std::string text);
+[[nodiscard]] std::string FormatBeijingTime(std::int64_t unixSeconds);
+[[nodiscard]] std::string RecordsCsvHeader();
+[[nodiscard]] std::string FormatRecordCsv(const RecordFields &fields);
+[[nodiscard]] std::string MakeMessageLink(
+	const std::string &username,
+	std::uint64_t linkId,
+	std::uint64_t messageId);
 
 } // namespace UserRelay
