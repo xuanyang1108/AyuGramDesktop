@@ -106,6 +106,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/features/forward/ayu_forward.h"
 #include "ayu/features/search_collector/collector_section.h"
+#include "styles/style_ayu_styles.h"
 
 
 namespace {
@@ -2926,10 +2927,26 @@ void MainWidget::ensureThirdColumnResizeAreaCreated() {
 		if (!isThreeColumn() || !_thirdSection) {
 			return;
 		}
-		Core::App().settings().setThirdColumnWidth(std::clamp(
-			Core::App().settings().thirdColumnWidth(),
-			st::columnMinimalWidthThird,
-			st::columnMaximalWidthThird));
+		if (Ayu::SearchCollect::PanelColumnActive()) {
+			const auto maxWidth = std::max(
+				st::collectPanelMinWidth,
+				width()
+					- st::columnMinimalWidthLeft
+					- (Ayu::SearchCollect::PanelExpanded()
+						? 0
+						: st::columnMinimalWidthMain));
+			const auto widthNow = std::clamp(
+				Core::App().settings().thirdColumnWidth(),
+				st::collectPanelMinWidth,
+				maxWidth);
+			Core::App().settings().setThirdColumnWidth(widthNow);
+			Ayu::SearchCollect::RememberPanelWidth(widthNow);
+		} else {
+			Core::App().settings().setThirdColumnWidth(std::clamp(
+				Core::App().settings().thirdColumnWidth(),
+				st::columnMinimalWidthThird,
+				st::columnMaximalWidthThird));
+		}
 		Core::App().saveSettingsDelayed();
 	};
 	createResizeArea(

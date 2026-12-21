@@ -17,6 +17,9 @@
 #include "ui/painter.h"
 #include "window/section_memento.h"
 #include "window/section_widget.h"
+#include "styles/style_ayu_styles.h"
+#include "window/main_window.h"
+#include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
 #include <QtCore/QPointer>
@@ -35,6 +38,7 @@
 #include <QtWidgets/QProgressBar>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QScrollArea>
+#include <QtWidgets/QSizePolicy>
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QTableWidget>
@@ -168,6 +172,7 @@ private:
 	QVector<QPushButton*> _tabs;
 	QPlainTextEdit *_keywords = nullptr;
 	QLabel *_accountChip = nullptr;
+	QPushButton *_expand = nullptr;
 	QLabel *_step = nullptr;
 	QLabel *_headline = nullptr;
 	QLabel *_detail = nullptr;
@@ -328,6 +333,14 @@ void Panel::build() {
 	_accountChip = new QLabel(_root);
 	_accountChip->setObjectName(u"muted"_q);
 	header->addWidget(_accountChip, 1);
+	_expand = new QPushButton(u"放大"_q, _root);
+	_expand->setObjectName(u"ghost"_q);
+	_expand->connect(_expand, &QPushButton::clicked, this, [=](bool) {
+		SetPanelExpanded(!PanelExpanded());
+		_expand->setText(PanelExpanded() ? u"还原"_q : u"放大"_q);
+		controller()->updateColumnLayout();
+	});
+	header->addWidget(_expand);
 	const auto close = new QPushButton(u"关闭"_q, _root);
 	close->setObjectName(u"ghost"_q);
 	close->connect(close, &QPushButton::clicked, this, [=](bool) {
@@ -659,13 +672,17 @@ QWidget *Panel::buildResults() {
 		qOverload<int>(&QComboBox::currentIndexChanged),
 		this,
 		[=](int) { changed(); });
-	filters->addWidget(_filterText, 2);
-	filters->addWidget(_filterBot, 1);
-	filters->addWidget(_filterKeyword, 1);
-	filters->addWidget(_filterType, 1);
+	_filterText->setPlaceholderText(u"搜索名称或链接..."_q);
+	_filterText->setMinimumWidth(0);
+	filters->addWidget(_filterText, 1);
 	layout->addLayout(filters);
+	const auto filterChoices = new QHBoxLayout();
+	filterChoices->addWidget(_filterBot, 1);
+	filterChoices->addWidget(_filterKeyword, 1);
+	filterChoices->addWidget(_filterType, 1);
+	layout->addLayout(filterChoices);
 
-	const auto actions = new QHBoxLayout();
+	const auto actions = new QGridLayout();
 	const auto backfill = new QPushButton(u"补采管理员/机器人"_q, page);
 	backfill->setObjectName(u"ghost"_q);
 	backfill->connect(backfill, &QPushButton::clicked, this, [=](bool) {
@@ -702,19 +719,23 @@ QWidget *Panel::buildResults() {
 	clear->connect(clear, &QPushButton::clicked, this, [=](bool) {
 		Service::Instance().clearResults();
 	});
-	actions->addWidget(backfill);
-	actions->addWidget(excel);
-	actions->addWidget(csv);
-	actions->addWidget(clear);
+	for (const auto button : { backfill, excel, csv, clear }) {
+		button->setMinimumWidth(button->sizeHint().width());
+		button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+	}
+	actions->addWidget(backfill, 0, 0);
+	actions->addWidget(excel, 0, 1);
+	actions->addWidget(csv, 1, 0);
+	actions->addWidget(clear, 1, 1);
 	layout->addLayout(actions);
 
 	_table = new QTableWidget(page);
 	_table->setColumnCount(11);
 	_table->setHorizontalHeaderLabels({
 		u"#"_q,
-		u"来源机器人"_q,
+		u"来源"_q,
 		u"关键词"_q,
-		u"群/频道名称"_q,
+		u"名称"_q,
 		u"链接"_q,
 		u"人数"_q,
 		u"类型"_q,
@@ -723,7 +744,17 @@ QWidget *Panel::buildResults() {
 		u"管理机器人"_q,
 		u"采集时间"_q,
 	});
-	_table->horizontalHeader()->setStretchLastSection(true);
+	_table->horizontalHeader()->setStretchLastSection(false);
+	_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+	_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+	_table->setColumnWidth(0, st::collectTableIndexWidth);
+	_table->setColumnWidth(1, st::collectTableSourceWidth);
+	_table->setColumnWidth(2, st::collectTableKeywordWidth);
+	_table->setColumnWidth(4, st::collectTableLinkWidth);
+	_table->setColumnWidth(5, st::collectTableMembersWidth);
+	_table->setColumnWidth(6, st::collectTableTypeWidth);
+	_table->setColumnWidth(7, st::collectTableRemarkWidth);
+	_table->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 	_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
 	_table->setSelectionBehavior(QAbstractItemView::SelectRows);
 	_table->verticalHeader()->setVisible(false);
@@ -1272,6 +1303,9 @@ namespace {
 bool ForcedThirdColumn = false;
 bool PreviousInfoEnabled = false;
 bool PreviousTabbedEnabled = false;
+bool ColumnRequested = false;
+bool Expanded = false;
+int PreviousThirdWidth = 0;
 
 void RestoreThirdColumnFlags(
 		not_null<Window::SessionController*> controller) {
@@ -1293,11 +1327,18 @@ void ClosePanel(not_null<Window::SessionController*> controller) {
 	}
 	const auto panel = ShownPanel;
 	ShownPanel = nullptr;
+	Expanded = false;
+	ColumnRequested = false;
+	if (PreviousThirdWidth > 0) {
+		Core::App().settings().setThirdColumnWidth(PreviousThirdWidth);
+		PreviousThirdWidth = 0;
+	}
 	if (ForcedThirdColumn) {
 		controller->closeThirdSection();
 		RestoreThirdColumnFlags(controller);
 	} else if (controller->adaptive().isThreeColumn() && panel) {
 		panel->requestClose();
+		controller->updateColumnLayout();
 	} else {
 		controller->showBackFromStack();
 	}
@@ -1322,14 +1363,24 @@ void ShowPanel(
 		auto &settings = Core::App().settings();
 		PreviousInfoEnabled = settings.thirdSectionInfoEnabled();
 		PreviousTabbedEnabled = settings.tabbedSelectorSectionEnabled();
+		PreviousThirdWidth = settings.thirdColumnWidth();
+		ColumnRequested = true;
+		Expanded = false;
+		const auto wanted = PanelPreferredWidth();
+		settings.setThirdColumnWidth(wanted);
 		if (!PreviousInfoEnabled && !PreviousTabbedEnabled) {
 			settings.setThirdSectionInfoEnabled(true);
 			ForcedThirdColumn = true;
 		}
 		if (!controller->adaptive().isThreeColumn()) {
 			controller->resizeForThirdSection();
-			controller->updateColumnLayout();
+		} else {
+			const auto current = std::max(PreviousThirdWidth, 0);
+			if (wanted > current) {
+				controller->widget()->tryToExtendWidthBy(wanted - current);
+			}
 		}
+		controller->updateColumnLayout();
 		controller->showSection(
 			std::move(memento),
 			Window::SectionShow(
@@ -1346,6 +1397,34 @@ bool IsPanel(QWidget *widget) {
 
 bool PanelShown() {
 	return ShownPanel != nullptr;
+}
+
+bool PanelColumnActive() {
+	return ColumnRequested || (ShownPanel != nullptr);
+}
+
+bool PanelExpanded() {
+	return Expanded;
+}
+
+int PanelPreferredWidth() {
+	const auto saved = Service::Instance().settings().panelWidth;
+	const auto width = (saved > 0) ? saved : st::collectPanelWidth;
+	return std::max(width, st::collectPanelMinWidth);
+}
+
+void RememberPanelWidth(int width) {
+	Service::Instance().settings().panelWidth = std::max(
+		width,
+		st::collectPanelMinWidth);
+	Service::Instance().saveSettings();
+}
+
+void SetPanelExpanded(bool expanded) {
+	Expanded = expanded;
+	if (!expanded) {
+		Core::App().settings().setThirdColumnWidth(PanelPreferredWidth());
+	}
 }
 
 } // namespace Ayu::SearchCollect

@@ -22,5 +22,10 @@ void ShowPanel(
 void ClosePanel(not_null<Window::SessionController*> controller);
 [[nodiscard]] bool IsPanel(QWidget *widget);
 [[nodiscard]] bool PanelShown();
+[[nodiscard]] bool PanelColumnActive();
+[[nodiscard]] bool PanelExpanded();
+[[nodiscard]] int PanelPreferredWidth();
+void RememberPanelWidth(int width);
+void SetPanelExpanded(bool expanded);
 
 } // namespace Ayu::SearchCollect

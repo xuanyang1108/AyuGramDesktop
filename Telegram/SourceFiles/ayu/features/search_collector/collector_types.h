@@ -77,6 +77,7 @@ struct Settings {
 	bool respectFloodWait = true;
 	bool dedupeByLink = true;
 	bool filterAds = true;
+	int panelWidth = 0;
 	std::array<bool, kCategoryCount> categories{};
 	AccountPrefs accounts;
 	NotifySettings notify;

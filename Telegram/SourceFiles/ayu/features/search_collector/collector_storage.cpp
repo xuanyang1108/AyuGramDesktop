@@ -118,6 +118,7 @@ Settings LoadSettings() {
 		result.respectFloodWait);
 	result.dedupeByLink = json.value("dedupeByLink", result.dedupeByLink);
 	result.filterAds = json.value("filterAds", result.filterAds);
+	result.panelWidth = json.value("panelWidth", result.panelWidth);
 	if (json.contains("categories") && json["categories"].is_object()) {
 		const auto &categories = json["categories"];
 		for (auto i = 0; i < kCategoryCount; ++i) {
@@ -204,6 +205,7 @@ void SaveSettings(const Settings &settings) {
 		{ "respectFloodWait", settings.respectFloodWait },
 		{ "dedupeByLink", settings.dedupeByLink },
 		{ "filterAds", settings.filterAds },
+		{ "panelWidth", settings.panelWidth },
 		{ "categories", std::move(categories) },
 		{ "accounts", {
 			{ "workingUserId", settings.accounts.workingUserId },

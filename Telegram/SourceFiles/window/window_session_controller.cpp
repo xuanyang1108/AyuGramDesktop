@@ -132,6 +132,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/features/search_collector/collector_section.h"
+#include "styles/style_ayu_styles.h"
 
 
 namespace Window {
@@ -2665,15 +2667,22 @@ auto SessionController::computeColumnLayout() const -> ColumnLayout {
 	} else {
 		layout = Adaptive::WindowLayout::ThreeColumn;
 		dialogsWidth = countDialogsWidthFromRatio(bodyWidth);
-		thirdWidth = countThirdColumnWidthFromRatio(bodyWidth);
-		auto shrink = shrinkDialogsAndThirdColumns(
-			dialogsWidth,
-			thirdWidth,
-			bodyWidth);
-		dialogsWidth = shrink.dialogsWidth;
-		thirdWidth = shrink.thirdWidth;
-
-		chatWidth = bodyWidth - dialogsWidth - thirdWidth;
+		if (Ayu::SearchCollect::PanelExpanded()) {
+			accumulate_min(
+				dialogsWidth,
+				bodyWidth - st::collectPanelMinWidth);
+			thirdWidth = bodyWidth - dialogsWidth;
+			chatWidth = 0;
+		} else {
+			thirdWidth = countThirdColumnWidthFromRatio(bodyWidth);
+			auto shrink = shrinkDialogsAndThirdColumns(
+				dialogsWidth,
+				thirdWidth,
+				bodyWidth);
+			dialogsWidth = shrink.dialogsWidth;
+			thirdWidth = shrink.thirdWidth;
+			chatWidth = bodyWidth - dialogsWidth - thirdWidth;
+		}
 	}
 	return { bodyWidth, dialogsWidth, chatWidth, thirdWidth, layout };
 }
@@ -2692,6 +2701,17 @@ int SessionController::countDialogsWidthFromRatio(int bodyWidth) const {
 }
 
 int SessionController::countThirdColumnWidthFromRatio(int bodyWidth) const {
+	if (Ayu::SearchCollect::PanelColumnActive()) {
+		auto result = Ayu::SearchCollect::PanelPreferredWidth();
+		const auto maxWidth = std::max(
+			st::collectPanelMinWidth,
+			bodyWidth
+				- st::columnMinimalWidthLeft
+				- st::columnMinimalWidthMain);
+		accumulate_max(result, st::collectPanelMinWidth);
+		accumulate_min(result, maxWidth);
+		return result;
+	}
 	auto result = Core::App().settings().thirdColumnWidth();
 	accumulate_max(result, st::columnMinimalWidthThird);
 	accumulate_min(result, st::columnMaximalWidthThird);

@@ -126,6 +126,15 @@ ayuServiceTimeBadgeTrailingInset: 3px;
 ayuServiceTimeBadgeLastLineWidthAdd: 9px;
 
 collectSearchSkip: 6px;
+collectPanelWidth: 540px;
+collectPanelMinWidth: 420px;
+collectTableIndexWidth: 36px;
+collectTableSourceWidth: 78px;
+collectTableKeywordWidth: 78px;
+collectTableLinkWidth: 150px;
+collectTableMembersWidth: 58px;
+collectTableTypeWidth: 58px;
+collectTableRemarkWidth: 52px;
 collectSearchButton: RoundButton(defaultActiveButton) {
 	height: 28px;
 	radius: 14px;
