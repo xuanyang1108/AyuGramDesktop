@@ -6,6 +6,8 @@
 // Copyright @Radolyn, 2026
 #include "ayu/features/user_relay/relay_controller.h"
 
+#include "ayu/features/user_relay/collect_controller.h"
+
 #include "api/api_common.h"
 #include "ayu/libs/json.hpp"
 #include "base/algorithm.h"
@@ -438,12 +440,14 @@ void Start(not_null<Main::Session*> session) {
 	crl::on_main(session, [=] {
 		raw->arm();
 	});
+	UserCollect::Start(session);
 }
 
 void Consider(not_null<HistoryItem*> item) {
 	if (const auto controller = Controller::TryGet(&item->history()->session())) {
 		controller->consider(item);
 	}
+	UserCollect::Consider(item);
 }
 
 void Controller::shutdown() {

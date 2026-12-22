@@ -6,6 +6,7 @@
 // Copyright @Radolyn, 2026
 #include "ayu/ui/settings/settings_user_relay.h"
 
+#include "ayu/features/user_relay/collect_controller.h"
 #include "ayu/features/user_relay/relay_controller.h"
 #include "base/call_delayed.h"
 #include "base/unique_qptr.h"
@@ -553,7 +554,8 @@ void ResolveGroupLink(
 		not_null<QWidget*> guard,
 		const QString &text,
 		bool allowBroadcast,
-		Fn<void(not_null<PeerData*>)> done) {
+		Fn<void(not_null<PeerData*>)> done,
+		const QString &reject = QString()) {
 	const auto parsed = ParseGroupLink(text.trimmed().toStdString());
 	if (!parsed.ok) {
 		controller->showToast(allowBroadcast
@@ -565,6 +567,10 @@ void ResolveGroupLink(
 		const auto group = peer->isChat() || peer->isMegagroup();
 		if (group || (allowBroadcast && peer->isBroadcast())) {
 			done(peer);
+			return;
+		}
+		if (!reject.isEmpty()) {
+			controller->showToast(reject);
 			return;
 		}
 		controller->showToast(allowBroadcast
@@ -1215,6 +1221,295 @@ void FillEditor(
 	}
 }
 
+void FillCollect(
+		not_null<Ui::VerticalLayout*> layout,
+		not_null<Window::SessionController*> controller,
+		not_null<UserCollect::CollectSettings*> draft,
+		Fn<void()> afterSave,
+		Fn<void(Fn<void(bool)>)> installSave) {
+	const auto collect = UserCollect::Controller::TryGet(&controller->session());
+	if (!collect) {
+		return;
+	}
+	const auto session = &controller->session();
+	const auto show = controller->uiShow();
+	const auto sectionPad = style::margins(0, 0, 0, st::boxLittleSkip);
+	const auto rowsPad = style::margins(0, st::boxLittleSkip, 0, 0);
+	const auto addSection = [=](const QString &title) {
+		const auto box = layout->add(
+			object_ptr<SectionBox>(layout),
+			st::boxRowPadding);
+		box->inner()->add(
+			object_ptr<Ui::FlatLabel>(
+				box->inner(),
+				rpl::single(title),
+				st::defaultFlatLabel),
+			sectionPad);
+		return box->inner();
+	};
+
+	const auto groupInner = addSection(u"采集群"_q);
+	const auto groupRow = groupInner->add(object_ptr<FieldActionRow>(
+		groupInner,
+		rpl::single(u"输入群链接"_q),
+		u"添加"_q,
+		true));
+	const auto groupField = groupRow->field();
+	const auto groupsHost = groupInner->add(
+		object_ptr<PeerRows>(groupInner, session),
+		rowsPad);
+	const auto rebuildGroups = layout->lifetime().make_state<Fn<void()>>();
+	*rebuildGroups = [=] {
+		auto rows = std::vector<PeerRows::Row>();
+		rows.reserve(draft->groups.size());
+		for (auto index = 0; index < int(draft->groups.size()); ++index) {
+			const auto title = draft->groups[index].title.empty()
+				? u"采集群"_q
+				: QString::fromStdString(draft->groups[index].title);
+			rows.push_back({
+				.id = draft->groups[index].peerId,
+				.title = title,
+				.showPhoto = true,
+				.removable = true,
+				.onRemove = [=] {
+					if (index < int(draft->groups.size())) {
+						draft->groups.erase(draft->groups.begin() + index);
+					}
+					crl::on_main(layout, [=] { (*rebuildGroups)(); });
+				},
+			});
+		}
+		groupsHost->setRows(std::move(rows));
+	};
+	groupRow->setClickedCallback([=] {
+		ResolveGroupLink(
+			controller,
+			session,
+			layout,
+			groupField->getLastText(),
+			false,
+			[=](not_null<PeerData*> peer) {
+				for (const auto &group : draft->groups) {
+					if (group.peerId == peer->id.value) {
+						controller->showToast(u"这个采集群已经加过了"_q);
+						return;
+					}
+				}
+				auto added = UserCollect::CollectGroup();
+				added.peerId = peer->id.value;
+				added.title = peer->name().toStdString();
+				added.username = NormalizeUsername(peer->username().toStdString());
+				if (peer->isChannel()) {
+					added.bareId = peerToChannel(peer->id).bare;
+				} else if (peer->isChat()) {
+					added.bareId = peerToChat(peer->id).bare;
+				}
+				draft->groups.push_back(std::move(added));
+				groupField->setText(QString());
+				(*rebuildGroups)();
+			},
+			u"请添加群，不采集频道、个人用户或机器人"_q);
+	});
+	(*rebuildGroups)();
+
+	AddSkip(layout, st::boxLittleSkip);
+	const auto pushInner = addSection(u"推送频道"_q);
+	const auto pushRow = pushInner->add(object_ptr<FieldActionRow>(
+		pushInner,
+		rpl::single(u"输入频道或群链接"_q),
+		u"确定"_q,
+		false));
+	const auto pushField = pushRow->field();
+	const auto pushHost = pushInner->add(
+		object_ptr<PeerRows>(pushInner, session),
+		rowsPad);
+	const auto refreshPush = layout->lifetime().make_state<Fn<void()>>();
+	*refreshPush = [=] {
+		auto rows = std::vector<PeerRows::Row>();
+		rows.push_back({
+			.id = draft->pushPeerId,
+			.title = draft->pushTitle.empty()
+				? u"未选择"_q
+				: QString::fromStdString(draft->pushTitle),
+			.showPhoto = draft->pushPeerId != 0,
+			.removable = draft->pushPeerId != 0,
+			.onRemove = [=] {
+				draft->pushPeerId = 0;
+				draft->pushTitle.clear();
+				crl::on_main(layout, [=] { (*refreshPush)(); });
+			},
+		});
+		pushHost->setRows(std::move(rows));
+	};
+	pushRow->setClickedCallback([=] {
+		ResolveGroupLink(
+			controller,
+			session,
+			layout,
+			pushField->getLastText(),
+			true,
+			[=](not_null<PeerData*> peer) {
+				draft->pushPeerId = peer->id.value;
+				draft->pushTitle = peer->name().toStdString();
+				pushField->setText(QString());
+				(*refreshPush)();
+			},
+			u"请选择群或频道，不是个人用户"_q);
+	});
+	(*refreshPush)();
+
+	AddSkip(layout, st::boxLittleSkip);
+	layout->add(
+		object_ptr<Ui::FlatLabel>(
+			layout,
+			rpl::single(u"起始时间（北京时间）"_q),
+			st::boxDividerLabel),
+		st::boxRowPadding);
+	const auto startText = layout->lifetime().make_state<rpl::variable<QString>>(
+		draft->startTime
+			? FormatStart(draft->startTime)
+			: u"未填写，只采集开启后的新发言"_q);
+	AddButtonWithIcon(
+		layout,
+		startText->value(),
+		st::settingsButton,
+		{ &st::menuIconSchedule }
+	)->setClickedCallback([=] {
+		show->show(Box([=](not_null<Ui::GenericBox*> timeBox) {
+			timeBox->setTitle(rpl::single(u"起始时间（北京时间）"_q));
+			const auto host = timeBox->addRow(
+				object_ptr<Ui::FixedHeightWidget>(
+					timeBox,
+					st::defaultInputField.heightMin));
+			const auto edit = Ui::CreateChild<QDateTimeEdit>(host);
+			edit->setDisplayFormat(u"yyyy-MM-dd HH:mm"_q);
+			edit->setCalendarPopup(true);
+			edit->setDateTime(WallAsLocal(
+				draft->startTime
+					? draft->startTime
+					: QDateTime::currentSecsSinceEpoch()));
+			host->sizeValue() | rpl::on_next([=](QSize size) {
+				edit->setGeometry(QRect(QPoint(), size));
+			}, host->lifetime());
+			timeBox->addButton(rpl::single(u"确定"_q), [=] {
+				const auto picked = edit->dateTime();
+				draft->startTime = WallToUnix(picked.date(), picked.time());
+				*startText = FormatStart(draft->startTime);
+				timeBox->closeBox();
+			});
+			timeBox->addButton(rpl::single(u"清空"_q), [=] {
+				draft->startTime = 0;
+				*startText = u"未填写，只采集开启后的新发言"_q;
+				timeBox->closeBox();
+			});
+			timeBox->addButton(rpl::single(u"取消"_q), [=] {
+				timeBox->closeBox();
+			});
+		}));
+	});
+
+	layout->add(
+		object_ptr<Ui::FlatLabel>(
+			layout,
+			rpl::single(u"自动推送间隔（分钟）"_q),
+			st::boxDividerLabel),
+		st::boxRowPadding);
+	const auto intervalField = layout->add(
+		object_ptr<Ui::InputField>(
+			layout,
+			st::windowFilterNameInput,
+			Ui::InputField::Mode::SingleLine,
+			rpl::single(u"分钟，0 表示不自动推送"_q)),
+		st::boxRowPadding);
+	intervalField->setText(QString::number(draft->pushIntervalMinutes));
+	layout->add(
+		object_ptr<Ui::FlatLabel>(
+			layout,
+			rpl::single(u"填 0 就只在点「立即发送到频道」时发送。有新变化才会自动推送。"_q),
+			st::boxDividerLabel),
+		st::boxRowPadding);
+
+	const auto enabled = layout->add(
+		object_ptr<Ui::Checkbox>(
+			layout,
+			u"启用采集"_q,
+			draft->enabled,
+			st::defaultBoxCheckbox),
+		st::settingsCheckboxPadding);
+	layout->add(
+		object_ptr<Ui::FlatLabel>(
+			layout,
+			collect->watchStatus(),
+			st::boxDividerLabel),
+		st::boxRowPadding);
+	layout->add(
+		object_ptr<SideAction>(layout, u"立即发送到频道"_q, false),
+		st::boxRowPadding
+	)->setClickedCallback([=] {
+		const auto current = UserCollect::Controller::TryGet(session);
+		if (!current) {
+			return;
+		}
+		auto secondsOk = false;
+		const auto minutes = intervalField->getLastText().trimmed().toInt(
+			&secondsOk);
+		draft->pushIntervalMinutes = secondsOk ? minutes : 30;
+		draft->enabled = enabled->checked();
+		const auto saved = current->save(*draft);
+		if (!saved.isEmpty()) {
+			controller->showToast(saved);
+			return;
+		}
+		const auto error = current->sendNow();
+		if (!error.isEmpty()) {
+			controller->showToast(error);
+		} else {
+			controller->showToast(u"已开始发送到频道"_q);
+		}
+	});
+	layout->add(
+		object_ptr<SideAction>(layout, u"打开采集表"_q, false),
+		st::boxRowPadding
+	)->setClickedCallback([=] {
+		if (const auto current = UserCollect::Controller::TryGet(session)) {
+			current->openTable();
+		}
+	});
+
+	if (installSave) {
+		installSave([=](bool quiet) {
+			auto secondsOk = false;
+			const auto minutes = intervalField->getLastText().trimmed().toInt(
+				&secondsOk);
+			draft->pushIntervalMinutes = secondsOk ? minutes : 30;
+			draft->enabled = enabled->checked();
+			for (auto &group : draft->groups) {
+				if (const auto peer = session->data().peerLoaded(
+						PeerId(PeerIdHelper{ group.peerId }))) {
+					group.title = peer->name().toStdString();
+				}
+			}
+			const auto current = UserCollect::Controller::TryGet(session);
+			if (!current) {
+				return;
+			}
+			const auto error = current->save(*draft);
+			if (!error.isEmpty()) {
+				if (!quiet) {
+					controller->showToast(error);
+				}
+				return;
+			}
+			if (!quiet) {
+				controller->showToast(u"已保存"_q);
+			}
+			if (afterSave) {
+				afterSave();
+			}
+		});
+	}
+}
+
 void EditRuleBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller,
@@ -1253,13 +1548,60 @@ void EditRuleBox(
 	});
 }
 
+class PanelTabs final : public Ui::RpWidget {
+public:
+	PanelTabs(QWidget *parent, int current, Fn<void(int)> changed)
+	: RpWidget(parent)
+	, _relay(Ui::CreateChild<SideAction>(this, u"发言转发"_q, false))
+	, _collect(Ui::CreateChild<SideAction>(this, u"用户采集"_q, false))
+	, _current(current) {
+		_relay->setClickedCallback([=] {
+			if (_current != 0) {
+				changed(0);
+			}
+		});
+		_collect->setClickedCallback([=] {
+			if (_current != 1) {
+				changed(1);
+			}
+		});
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		_relay->moveToLeft(0, 0, newWidth);
+		_collect->moveToLeft(
+			_relay->width() + st::boxLittleSkip,
+			0,
+			newWidth);
+		return std::max(_relay->height(), _collect->height());
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setPen(st::windowActiveTextFg);
+		const auto tab = (_current == 0) ? _relay : _collect;
+		p.drawLine(
+			tab->x(),
+			height() - st::lineWidth,
+			tab->x() + tab->width(),
+			height() - st::lineWidth);
+	}
+
+private:
+	SideAction *_relay = nullptr;
+	SideAction *_collect = nullptr;
+	int _current = 0;
+
+};
+
 class PanelHeader final : public Ui::RpWidget {
 public:
-	PanelHeader(QWidget *parent, Fn<void()> save)
+	PanelHeader(QWidget *parent, const QString &title, Fn<void()> save)
 	: RpWidget(parent)
 	, _title(Ui::CreateChild<Ui::FlatLabel>(
 		this,
-		rpl::single(u"发言转发"_q),
+		rpl::single(title),
 		st::boxTitle))
 	, _save(Ui::CreateChild<Ui::RoundButton>(
 		this,
@@ -1309,11 +1651,14 @@ private:
 	Ui::ScrollArea *_scroll = nullptr;
 	Ui::VerticalLayout *_inner = nullptr;
 	Fn<void(bool quiet)> _save;
+	UserCollect::CollectSettings _collectDraft;
 	std::uint64_t _ruleId = 0;
+	int _tab = 0;
 	bool _creating = false;
 	bool _pause = false;
 	bool _inSave = false;
 	bool _rebuildQueued = false;
+	bool _collectDraftReady = false;
 
 };
 
@@ -1337,7 +1682,7 @@ RelaySidePanel::RelaySidePanel(
 			_ruleId = rules.front().id;
 		}
 		relay->structureChanges() | rpl::on_next([=] {
-			if (_pause) {
+			if (_pause || _tab != 0) {
 				return;
 			}
 			crl::on_main(this, [=] { rebuild(); });
@@ -1399,11 +1744,40 @@ void RelaySidePanel::rebuild() {
 	const auto layout = owned.data();
 	AddSkip(layout);
 	layout->add(
-		object_ptr<PanelHeader>(layout, [=] {
-			requestSave(false);
+		object_ptr<PanelTabs>(layout, _tab, [=](int tab) {
+			_tab = tab;
+			crl::on_main(this, [=] { rebuild(); });
 		}),
 		st::boxRowPadding);
 	AddSkip(layout, st::boxLittleSkip);
+	layout->add(
+		object_ptr<PanelHeader>(
+			layout,
+			(_tab == 0) ? u"发言转发"_q : u"用户采集"_q,
+			[=] {
+				requestSave(false);
+			}),
+		st::boxRowPadding);
+	AddSkip(layout, st::boxLittleSkip);
+	if (_tab == 1) {
+		if (!_collectDraftReady) {
+			if (const auto collect = UserCollect::Controller::TryGet(
+					&_controller->session())) {
+				_collectDraft = collect->settings();
+			}
+			_collectDraftReady = true;
+		}
+		FillCollect(
+			layout,
+			_controller,
+			&_collectDraft,
+			[=] { scheduleRebuild(); },
+			[=](Fn<void(bool)> callback) { _save = std::move(callback); });
+		AddSkip(layout);
+		_inner = _scroll->setOwnedWidget(std::move(owned));
+		_inner->resizeToWidth(std::max(width(), st::columnMinimalWidthThird));
+		return;
+	}
 	const auto relay = Controller::TryGet(&_controller->session());
 	auto fields = RuleFields();
 	if (relay && !_creating) {
