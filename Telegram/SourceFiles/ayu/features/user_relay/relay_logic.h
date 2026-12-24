@@ -25,6 +25,7 @@ enum class SendMode : std::uint8_t {
 enum class StartMode : std::uint8_t {
 	ByTime = 0,
 	ByMessage = 1,
+	Sync = 2,
 };
 
 enum class IntervalMode : std::uint8_t {

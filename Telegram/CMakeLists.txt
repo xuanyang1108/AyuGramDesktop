@@ -253,10 +253,6 @@ set(ayugram_files
         ayu/features/user_relay/relay_logic.h
         ayu/features/user_relay/relay_controller.cpp
         ayu/features/user_relay/relay_controller.h
-        ayu/features/user_relay/collect_logic.cpp
-        ayu/features/user_relay/collect_logic.h
-        ayu/features/user_relay/collect_controller.cpp
-        ayu/features/user_relay/collect_controller.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h

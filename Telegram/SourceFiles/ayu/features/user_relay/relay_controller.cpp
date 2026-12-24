@@ -6,8 +6,6 @@
 // Copyright @Radolyn, 2026
 #include "ayu/features/user_relay/relay_controller.h"
 
-#include "ayu/features/user_relay/collect_controller.h"
-
 #include "api/api_common.h"
 #include "ayu/libs/json.hpp"
 #include "base/algorithm.h"
@@ -440,14 +438,12 @@ void Start(not_null<Main::Session*> session) {
 	crl::on_main(session, [=] {
 		raw->arm();
 	});
-	UserCollect::Start(session);
 }
 
 void Consider(not_null<HistoryItem*> item) {
 	if (const auto controller = Controller::TryGet(&item->history()->session())) {
 		controller->consider(item);
 	}
-	UserCollect::Consider(item);
 }
 
 void Controller::shutdown() {
@@ -508,6 +504,7 @@ QString Controller::saveRule(RuleFields fields) {
 			return u"已经有一条相同的规则"_q;
 		}
 	}
+	auto turnedOn = fields.enabled;
 	if (!fields.id) {
 		auto nextId = std::uint64_t(0);
 		for (const auto &state : _rules) {
@@ -518,13 +515,39 @@ QString Controller::saveRule(RuleFields fields) {
 		created.fields = std::move(fields);
 		_rules.push_back(std::move(created));
 	} else if (const auto state = find(fields.id)) {
+		turnedOn = fields.enabled && !state->fields.enabled;
 		ApplyFields(*state, fields);
 	} else {
 		return u"这条规则已经不在了"_q;
 	}
+	if (const auto state = find(fields.id)) {
+		if (state->fields.startMode == StartMode::Sync) {
+			if (turnedOn) {
+				state->fields.startTime = NowMs() / 1000;
+				ResetProgress(*state);
+			}
+			state->scanFinished = true;
+			for (auto &source : state->sources) {
+				source.scanFinished = true;
+			}
+		}
+		if (!state->fields.enabled) {
+			_timer.cancel();
+			if (_requestId) {
+				_session->api().request(base::take(_requestId)).cancel();
+			}
+			for (auto index = 0; index < int(state->targets.size()); ++index) {
+				if (!state->targets[index].inFlight.empty()) {
+					UndoTake(*state, index);
+				}
+			}
+		}
+	}
 	bumpStructure();
 	saveNow();
-	pump();
+	if (const auto state = find(fields.id); state && state->fields.enabled) {
+		pump();
+	}
 	return {};
 }
 
@@ -542,6 +565,27 @@ void Controller::setEnabled(std::uint64_t id, bool enabled) {
 		return;
 	}
 	state->fields.enabled = enabled;
+	if (enabled && state->fields.startMode == StartMode::Sync) {
+		state->fields.startTime = NowMs() / 1000;
+		ResetProgress(*state);
+		state->scanFinished = true;
+		for (auto &source : state->sources) {
+			source.scanFinished = true;
+		}
+	}
+	if (!enabled) {
+		_timer.cancel();
+		if (_requestId) {
+			_session->api().request(base::take(_requestId)).cancel();
+		}
+		for (auto &rule : _rules) {
+			for (auto index = 0; index < int(rule.targets.size()); ++index) {
+				if (!rule.targets[index].inFlight.empty()) {
+					UndoTake(rule, index);
+				}
+			}
+		}
+	}
 	bumpProgress();
 	saveNow();
 	if (enabled) {
@@ -1008,6 +1052,8 @@ void Controller::load() {
 			fields.enabled = node.value("enabled", false);
 			fields.startMode = (node.value("startMode", 0) == int(StartMode::ByMessage))
 				? StartMode::ByMessage
+				: (node.value("startMode", 0) == int(StartMode::Sync))
+				? StartMode::Sync
 				: StartMode::ByTime;
 			fields.startTime = node.value("startTime", std::int64_t(0));
 			fields.startMessageId = ReadU64(node, "startMessageId");

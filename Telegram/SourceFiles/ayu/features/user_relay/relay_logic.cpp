@@ -146,7 +146,9 @@ void QueueAccepted(
 
 [[nodiscard]] std::int64_t DueMs(const TargetState &target, const RuleFields &fields) {
 	auto due = target.retryAtMs;
-	if (target.lastSentAtMs && !target.pending.empty()) {
+	if (target.lastSentAtMs
+		&& !target.pending.empty()
+		&& !target.pending.front().live) {
 		const auto intervalDue = target.lastSentAtMs + GapMs(
 			fields,
 			target.lastSentDate,
@@ -162,7 +164,7 @@ void QueueAccepted(
 	if (fields.startMode == StartMode::ByMessage) {
 		return fields.startMessageId && item.messageId < fields.startMessageId;
 	}
-	return item.date < fields.startTime;
+	return fields.startTime && item.date < fields.startTime;
 }
 
 void SyncTargets(RuleState &state) {
@@ -728,7 +730,7 @@ Decision Decide(
 		if (!fields.startMessageId || message.messageId < fields.startMessageId) {
 			return rejected(SkipReason::BeforeStart);
 		}
-	} else if (message.date < fields.startTime) {
+	} else if (fields.startTime && message.date < fields.startTime) {
 		return rejected(SkipReason::BeforeStart);
 	}
 	if (message.service) {
@@ -972,6 +974,12 @@ Step TakeStep(RuleState &state, std::int64_t nowMs) {
 			return step;
 		}
 	}
+	if (state.fields.startMode == StartMode::Sync) {
+		state.scanFinished = true;
+		for (auto &source : state.sources) {
+			source.scanFinished = true;
+		}
+	}
 	if (!state.scanFinished) {
 		if (state.retryAtMs > nowMs) {
 			step.kind = StepKind::Wait;
@@ -1124,12 +1132,50 @@ void ResetProgress(RuleState &state) {
 	}
 }
 
+void MarkSyncReady(RuleState &state) {
+	if (state.fields.startMode != StartMode::Sync) {
+		return;
+	}
+	state.scanFinished = true;
+	state.scanOffsetId = 0;
+	for (auto &source : state.sources) {
+		source.scanFinished = true;
+		source.scanOffsetId = 0;
+	}
+}
+
 void ApplyFields(RuleState &state, const RuleFields &next) {
+	const auto startChanged = state.fields.startMode != next.startMode
+		|| state.fields.startTime != next.startTime
+		|| state.fields.startMessageId != next.startMessageId
+		|| state.fields.startMessageLink != next.startMessageLink;
 	const auto identityChanged = state.fields.sourcePeerId != next.sourcePeerId
 		|| !SameSourceUser(state.fields, next);
 	if (identityChanged) {
 		state.fields = next;
 		ResetProgress(state);
+		MarkSyncReady(state);
+		return;
+	}
+	if (startChanged) {
+		state.fields = next;
+		MirrorSources(state.fields);
+		MirrorTargets(state.fields);
+		state.scanFinished = false;
+		state.scanOffsetId = 0;
+		state.lastError.clear();
+		state.retryAtMs = 0;
+		SyncSources(state);
+		for (auto &source : state.sources) {
+			source.scanFinished = false;
+			source.scanOffsetId = 0;
+		}
+		SyncTargets(state);
+		for (auto &target : state.targets) {
+			target.pending.clear();
+			target.retryAtMs = 0;
+		}
+		MarkSyncReady(state);
 		return;
 	}
 	auto previous = state.fields;
@@ -1166,6 +1212,7 @@ void ApplyFields(RuleState &state, const RuleFields &next) {
 			target.retryAtMs = 0;
 		}
 	}
+	MarkSyncReady(state);
 }
 
 bool DropQueued(RuleState &state, std::uint64_t messageId) {
@@ -1203,28 +1250,31 @@ std::string ProgressText(const RuleState &state) {
 	}
 	const auto count = std::to_string(forwarded);
 	auto text = std::string();
+	const auto counts = "已转发 "
+		+ count
+		+ " 条，跳过 "
+		+ std::to_string(skipped)
+		+ " 条";
 	if (!state.fields.enabled) {
-		text = "未开启";
-	} else if (!state.scanFinished) {
-		text = "正在读取历史，已转发 "
-			+ count
-			+ " 条，排队 "
-			+ std::to_string(waiting)
-			+ " 条";
-	} else if (waiting) {
-		text = "补转中，已转发 "
-			+ count
-			+ " 条，剩余 "
-			+ std::to_string(waiting)
-			+ " 条";
+		text = "已保存，尚未开启 · 打开右上角开关即开始转发";
+	} else if (state.fields.startMode == StartMode::Sync) {
+		text = "当前模式：同步转发 · 运行中（" + counts + "）";
 	} else {
-		text = "已补完，已转发 " + count + " 条";
-	}
-	if (state.targets.size() > 1) {
-		text += "，" + std::to_string(state.targets.size()) + " 个目标群";
-	}
-	if (skipped > 0) {
-		text += "，跳过 " + std::to_string(skipped) + " 条";
+		auto start = std::string();
+		if (state.fields.startMode == StartMode::ByMessage) {
+			start = state.fields.startMessageLink.empty()
+				? ("#" + std::to_string(state.fields.startMessageId))
+				: state.fields.startMessageLink;
+		} else {
+			start = FormatBeijingTime(state.fields.startTime) + "（北京时间）";
+		}
+		text = "当前起点："
+			+ start
+			+ " · "
+			+ ((!state.scanFinished || waiting) ? "补发中" : "已补完，同步中")
+			+ "（"
+			+ counts
+			+ "）";
 	}
 	if (!state.lastError.empty() && state.fields.enabled) {
 		text += "（" + state.lastError + "）";

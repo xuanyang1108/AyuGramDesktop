@@ -209,7 +209,7 @@ void TestHistoryLiveAndProgress() {
 	Expect(Only(state).forwardedCount == 3, "history and live all sent");
 	Expect(TakeStep(state, 20'000).kind == StepKind::Idle, "not sent twice");
 	Expect(CaughtUp(state), "caught up");
-	Expect(ProgressText(state).find("已补完") != std::string::npos, "progress done");
+	Expect(ProgressText(state).find("已补完，同步中") != std::string::npos, "progress done");
 }
 
 void TestAlbumAndProtectedSkip() {
@@ -252,9 +252,16 @@ void TestStartTimeEditAndLiveHold() {
 	auto edited = state.fields;
 	edited.startTime = 1'600;
 	ApplyFields(state, edited);
-	Expect(Only(state).pending.size() == 1 && Only(state).pending[0].messageId == 50, "later start drops unsent older rows");
+	Expect(!state.scanFinished && state.scanOffsetId == 0, "changed start rescans");
+	Expect(Only(state).pending.empty(), "changed start clears the old queue");
 	Expect(Only(state).forwardedCount == 1, "already sent stays sent");
 	Expect(Only(state).handled.contains(30), "sent id remembered");
+	ApplyHistoryPage(state, {
+		Row(50, 7, 2'000),
+		Row(40, 7, 1'500),
+		Row(30, 7, 1'200),
+	}, true);
+	Expect(Only(state).pending.size() == 1 && Only(state).pending[0].messageId == 50, "later start queues only newer rows");
 
 	edited.startTime = 500;
 	ApplyFields(state, edited);
@@ -269,7 +276,7 @@ void TestStartTimeEditAndLiveHold() {
 	}, true);
 	Expect(Only(state).pending.size() == 3, "gap and remaining rows are queued");
 	Expect(Only(state).pending[0].messageId == 15, "earlier message queued");
-	Expect(Only(state).pending[1].messageId == 40, "dropped row comes back once");
+	Expect(Only(state).pending[1].messageId == 40, "unsent row comes back once");
 	Expect(Only(state).forwardedCount == 1, "rescan does not resend");
 
 	auto live = Message(60, 7, 3'000);
