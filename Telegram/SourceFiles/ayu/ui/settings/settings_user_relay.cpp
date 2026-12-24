@@ -1100,11 +1100,13 @@ void FillEditor(
 			+ FormatStart(unix)
 			+ u"（北京时间），补完历史后自动无缝转入实时同步。"_q);
 	};
+	const auto linkPreviewText = linkWrap->lifetime().make_state<QString>();
 	const auto refreshLinkPreview = [=] {
 		const auto parsed = ParseMessageLink(
 			linkField->getLastText().trimmed().toStdString());
 		if (!parsed.ok) {
-			linkPreview->setText(u"消息链接无法识别"_q);
+			*linkPreviewText = u"消息链接无法识别"_q;
+			linkPreview->setText(*linkPreviewText);
 			return false;
 		}
 		auto name = QString();
@@ -1121,14 +1123,15 @@ void FillEditor(
 			}
 		}
 		if (name.isEmpty()) {
-			linkPreview->setText(u"这条链接不是已添加的来源群/频道"_q);
+			*linkPreviewText = u"这条链接不是已添加的来源群/频道"_q;
+			linkPreview->setText(*linkPreviewText);
 			return false;
 		}
-		linkPreview->setText(
-			u"已定位："_q
+		*linkPreviewText = u"已定位："_q
 			+ name
 			+ u" · #"_q
-			+ QString::number(parsed.messageId));
+			+ QString::number(parsed.messageId);
+		linkPreview->setText(*linkPreviewText);
 		return true;
 	};
 	dateField->changes() | rpl::on_next([=] { refreshTimePreview(); }, dateField->lifetime());
@@ -1342,7 +1345,7 @@ void FillEditor(
 					saveFailed();
 				}
 				if (!quiet) {
-					controller->showToast(linkPreview->text());
+					controller->showToast(*linkPreviewText);
 				}
 				return;
 			}
