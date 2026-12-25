@@ -6,6 +6,7 @@
 // Copyright @Radolyn, 2026
 #include "ayu/features/search_collector/collector_service.h"
 
+#include "ayu/features/search_collector/collector_export.h"
 #include "ayu/features/search_collector/collector_parser.h"
 #include "ayu/features/search_collector/collector_section.h"
 #include "ayu/features/search_collector/collector_storage.h"
@@ -313,7 +314,14 @@ void Service::clearResults() {
 	_progress.collected = 0;
 	_progress.kept = 0;
 	_progress.skippedDupes = 0;
+	_progress.rawGroups = 0;
+	_progress.rawChannels = 0;
+	_progress.dedupedGroups = 0;
+	_progress.dedupedChannels = 0;
+	_progress.finalGroups = 0;
+	_progress.finalChannels = 0;
 	_progress.byType = {};
+	_plainCatalog = false;
 	persist();
 	publish();
 }
@@ -454,7 +462,9 @@ bool Service::searchReplyReady() const {
 		return false;
 	}
 	const auto buttons = ReadButtons(item);
-	if (!FindCategoryButtons(buttons).empty() || FindNextButton(buttons)) {
+	if (!FindCategoryButtons(buttons).empty()
+		|| FindNextButton(buttons, _page, text)
+		|| MessageHasResultLinks(item)) {
 		return true;
 	}
 	for (const auto &line : text.split(u'\n')) {
@@ -981,7 +991,8 @@ void Service::onMessage(not_null<HistoryItem*> item) {
 		}
 		const auto buttons = ReadButtons(item);
 		const auto useful = !FindCategoryButtons(buttons).empty()
-			|| FindNextButton(buttons).has_value();
+			|| FindNextButton(buttons, _page, text).has_value()
+			|| MessageHasResultLinks(item);
 		if (_lockedResult && item->id != _resultId && !useful) {
 			return;
 		}
@@ -1079,6 +1090,7 @@ void Service::sendKeyword() {
 		.arg(keyword);
 	_page = 0;
 	_categoryChanged = false;
+	_plainCatalog = false;
 	_settleRetries = 0;
 	_resultId = 0;
 	_lockedResult = false;
@@ -1118,7 +1130,8 @@ void Service::clickCategory() {
 		return;
 	}
 	const auto category = _categories[_categoryIndex];
-	const auto buttons = FindCategoryButtons(ReadButtons(item));
+	const auto markup = ReadButtons(item);
+	const auto buttons = FindCategoryButtons(markup);
 	const CategoryHit *hit = nullptr;
 	for (const auto &button : buttons) {
 		if (button.category == category) {
@@ -1126,7 +1139,32 @@ void Service::clickCategory() {
 			break;
 		}
 	}
+	const auto scrapeCurrent = [&] {
+		_page = 1;
+		collectPage(true);
+	};
+	if (hit && hit->text.contains(u"✅"_q)) {
+		log(u"「%1」已是当前分类，直接采集本页"_q.arg(CategoryLabel(category)));
+		scrapeCurrent();
+		return;
+	}
 	if (!hit) {
+		const auto hasLinks = MessageHasResultLinks(item);
+		if (buttons.empty() && hasLinks) {
+			if (_plainCatalog) {
+				finishBotKeyword();
+				return;
+			}
+			_plainCatalog = true;
+			log(u"没有分类按钮，直接采集当前结果页"_q);
+			scrapeCurrent();
+			return;
+		}
+		if (HasActiveCategoryMark(markup) && hasLinks) {
+			log(u"当前分类已展开，直接采集本页"_q);
+			scrapeCurrent();
+			return;
+		}
 		log(u"没有找到「%1」按钮，跳过该分类"_q.arg(CategoryLabel(category)));
 		_categoryIndex++;
 		enter(Phase::ClickCategory);
@@ -1196,9 +1234,18 @@ void Service::clickNext() {
 		finishCategory();
 		return;
 	}
-	const auto next = FindNextButton(ReadButtons(item));
+	const auto next = FindNextButton(
+		ReadButtons(item),
+		_page,
+		item->originalText().text);
 	if (!next || !_settings.autoPage || !_settings.clickNext) {
-		log(u"没有下一页，换下一个分类"_q);
+		log(_plainCatalog
+			? u"没有下一页，结束当前机器人"_q
+			: u"没有下一页，换下一个分类"_q);
+		if (_plainCatalog) {
+			finishBotKeyword();
+			return;
+		}
 		_categoryIndex++;
 		const auto seconds = randomDelay(
 			_settings.switchDelayMin,
@@ -1275,7 +1322,8 @@ void Service::collectPage(bool fromCategory) {
 	const auto rows = ParseResultMessage(
 		item,
 		_bots[_botIndex].username,
-		_settings.filterAds);
+		_settings.filterAds,
+		_plainCatalog ? std::optional<Category>() : category);
 	auto added = 0;
 	for (const auto &row : rows) {
 		const auto rowCategory = row.category.value_or(category);
@@ -1284,12 +1332,14 @@ void Service::collectPage(bool fromCategory) {
 			&& !_settings.categories[int(*row.category)]) {
 			continue;
 		}
-		if (row.remark.isEmpty()
+		if (!_plainCatalog
+			&& row.remark.isEmpty()
 			&& row.category
 			&& *row.category != category) {
 			continue;
 		}
 		++_progress.collected;
+		noteTypeCount(rowCategory, false, false);
 		const auto key = NormalizeLink(row.link);
 		if (_settings.dedupeByLink && _links.contains(key)) {
 			if (!row.remark.isEmpty()) {
@@ -1301,6 +1351,7 @@ void Service::collectPage(bool fromCategory) {
 				}
 			}
 			++_progress.skippedDupes;
+			noteTypeCount(rowCategory, false, true);
 			continue;
 		}
 		_links.insert(key);
@@ -1319,6 +1370,7 @@ void Service::collectPage(bool fromCategory) {
 		_results.push_back(std::move(stored));
 		++_progress.kept;
 		++_progress.byType[int(rowCategory)];
+		noteTypeCount(rowCategory, true, false);
 		++added;
 	}
 	persist();
@@ -1346,6 +1398,9 @@ void Service::collectPage(bool fromCategory) {
 			.arg(delaySeconds)
 			.arg(_settings.pageDelayMin)
 			.arg(_settings.pageDelayMax);
+	} else if (_plainCatalog) {
+		_categoryIndex = int(_categories.size());
+		_progress.detail = u"无分类页采集完成"_q;
 	} else {
 		_categoryIndex++;
 		_progress.detail = u"切换分类将在 %1 秒后"_q.arg(delaySeconds);
@@ -1378,6 +1433,26 @@ void Service::finishCategory() {
 		return;
 	}
 	enter(Phase::ClickCategory);
+}
+
+void Service::noteTypeCount(Category type, bool kept, bool duplicate) {
+	if (type == Category::Group) {
+		if (duplicate) {
+			++_progress.dedupedGroups;
+		} else if (kept) {
+			++_progress.finalGroups;
+		} else {
+			++_progress.rawGroups;
+		}
+	} else if (type == Category::Channel) {
+		if (duplicate) {
+			++_progress.dedupedChannels;
+		} else if (kept) {
+			++_progress.finalChannels;
+		} else {
+			++_progress.rawChannels;
+		}
+	}
 }
 
 void Service::countRunItems(
@@ -2061,17 +2136,60 @@ void Service::finishRun(bool completed) {
 		.arg(elapsed));
 	persist();
 	if (completed) {
+		auto *session = _bind
+			? static_cast<Main::Session*>(_bind->session)
+			: nullptr;
 		notice(
 			_settings.notify.onFinished,
-			_bind ? static_cast<Main::Session*>(_bind->session) : nullptr,
+			session,
 			u"【搜索采集】任务完成\n关键词：%1 个\n机器人：%2 个\n采集：%3 条，去重后 %4 条\n用时：%5"_q
 				.arg(_keywords.size())
 				.arg(_botsQueried)
 				.arg(_progress.collected)
 				.arg(_progress.kept)
 				.arg(elapsed));
+		sendFinishedExcel(session);
 	}
 	publish();
+}
+
+void Service::sendFinishedExcel(Main::Session *session) {
+	if (!_settings.notify.enabled || !_settings.notify.sendExcel) {
+		return;
+	}
+	auto rows = resultsForRun(_countRunId);
+	if (rows.empty()) {
+		return;
+	}
+	const auto filename = ExportFileName(rows);
+	const auto bytes = BuildXlsx(rows);
+	const auto caption = u"【搜索采集】结果表格\n关键词：%1\n完成时间：%2\n群组：已采集 %3 / 去重 %4 / 最终 %5\n频道：已采集 %6 / 去重 %7 / 最终 %8\n工作号：%9\n剩余备用号：%10"_q
+		.arg([&] {
+			auto list = QStringList();
+			for (const auto &keyword : _keywords) {
+				list.push_back(keyword);
+			}
+			return list.isEmpty() ? u"-"_q : list.join(u"、"_q);
+		}())
+		.arg(QDateTime::currentDateTime().toString(u"MM-dd HH:mm"_q))
+		.arg(_progress.rawGroups)
+		.arg(_progress.dedupedGroups)
+		.arg(_progress.finalGroups)
+		.arg(_progress.rawChannels)
+		.arg(_progress.dedupedChannels)
+		.arg(_progress.finalChannels)
+		.arg(_activeUserId ? accountLabel(_activeUserId) : u"未选择"_q)
+		.arg(healthyBackups());
+	_notifier.sendDocument(
+		_settings,
+		session,
+		bytes,
+		filename,
+		caption,
+		[=](bool ok, const QString &detail) {
+			log(ok ? u"结果表格已发送到通知频道"_q : detail);
+			publish();
+		});
 }
 
 void Service::sendTest(Fn<void(bool, const QString &)> done) {

@@ -9,6 +9,7 @@
 #include "ayu/features/search_collector/collector_types.h"
 #include "base/weak_ptr.h"
 
+class PeerData;
 class QNetworkAccessManager;
 
 namespace Main {
@@ -27,6 +28,13 @@ public:
 		Main::Session *session,
 		const QString &text,
 		Fn<void(bool ok, const QString &detail)> done);
+	void sendDocument(
+		const Settings &settings,
+		Main::Session *session,
+		const QByteArray &bytes,
+		const QString &filename,
+		const QString &caption,
+		Fn<void(bool ok, const QString &detail)> done);
 
 private:
 	void sendByBot(
@@ -34,11 +42,29 @@ private:
 		const QString &chatId,
 		const QString &text,
 		Fn<void(bool ok, const QString &detail)> done);
+	void sendDocumentByBot(
+		const QString &token,
+		const QString &chatId,
+		const QByteArray &bytes,
+		const QString &filename,
+		const QString &caption,
+		Fn<void(bool ok, const QString &detail)> done);
 	void sendByAccount(
 		not_null<Main::Session*> session,
 		const QString &target,
 		const QString &text,
 		Fn<void(bool ok, const QString &detail)> done);
+	void sendDocumentByAccount(
+		not_null<Main::Session*> session,
+		const QString &target,
+		const QByteArray &bytes,
+		const QString &filename,
+		const QString &caption,
+		Fn<void(bool ok, const QString &detail)> done);
+	void resolveTarget(
+		not_null<Main::Session*> session,
+		const QString &target,
+		Fn<void(PeerData *peer, const QString &error)> done);
 
 	std::unique_ptr<QNetworkAccessManager> _network;
 	mtpRequestId _requestId = 0;

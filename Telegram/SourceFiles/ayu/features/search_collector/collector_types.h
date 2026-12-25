@@ -46,6 +46,7 @@ struct NotifySettings {
 	bool onFailover = true;
 	bool onExhausted = true;
 	bool onFinished = true;
+	bool sendExcel = true;
 };
 
 struct FailedAccount {
@@ -131,6 +132,12 @@ struct Progress {
 	int collected = 0;
 	int kept = 0;
 	int skippedDupes = 0;
+	int rawGroups = 0;
+	int rawChannels = 0;
+	int dedupedGroups = 0;
+	int dedupedChannels = 0;
+	int finalGroups = 0;
+	int finalChannels = 0;
 	int backupsLeft = 0;
 	std::array<int, kCategoryCount> byType{};
 	std::vector<QString> log;

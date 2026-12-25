@@ -14,6 +14,8 @@
 #include <QtCore/QUrl>
 #include <QtCore/QUrlQuery>
 
+#include <algorithm>
+
 namespace Ayu::SearchCollect {
 namespace {
 
@@ -40,8 +42,21 @@ struct LineSpan {
 	return text.trimmed();
 }
 
+[[nodiscard]] QString StripActiveMark(QString text) {
+	text.replace(u"✅"_q, QString());
+	text.replace(u"☑"_q, QString());
+	text.replace(u"✔"_q, QString());
+	return text.trimmed();
+}
+
+[[nodiscard]] bool HasCheckMark(const QString &text) {
+	return text.contains(u"✅"_q)
+		|| text.contains(u"☑"_q)
+		|| text.contains(u"✔"_q);
+}
+
 [[nodiscard]] bool IsNoiseButton(const QString &text) {
-	const auto folded = FoldButton(text);
+	const auto folded = FoldButton(StripActiveMark(text));
 	if (folded.isEmpty()) {
 		return true;
 	}
@@ -52,31 +67,54 @@ struct LineSpan {
 	}
 	return ContainsAny(folded, {
 		u"下一页"_q,
+		u"下一頁"_q,
 		u"上一页"_q,
+		u"上一頁"_q,
 		u"下页"_q,
+		u"下頁"_q,
 		u"上页"_q,
+		u"上頁"_q,
 		u"next"_q,
 		u"prev"_q,
+		u"previous"_q,
 		u"最新"_q,
 		u"过滤"_q,
 		u"广告"_q,
+		u"购买广告"_q,
+		u"更多筛选"_q,
+		u"翻页"_q,
+		u"加载更多"_q,
 	});
 }
 
 [[nodiscard]] std::optional<Category> MatchCategoryText(const QString &raw) {
-	const auto text = FoldButton(raw);
+	const auto text = FoldButton(StripActiveMark(raw));
 	if (text.isEmpty() || IsNoiseButton(text)) {
 		return std::nullopt;
 	}
-	if (ContainsAny(text, { u"📢"_q, u"📣"_q, u"频道"_q, u"channel"_q })
-		&& !text.contains(u"群"_q)) {
+	if (ContainsAny(text, {
+		u"📢"_q,
+		u"📣"_q,
+		u"📡"_q,
+		u"📻"_q,
+		u"频道"_q,
+		u"頻道"_q,
+		u"channel"_q,
+		u"channels"_q,
+	}) && !text.contains(u"群"_q)) {
 		return Category::Channel;
 	}
 	if (ContainsAny(text, {
 		u"🎬"_q,
 		u"🎥"_q,
+		u"📹"_q,
+		u"🎞"_q,
+		u"📺"_q,
 		u"视频"_q,
+		u"視頻"_q,
+		u"影片"_q,
 		u"video"_q,
+		u"videos"_q,
 	})) {
 		return Category::Video;
 	}
@@ -85,11 +123,17 @@ struct LineSpan {
 		u"🖼️"_q,
 		u"🏞"_q,
 		u"📷"_q,
+		u"📸"_q,
+		u"🎨"_q,
 		u"图片"_q,
+		u"圖片"_q,
 		u"图像"_q,
+		u"圖像"_q,
 		u"照片"_q,
+		u"相册"_q,
 		u"image"_q,
 		u"photo"_q,
+		u"pic"_q,
 	})) {
 		return Category::Image;
 	}
@@ -98,83 +142,193 @@ struct LineSpan {
 		u"🎵"_q,
 		u"🎶"_q,
 		u"🎤"_q,
+		u"🎼"_q,
+		u"🔊"_q,
 		u"音频"_q,
+		u"音頻"_q,
 		u"音乐"_q,
+		u"音樂"_q,
+		u"语音"_q,
 		u"audio"_q,
 		u"music"_q,
+		u"voice"_q,
 	})) {
 		return Category::Audio;
+	}
+	if ((ContainsAny(text, {
+		u"👥"_q,
+		u"👤"_q,
+		u"👪"_q,
+		u"👨‍👩‍👧‍👦"_q,
+		u"👫"_q,
+		u"👬"_q,
+		u"👭"_q,
+		u"群组"_q,
+		u"群組"_q,
+		u"群聊"_q,
+		u"讨论群"_q,
+		u"超级群"_q,
+		u"group"_q,
+		u"groups"_q,
+		u"综合"_q,
+	}) || text.contains(u"群"_q) || text == u"切换"_q)
+		&& !text.contains(u"频道"_q)
+		&& !text.contains(u"頻道"_q)) {
+		return Category::Group;
 	}
 	if (ContainsAny(text, {
 		u"💬"_q,
 		u"📝"_q,
 		u"💭"_q,
+		u"📰"_q,
 		u"文本"_q,
 		u"文字"_q,
+		u"文章"_q,
+		u"帖子"_q,
 		u"聊天"_q,
 		u"讨论"_q,
 		u"text"_q,
+		u"post"_q,
+		u"msg"_q,
 	})) {
 		return Category::Text;
 	}
-	if (ContainsAny(text, { u"🤖"_q, u"机器人"_q, u"bot"_q })
-		&& !text.contains(u"广告"_q)) {
+	if (ContainsAny(text, {
+		u"🤖"_q,
+		u"🕹"_q,
+		u"机器人"_q,
+		u"機器人"_q,
+		u"bot"_q,
+		u"bots"_q,
+	}) && !text.contains(u"广告"_q)) {
 		return Category::Bot;
 	}
 	if (ContainsAny(text, {
-		u"📄"_q,
-		u"🗂"_q,
-		u"🗂️"_q,
 		u"📁"_q,
 		u"📂"_q,
+		u"🗂"_q,
+		u"🗂️"_q,
+		u"📄"_q,
 		u"📃"_q,
+		u"📎"_q,
+		u"📦"_q,
+		u"💾"_q,
 		u"文件"_q,
+		u"文档"_q,
+		u"文檔"_q,
+		u"压缩包"_q,
 		u"file"_q,
+		u"doc"_q,
+		u"document"_q,
 	})) {
 		return Category::File;
 	}
-	if (ContainsAny(text, {
-		u"👥"_q,
-		u"👤"_q,
-		u"👫"_q,
-		u"👬"_q,
-		u"👭"_q,
-		u"群组"_q,
-		u"群聊"_q,
-		u"group"_q,
-		u"综合"_q,
-	}) || text == u"群"_q || text == u"切换"_q) {
+	return std::nullopt;
+}
+
+[[nodiscard]] bool CallbackLooksPaged(const QString &data) {
+	return ContainsAny(data, {
+		u"next"_q,
+		u"prev"_q,
+		u"previous"_q,
+		u"back"_q,
+		u"page="_q,
+		u"p="_q,
+	});
+}
+
+[[nodiscard]] std::optional<Category> MatchCategoryData(const QByteArray &raw) {
+	const auto data = QString::fromUtf8(raw).toLower();
+	if (data.isEmpty()
+		|| CallbackLooksPaged(data)
+		|| data.contains(u"ad"_q)
+		|| data.contains(u"buy"_q)) {
+		return std::nullopt;
+	}
+	if (ContainsAny(data, { u"channel"_q }) && !data.contains(u"group"_q)) {
+		return Category::Channel;
+	}
+	if (ContainsAny(data, { u"video"_q })) {
+		return Category::Video;
+	}
+	if (ContainsAny(data, { u"photo"_q, u"image"_q, u"pic"_q })) {
+		return Category::Image;
+	}
+	if (ContainsAny(data, { u"audio"_q, u"music"_q, u"voice"_q })) {
+		return Category::Audio;
+	}
+	if (ContainsAny(data, { u"text"_q, u"post"_q, u"msg"_q })) {
+		return Category::Text;
+	}
+	if (ContainsAny(data, { u"bot"_q }) && !data.contains(u"ad"_q)) {
+		return Category::Bot;
+	}
+	if (ContainsAny(data, { u"file"_q, u"doc"_q, u"document"_q })) {
+		return Category::File;
+	}
+	if (ContainsAny(data, { u"group"_q }) && !data.contains(u"channel"_q)) {
 		return Category::Group;
 	}
 	return std::nullopt;
 }
 
-[[nodiscard]] bool IsNextText(const QString &raw) {
+[[nodiscard]] bool IsPrevText(const QString &raw) {
 	const auto text = FoldButton(raw);
 	if (text.isEmpty()) {
 		return false;
 	}
 	if (ContainsAny(text, {
-		u"上一"_q,
+		u"上一页"_q,
+		u"上一頁"_q,
 		u"上页"_q,
+		u"上頁"_q,
 		u"prev"_q,
+		u"previous"_q,
 		u"back"_q,
+		u"首页"_q,
+		u"首頁"_q,
+		u"末页"_q,
+		u"广告"_q,
+		u"购买广告"_q,
+		u"更多筛选"_q,
 	})) {
-		return false;
-	}
-	if (ContainsAny(text, { u"下一页"_q, u"下页"_q, u"next"_q })) {
 		return true;
 	}
-	static const auto kArrows = QString::fromUtf8(
-		"➡➡️▶▷▸›»→⏩>");
-	if (text.size() <= 3) {
-		for (const auto ch : text) {
-			if (kArrows.contains(ch)) {
-				return true;
-			}
+	static const auto kLeft = QString::fromUtf8("⬅◀‹«←👈");
+	for (const auto ch : text) {
+		if (kLeft.contains(ch)) {
+			return true;
 		}
 	}
 	return false;
+}
+
+[[nodiscard]] bool IsNextText(const QString &raw) {
+	const auto text = FoldButton(raw);
+	if (text.isEmpty() || IsPrevText(text)) {
+		return false;
+	}
+	if (ContainsAny(text, {
+		u"下一页"_q,
+		u"下一頁"_q,
+		u"下页"_q,
+		u"下頁"_q,
+		u"下1页"_q,
+		u"next"_q,
+		u"翻页"_q,
+		u"下一批"_q,
+		u"加载更多"_q,
+		u"更多结果"_q,
+	})) {
+		return true;
+	}
+	static const auto kArrows = QString::fromUtf8("➡▶▷▸›»→⏩⏭>");
+	for (const auto ch : text) {
+		if (kArrows.contains(ch)) {
+			return true;
+		}
+	}
+	return text.contains(u"👉"_q);
 }
 
 [[nodiscard]] std::vector<LineSpan> SplitLines(const QString &text) {
@@ -219,34 +373,24 @@ struct LineSpan {
 }
 
 [[nodiscard]] std::optional<Category> CategoryFromMark(const QString &mark) {
-	if (mark == u"📢"_q || mark == u"📣"_q) {
-		return Category::Channel;
+	return MatchCategoryText(mark);
+}
+
+[[nodiscard]] std::optional<Category> CategoryFromLine(const QString &line) {
+	auto text = FoldButton(line);
+	if (text.isEmpty()) {
+		return std::nullopt;
 	}
-	if (mark == u"👥"_q || mark == u"👤"_q) {
-		return Category::Group;
+	if (const auto marked = MatchCategoryText(LeadingMark(text))) {
+		return marked;
 	}
-	if (mark == u"🎬"_q || mark == u"🎥"_q) {
-		return Category::Video;
+	static const QRegularExpression kTag(
+		uR"(^[\[【]\s*([^\]】]{1,12})\s*[\]】])"_q);
+	const auto match = kTag.match(text);
+	if (match.hasMatch()) {
+		return MatchCategoryText(match.captured(1));
 	}
-	if (mark == u"🖼"_q || mark == u"📷"_q) {
-		return Category::Image;
-	}
-	if (mark == u"🎧"_q || mark == u"🎵"_q) {
-		return Category::Audio;
-	}
-	if (mark == u"💬"_q || mark == u"📝"_q) {
-		return Category::Text;
-	}
-	if (mark == u"🤖"_q) {
-		return Category::Bot;
-	}
-	if (mark == u"📁"_q
-		|| mark == u"📄"_q
-		|| mark == u"🗂"_q
-		|| mark == u"📂"_q) {
-		return Category::File;
-	}
-	return std::nullopt;
+	return MatchCategoryText(text.left(qMin(8, text.size())));
 }
 
 [[nodiscard]] bool IsHotLine(const QString &line) {
@@ -491,59 +635,22 @@ std::vector<MarkupButton> ReadButtons(not_null<HistoryItem*> item) {
 
 std::vector<CategoryHit> FindCategoryButtons(
 		const std::vector<MarkupButton> &buttons) {
-	struct Row {
-		int index = 0;
-		std::vector<MarkupButton> buttons;
-	};
-	auto rows = std::vector<Row>();
-	for (const auto &button : buttons) {
-		if (rows.empty() || rows.back().index != button.row) {
-			rows.push_back({ button.row, {} });
-		}
-		rows.back().buttons.push_back(button);
-	}
-	const Row *best = nullptr;
-	auto bestScore = -1;
-	for (const auto &row : rows) {
-		if (row.buttons.size() < 6) {
-			continue;
-		}
-		auto noise = false;
-		auto score = 0;
-		for (const auto &button : row.buttons) {
-			if (IsNoiseButton(button.text)
-				&& MatchCategoryText(button.text) == std::nullopt) {
-				if (IsNextText(button.text)
-					|| button.text.contains(u"最新"_q)
-					|| button.text.contains(u"过滤"_q)) {
-					noise = true;
-				}
-			}
-			if (MatchCategoryText(button.text)) {
-				++score;
-			}
-		}
-		if (noise) {
-			continue;
-		}
-		if (score > bestScore
-			|| (score == bestScore
-				&& best
-				&& row.buttons.size() > best->buttons.size())) {
-			best = &row;
-			bestScore = score;
-		}
-	}
 	auto result = std::vector<CategoryHit>();
-	if (!best) {
-		return result;
-	}
 	auto used = std::array<bool, kCategoryCount>{};
-	for (const auto &button : best->buttons) {
+	for (const auto &button : buttons) {
 		if (!button.callback || button.data.isEmpty()) {
 			continue;
 		}
-		const auto matched = MatchCategoryText(button.text);
+		if (IsNextText(button.text) || IsPrevText(button.text)) {
+			continue;
+		}
+		auto matched = MatchCategoryText(button.text);
+		if (!matched) {
+			if (IsNoiseButton(button.text)) {
+				continue;
+			}
+			matched = MatchCategoryData(button.data);
+		}
 		if (!matched || used[int(*matched)]) {
 			continue;
 		}
@@ -556,34 +663,46 @@ std::vector<CategoryHit> FindCategoryButtons(
 			button.text,
 		});
 	}
-	if (best->buttons.size() == kCategoryCount) {
-		auto index = 0;
-		for (const auto &button : best->buttons) {
-			const auto category = AllCategories()[index];
-			++index;
-			if (!button.callback
-				|| button.data.isEmpty()
-				|| used[int(category)]) {
-				continue;
-			}
-			if (MatchCategoryText(button.text)) {
-				continue;
-			}
-			used[int(category)] = true;
-			result.push_back({
-				category,
-				button.row,
-				button.column,
-				button.data,
-				button.text,
-			});
-		}
-	}
 	return result;
 }
 
+[[nodiscard]] bool NumberedVoteButtons(
+		const std::vector<MarkupButton> &buttons,
+		const QString &messageText) {
+	if (!messageText.contains(u"点赞"_q)
+		&& !messageText.contains(u"举报"_q)) {
+		return false;
+	}
+	for (const auto &button : buttons) {
+		const auto text = FoldButton(button.text);
+		if (text.size() == 1 && text.at(0).isDigit()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+[[nodiscard]] bool CallbackIsNext(const QByteArray &raw, int currentPage) {
+	const auto data = QString::fromUtf8(raw).toLower();
+	if (data.isEmpty()
+		|| data.contains(u"prev"_q)
+		|| data.contains(u"back"_q)) {
+		return false;
+	}
+	if (data.contains(u"next"_q)) {
+		return true;
+	}
+	const auto want = std::max(1, currentPage + 1);
+	static const QRegularExpression kPage(
+		uR"((?:^|[^\w])(?:page|p)\s*=\s*(\d+))"_q);
+	const auto match = kPage.match(data);
+	return match.hasMatch() && match.captured(1).toInt() == want;
+}
+
 std::optional<MarkupButton> FindNextButton(
-		const std::vector<MarkupButton> &buttons) {
+		const std::vector<MarkupButton> &buttons,
+		int currentPage,
+		const QString &messageText) {
 	const MarkupButton *found = nullptr;
 	for (const auto &button : buttons) {
 		if (!button.callback || button.data.isEmpty()) {
@@ -598,16 +717,53 @@ std::optional<MarkupButton> FindNextButton(
 			found = &button;
 		}
 	}
+	if (found) {
+		return *found;
+	}
+	const auto skipVotes = NumberedVoteButtons(buttons, messageText);
+	for (const auto &button : buttons) {
+		if (!button.callback || button.data.isEmpty()) {
+			continue;
+		}
+		if (IsPrevText(button.text)
+			|| MatchCategoryText(button.text)
+			|| MatchCategoryData(button.data)
+			|| button.text.contains(u"广告"_q)) {
+			continue;
+		}
+		const auto folded = FoldButton(button.text);
+		if (skipVotes && folded.size() == 1 && folded.at(0).isDigit()) {
+			continue;
+		}
+		if (!CallbackIsNext(button.data, currentPage)) {
+			continue;
+		}
+		if (!found
+			|| button.row > found->row
+			|| (button.row == found->row && button.column > found->column)) {
+			found = &button;
+		}
+	}
 	if (!found) {
 		return std::nullopt;
 	}
 	return *found;
 }
 
+bool HasActiveCategoryMark(const std::vector<MarkupButton> &buttons) {
+	for (const auto &button : buttons) {
+		if (HasCheckMark(button.text) && MatchCategoryText(button.text)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 std::vector<ParsedRow> ParseResultMessage(
 		not_null<HistoryItem*> item,
 		const QString &botUsername,
-		bool) {
+		bool,
+		std::optional<Category> activeCategory) {
 	const auto &text = item->originalText();
 	const auto lines = SplitLines(text.text);
 	auto rows = std::vector<ParsedRow>();
@@ -616,9 +772,11 @@ std::vector<ParsedRow> ParseResultMessage(
 		if (trimmed.isEmpty() || IsHotLine(trimmed)) {
 			return;
 		}
-		const auto category = CategoryFromMark(LeadingMark(trimmed));
-		const auto ad = IsAdLine(trimmed)
-			|| (!category && !link.isEmpty());
+		auto category = CategoryFromLine(trimmed);
+		const auto ad = IsAdLine(trimmed);
+		if (!category && !ad && activeCategory && !link.isEmpty()) {
+			category = activeCategory;
+		}
 		if (!category && !ad) {
 			return;
 		}
@@ -679,6 +837,12 @@ std::vector<ParsedRow> ParseResultMessage(
 			std::nullopt);
 	}
 	return rows;
+}
+
+bool MessageHasResultLinks(not_null<HistoryItem*> item) {
+	const auto &text = item->originalText().text;
+	return text.contains(u"t.me/"_q, Qt::CaseInsensitive)
+		|| text.contains(u"telegram.me/"_q, Qt::CaseInsensitive);
 }
 
 } // namespace Ayu::SearchCollect

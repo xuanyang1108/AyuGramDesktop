@@ -153,6 +153,8 @@ private:
 	void finishCurrentRecord(const QString &status);
 	void noteBotKeywordDone();
 	void noteSearchStageDone();
+	void sendFinishedExcel(Main::Session *session);
+	void noteTypeCount(Category type, bool kept, bool duplicate);
 	[[nodiscard]] CollectionRecord *currentRecord();
 	void countRunItems(
 		const QString &bot,
@@ -180,6 +182,7 @@ private:
 	bool _failoverQueued = false;
 	bool _lockedResult = false;
 	bool _categoryChanged = false;
+	bool _plainCatalog = false;
 	int _settleRetries = 0;
 	Phase _phase = Phase::Idle;
 	base::weak_ptr<Window::SessionController> _controller;

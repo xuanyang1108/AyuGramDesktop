@@ -162,6 +162,7 @@ Settings LoadSettings() {
 		result.notify.onFailover = notify.value("onFailover", true);
 		result.notify.onExhausted = notify.value("onExhausted", true);
 		result.notify.onFinished = notify.value("onFinished", true);
+		result.notify.sendExcel = notify.value("sendExcel", true);
 	}
 	} catch (...) {
 		return DefaultSettings();
@@ -223,6 +224,7 @@ void SaveSettings(const Settings &settings) {
 			{ "onFailover", settings.notify.onFailover },
 			{ "onExhausted", settings.notify.onExhausted },
 			{ "onFinished", settings.notify.onFinished },
+			{ "sendExcel", settings.notify.sendExcel },
 		} },
 	};
 	WriteJson(ConfigPath(), json);

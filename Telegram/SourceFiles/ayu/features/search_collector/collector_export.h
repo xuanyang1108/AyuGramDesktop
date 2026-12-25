@@ -12,6 +12,10 @@ namespace Ayu::SearchCollect {
 
 [[nodiscard]] QByteArray BuildCsv(const std::vector<ResultRow> &rows);
 [[nodiscard]] QByteArray BuildXlsx(const std::vector<ResultRow> &rows);
+[[nodiscard]] QString ExportFileName(
+	const std::vector<ResultRow> &rows,
+	const QString &keywordHint = QString(),
+	const QString &extension = u".xlsx"_q);
 [[nodiscard]] bool WriteExportFile(
 	const QString &path,
 	const QByteArray &bytes);

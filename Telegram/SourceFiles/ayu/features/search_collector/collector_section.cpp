@@ -26,7 +26,9 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QTextCursor>
+#include <QtGui/QWheelEvent>
 #include <QtWidgets/QAbstractItemView>
+#include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QFrame>
@@ -105,11 +107,27 @@ QLabel *MakeHint(QWidget *parent, const QString &text) {
 	return label;
 }
 
+class NoWheelSpinBox final : public QSpinBox {
+public:
+	explicit NoWheelSpinBox(QWidget *parent)
+	: QSpinBox(parent) {
+		setButtonSymbols(QAbstractSpinBox::NoButtons);
+		setFocusPolicy(Qt::StrongFocus);
+		setMinimumWidth(64);
+		setMaximumWidth(120);
+	}
+
+protected:
+	void wheelEvent(QWheelEvent *e) override {
+		e->ignore();
+	}
+
+};
+
 QSpinBox *MakeSpin(QWidget *parent, int value) {
-	const auto box = new QSpinBox(parent);
+	const auto box = new NoWheelSpinBox(parent);
 	box->setRange(0, 999999);
 	box->setValue(std::max(0, value));
-	box->setMinimumWidth(72);
 	return box;
 }
 
@@ -503,9 +521,9 @@ QWidget *Panel::buildProgress() {
 		inner->addWidget(*label);
 		counts->addWidget(card);
 	};
-	addCount(&_collected, u"已采集"_q);
-	addCount(&_kept, u"去重后"_q);
-	addCount(&_types, u"频道/群组"_q);
+	addCount(&_collected, u"已采集 群/频道"_q);
+	addCount(&_kept, u"去重去除 群/频道"_q);
+	addCount(&_types, u"最终结果 群/频道"_q);
 	layout->addLayout(counts);
 
 	const auto logCard = MakeCard(host);
@@ -592,16 +610,10 @@ void Panel::exportRows(
 		const std::vector<ResultRow> &rows,
 		bool asXlsx,
 		const QString &keyword) {
-	const auto stamp = QDateTime::currentDateTime().toString(
-		u"yyyyMMdd_HHmmss"_q);
-	auto safe = keyword;
-	safe.replace(u'/', u'_');
-	safe.replace(u'\\', u'_');
-	safe.replace(u':', u'_');
-	const auto name = u"搜索采集_"_q
-		+ stamp
-		+ (safe.isEmpty() ? QString() : (u"_"_q + safe))
-		+ (asXlsx ? u".xlsx"_q : u".csv"_q);
+	const auto name = ExportFileName(
+		rows,
+		keyword,
+		asXlsx ? u".xlsx"_q : u".csv"_q);
 	FileDialog::GetWritePath(
 		this,
 		asXlsx ? u"导出 Excel"_q : u"导出 CSV"_q,
@@ -1055,6 +1067,7 @@ QWidget *Panel::buildSettings() {
 	addToggle(u"工作号冻结/异常自动切号"_q, &settings.notify.onFailover);
 	addToggle(u"备用号全部耗尽（任务暂停）"_q, &settings.notify.onExhausted);
 	addToggle(u"任务完成汇总"_q, &settings.notify.onFinished);
+	addToggle(u"采集完成后自动发送结果表格（Excel）"_q, &settings.notify.sendExcel);
 	notifyLayout->addLayout(toggles);
 	const auto test = new QPushButton(u"发送测试通知"_q, notify);
 	test->setObjectName(u"primary"_q);
@@ -1257,15 +1270,19 @@ void Panel::refresh() {
 		}
 	}
 	if (_collected) {
-		_collected->setText(QString::number(progress.collected));
+		_collected->setText(u"%1 / %2"_q
+			.arg(progress.rawGroups)
+			.arg(progress.rawChannels));
 	}
 	if (_kept) {
-		_kept->setText(QString::number(progress.kept));
+		_kept->setText(u"%1 / %2"_q
+			.arg(progress.dedupedGroups)
+			.arg(progress.dedupedChannels));
 	}
 	if (_types) {
 		_types->setText(u"%1 / %2"_q
-			.arg(progress.byType[int(Category::Channel)])
-			.arg(progress.byType[int(Category::Group)]));
+			.arg(progress.finalGroups)
+			.arg(progress.finalChannels));
 	}
 	if (_log && int(progress.log.size()) != _logCount) {
 		_logCount = int(progress.log.size());

@@ -48,10 +48,16 @@ struct CategoryHit {
 [[nodiscard]] std::vector<CategoryHit> FindCategoryButtons(
 	const std::vector<MarkupButton> &buttons);
 [[nodiscard]] std::optional<MarkupButton> FindNextButton(
-	const std::vector<MarkupButton> &buttons);
+	const std::vector<MarkupButton> &buttons,
+	int currentPage = 0,
+	const QString &messageText = QString());
 [[nodiscard]] std::vector<ParsedRow> ParseResultMessage(
 	not_null<HistoryItem*> item,
 	const QString &botUsername,
-	bool filterAds);
+	bool filterAds,
+	std::optional<Category> activeCategory = std::nullopt);
+[[nodiscard]] bool HasActiveCategoryMark(
+	const std::vector<MarkupButton> &buttons);
+[[nodiscard]] bool MessageHasResultLinks(not_null<HistoryItem*> item);
 
 } // namespace Ayu::SearchCollect
