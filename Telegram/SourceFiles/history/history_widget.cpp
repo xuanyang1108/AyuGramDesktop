@@ -7,6 +7,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_widget.h"
 
+#include "ayu/mile/mile_store.h"
+#include "ayu/mile/mile_bot.h"
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QUuid>
+
 #include "api/api_compose_with_ai.h"
 #include "api/api_editing.h"
 #include "api/api_bot.h"
@@ -4108,11 +4115,14 @@ void HistoryWidget::refreshSuggestPostToggle() {
 }
 
 void HistoryWidget::setupSendAsToggle() {
-	session().sendAsPeers().updated(
-	) | rpl::filter([=](Main::SendAsKey key) {
-		return (key.peer == _peer)
-			&& (key.type == Main::SendAsType::Message);
-	}) | rpl::on_next([=] {
+	rpl::merge(
+		session().sendAsPeers().updated(
+		) | rpl::filter([=](Main::SendAsKey key) {
+			return (key.peer == _peer)
+				&& (key.type == Main::SendAsType::Message);
+		}) | rpl::to_empty,
+		Mile::Store::Get(&session()).sendAsBotChanges() | rpl::to_empty
+	) | rpl::on_next([=] {
 		refreshSendAsToggle();
 		updateControlsVisibility();
 		updateControlsGeometry();
@@ -4124,7 +4134,10 @@ void HistoryWidget::refreshSendAsToggle() {
 	Expects(_peer != nullptr);
 
 	const auto key = Main::SendAsKey{ _peer, Main::SendAsType::Message };
-	if (_editMsgId || !session().sendAsPeers().shouldChoose(key)) {
+	const auto hasMileBots = (_peer->isChat() || _peer->isMegagroup())
+		&& !Mile::Store::Get(&session()).availableBotsForSendAs(
+			Mile::PeerKey(_peer)).empty();
+	if (_editMsgId || (!session().sendAsPeers().shouldChoose(key) && !hasMileBots)) {
 		_sendAs.destroy();
 		return;
 	} else if (_sendAs) {
@@ -5830,6 +5843,41 @@ void HistoryWidget::send(Api::SendOptions options) {
 	if (_voiceRecordBar->isListenState()) {
 		_voiceRecordBar->requestToSendWithOptions(options);
 		return;
+	}
+
+	if (!options.scheduled
+		&& _peer
+		&& (_peer->isChat() || _peer->isMegagroup())) {
+		if (const auto bot = Mile::Store::Get(&session()).selectedSendAsBot(
+				Mile::PeerKey(_peer))) {
+			const auto text = _field->getTextWithAppliedMarkdown().text.trimmed();
+			if (text.isEmpty()) {
+				return;
+			}
+			const auto reply = replyTo();
+			const auto replyMsgId = (reply.messageId.peer == _peer->id)
+				? int(reply.messageId.msg.bare)
+				: 0;
+			const auto chatId = Mile::BotChatId(_peer);
+			const auto weak = base::make_weak(this);
+			const auto ctrl = controller();
+			Mile::Runtime::SendMessage(
+				bot->token,
+				chatId,
+				text,
+				replyMsgId,
+				[=](QString error) {
+					if (!error.isEmpty()) {
+						ctrl->showToast(u"机器人发言失败："_q + error);
+						return;
+					}
+					if (const auto strong = weak.get()) {
+						strong->_field->setTextWithTags({});
+						strong->cancelReply();
+					}
+				});
+			return;
+		}
 	}
 
 	sendTextWithTags(
@@ -8078,6 +8126,79 @@ void HistoryWidget::sendingFilesConfirmed(
 	}
 
 	const auto compress = bundle->way.sendImagesAsPhotos();
+	if (!options.scheduled
+		&& _peer
+		&& (_peer->isChat() || _peer->isMegagroup())) {
+		if (const auto bot = Mile::Store::Get(&session()).selectedSendAsBot(
+				Mile::PeerKey(_peer))) {
+			const auto reply = replyTo();
+			const auto replyMsgId = (reply.messageId.peer == _peer->id)
+				? int(reply.messageId.msg.bare)
+				: 0;
+			const auto chatId = Mile::BotChatId(_peer);
+			const auto ctrl = controller();
+			auto first = true;
+			for (const auto &group : bundle->groups) {
+				for (const auto &file : group.list.files) {
+					auto path = file.path;
+					auto isTemp = false;
+					if (path.isEmpty()) {
+						const auto tmpName = QDir::tempPath()
+							+ u"/mile_send_"_q
+							+ QUuid::createUuid().toString(QUuid::Id128)
+							+ ((file.type == Ui::PreparedFile::Type::Photo) ? u".jpg"_q : u".bin"_q);
+						if (!file.content.isEmpty()) {
+							QFile out(tmpName);
+							if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+								out.write(file.content);
+								out.close();
+								path = tmpName;
+								isTemp = true;
+							}
+						} else if (!file.preview.isNull()) {
+							if (file.preview.save(tmpName, "JPG", 90)) {
+								path = tmpName;
+								isTemp = true;
+							}
+						}
+					}
+					if (path.isEmpty()) {
+						ctrl->showToast(u"机器人发送失败：无法读取附件"_q);
+						continue;
+					}
+					QString method = u"sendDocument"_q;
+					QString field = u"document"_q;
+					if (compress && file.type == Ui::PreparedFile::Type::Photo) {
+						method = u"sendPhoto"_q;
+						field = u"photo"_q;
+					} else if (file.type == Ui::PreparedFile::Type::Video) {
+						method = u"sendVideo"_q;
+						field = u"video"_q;
+					}
+					const auto useReply = first ? replyMsgId : 0;
+					first = false;
+					Mile::Runtime::SendFile(
+						bot->token,
+						chatId,
+						path,
+						method,
+						field,
+						file.caption.text,
+						useReply,
+						[=](QString error) {
+							if (isTemp) {
+								QFile::remove(path);
+							}
+							if (!error.isEmpty()) {
+								ctrl->showToast(u"机器人发送文件失败："_q + error);
+							}
+						});
+				}
+			}
+			cancelReply();
+			return;
+		}
+	}
 	const auto type = compress ? SendMediaType::Photo : SendMediaType::File;
 	auto action = prepareSendAction(options);
 	action.clearDraft = false;

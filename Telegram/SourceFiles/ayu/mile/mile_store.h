@@ -7,7 +7,10 @@
 #include <QtCore/QStringList>
 #include <QtGui/QImage>
 
+#include <map>
+#include <optional>
 #include <vector>
+#include "rpl/event_stream.h"
 
 class QMimeData;
 
@@ -63,6 +66,46 @@ struct LedgerRow {
 struct LevelRow {
 	QString name;
 	int minPoints = 0;
+};
+
+struct BackendBot {
+	QString id;
+	QString name;
+	QString username;
+	QString status;
+	bool isMain = false;
+	int groupCount = 0;
+	QString token;
+	qint64 botUserId = 0;
+};
+
+struct BackendGroup {
+	QString id;
+	QString chatId;
+	QString title;
+	QString botId;
+	QString botName;
+	QString botUsername;
+};
+
+struct BackendConfig {
+	bool linked = false;
+	QString baseUrl = u"https://192.255.143.109"_q;
+	QString sessionCookie;
+	QString csrfToken;
+	QString adminName;
+	QString adminRole;
+	qint64 adminTelegramId = 0;
+	QString manualKey;
+	std::vector<BackendBot> bots;
+	std::vector<BackendGroup> groups;
+};
+
+struct SendAsBot {
+	QString token;
+	QString name;
+	QString username;
+	qint64 botUserId = 0;
 };
 
 struct GroupConfig {
@@ -151,6 +194,12 @@ struct GroupConfig {
 
 	QString dailyActivity;
 
+	QString hostedBotId;
+	QString hostedGroupId;
+	QString hostedBotName;
+	QString hostedBotUsername;
+	bool hostedLinked = false;
+
 	QStringList logs;
 };
 
@@ -181,6 +230,15 @@ public:
 	void noteDay(uint64 peerKey, int messages, int joins, int leaves);
 	[[nodiscard]] std::vector<GroupConfig> bound() const;
 
+	[[nodiscard]] BackendConfig backend() const;
+	void setBackend(const BackendConfig &backend);
+
+	[[nodiscard]] std::vector<SendAsBot> availableBotsForSendAs(uint64 peerKey) const;
+	void setSelectedSendAsBot(uint64 peerKey, const QString &token);
+	[[nodiscard]] QString selectedSendAsBotToken(uint64 peerKey) const;
+	[[nodiscard]] std::optional<SendAsBot> selectedSendAsBot(uint64 peerKey) const;
+	[[nodiscard]] rpl::producer<uint64> sendAsBotChanges() const;
+
 private:
 	explicit Store(uint64 accountId);
 
@@ -190,6 +248,9 @@ private:
 
 	uint64 _accountId = 0;
 	std::vector<GroupConfig> _groups;
+	BackendConfig _backend;
+	std::map<uint64, QString> _sendAsBots;
+	rpl::event_stream<uint64> _sendAsBotChanges;
 
 };
 

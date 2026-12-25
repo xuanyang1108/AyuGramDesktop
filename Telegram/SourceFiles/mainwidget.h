@@ -152,7 +152,7 @@ public:
 	void updateColumnLayout();
 	void toggleMileColumn();
 	void openMilePunish(not_null<PeerData*> peer);
-	void handleMileDrag(int globalX, bool pressed);
+	void handleMileDrag(int globalX, int phase);
 	[[nodiscard]] int mileColumnWidth() const;
 	[[nodiscard]] bool mileColumnOpen() const;
 	[[nodiscard]] rpl::producer<bool> mileColumnOpenValue() const;
@@ -376,6 +376,9 @@ private:
 	int _mileDragX = 0;
 	int _mileDragWidth = 0;
 	bool _mileDrag = false;
+	int _mileLastWinX = 0;
+	int _mileLastWidth = 0;
+	int _mileLastHeight = 0;
 	bool _mileOpen = false;
 	rpl::event_stream<bool> _mileOpenChanges;
 	object_ptr<Ui::ResizeArea> _firstColumnResizeArea = { nullptr };

@@ -279,6 +279,11 @@ GroupConfig ReadConfig(uint64 peerKey, const QJsonObject &object) {
 	config.roleToken[1] = Field(object, "roleToken1");
 	config.roleToken[2] = Field(object, "roleToken2");
 	config.dailyActivity = Field(object, "dailyActivity");
+	config.hostedBotId = Field(object, "hostedBotId");
+	config.hostedGroupId = Field(object, "hostedGroupId");
+	config.hostedBotName = Field(object, "hostedBotName");
+	config.hostedBotUsername = Field(object, "hostedBotUsername");
+	config.hostedLinked = object.value(u"hostedLinked"_q).toBool();
 	if (config.roleToken[0].isEmpty()) {
 		config.roleToken[0] = config.token;
 	}
@@ -401,6 +406,11 @@ QJsonObject WriteConfig(const GroupConfig &config) {
 		{ u"roleToken1"_q, config.roleToken[1] },
 		{ u"roleToken2"_q, config.roleToken[2] },
 		{ u"dailyActivity"_q, config.dailyActivity },
+		{ u"hostedBotId"_q, config.hostedBotId },
+		{ u"hostedGroupId"_q, config.hostedGroupId },
+		{ u"hostedBotName"_q, config.hostedBotName },
+		{ u"hostedBotUsername"_q, config.hostedBotUsername },
+		{ u"hostedLinked"_q, config.hostedLinked },
 	};
 }
 
@@ -903,6 +913,57 @@ void Store::load() {
 			i.key().toULongLong(),
 			i.value().toObject()));
 	}
+	const auto backendObj = root.value(u"backend"_q).toObject();
+	_backend = BackendConfig();
+	if (!backendObj.isEmpty()) {
+		_backend.linked = backendObj.value(u"linked"_q).toBool();
+		const auto url = backendObj.value(u"baseUrl"_q).toString().trimmed();
+		if (!url.isEmpty()) {
+			_backend.baseUrl = url;
+		}
+		_backend.sessionCookie = backendObj.value(u"sessionCookie"_q).toString();
+		_backend.csrfToken = backendObj.value(u"csrfToken"_q).toString();
+		_backend.adminName = backendObj.value(u"adminName"_q).toString();
+		_backend.adminRole = backendObj.value(u"adminRole"_q).toString();
+		_backend.adminTelegramId = qint64(backendObj.value(u"adminTelegramId"_q).toDouble());
+		_backend.manualKey = backendObj.value(u"manualKey"_q).toString();
+		for (const auto &v : backendObj.value(u"bots"_q).toArray()) {
+			const auto o = v.toObject();
+			BackendBot b;
+			b.id = o.value(u"id"_q).toString();
+			b.name = o.value(u"name"_q).toString();
+			b.username = o.value(u"username"_q).toString();
+			b.status = o.value(u"status"_q).toString();
+			b.isMain = o.value(u"isMain"_q).toBool();
+			b.groupCount = o.value(u"groupCount"_q).toInt();
+			b.token = o.value(u"token"_q).toString();
+			b.botUserId = qint64(o.value(u"botUserId"_q).toDouble());
+			if (!b.id.isEmpty() || !b.token.isEmpty()) {
+				_backend.bots.push_back(std::move(b));
+			}
+		}
+		for (const auto &v : backendObj.value(u"groups"_q).toArray()) {
+			const auto o = v.toObject();
+			BackendGroup g;
+			g.id = o.value(u"id"_q).toString();
+			g.chatId = o.value(u"chatId"_q).toString();
+			g.title = o.value(u"title"_q).toString();
+			g.botId = o.value(u"botId"_q).toString();
+			g.botName = o.value(u"botName"_q).toString();
+			g.botUsername = o.value(u"botUsername"_q).toString();
+			if (!g.id.isEmpty() || !g.chatId.isEmpty()) {
+				_backend.groups.push_back(std::move(g));
+			}
+		}
+	}
+	_sendAsBots.clear();
+	const auto sendAsObj = root.value(u"sendAsBots"_q).toObject();
+	for (auto i = sendAsObj.begin(); i != sendAsObj.end(); ++i) {
+		const auto tok = i.value().toString().trimmed();
+		if (!tok.isEmpty()) {
+			_sendAsBots[i.key().toULongLong()] = tok;
+		}
+	}
 }
 
 void Store::save() const {
@@ -912,12 +973,56 @@ void Store::save() const {
 	for (const auto &config : _groups) {
 		groups.insert(QString::number(config.peerKey), WriteConfig(config));
 	}
+	auto botsArr = QJsonArray();
+	for (const auto &b : _backend.bots) {
+		botsArr.append(QJsonObject{
+			{ u"id"_q, b.id },
+			{ u"name"_q, b.name },
+			{ u"username"_q, b.username },
+			{ u"status"_q, b.status },
+			{ u"isMain"_q, b.isMain },
+			{ u"groupCount"_q, b.groupCount },
+			{ u"token"_q, b.token },
+			{ u"botUserId"_q, double(b.botUserId) },
+		});
+	}
+	auto bgArr = QJsonArray();
+	for (const auto &g : _backend.groups) {
+		bgArr.append(QJsonObject{
+			{ u"id"_q, g.id },
+			{ u"chatId"_q, g.chatId },
+			{ u"title"_q, g.title },
+			{ u"botId"_q, g.botId },
+			{ u"botName"_q, g.botName },
+			{ u"botUsername"_q, g.botUsername },
+		});
+	}
+	const auto backendObj = QJsonObject{
+		{ u"linked"_q, _backend.linked },
+		{ u"baseUrl"_q, _backend.baseUrl },
+		{ u"sessionCookie"_q, _backend.sessionCookie },
+		{ u"csrfToken"_q, _backend.csrfToken },
+		{ u"adminName"_q, _backend.adminName },
+		{ u"adminRole"_q, _backend.adminRole },
+		{ u"adminTelegramId"_q, double(_backend.adminTelegramId) },
+		{ u"manualKey"_q, _backend.manualKey },
+		{ u"bots"_q, botsArr },
+		{ u"groups"_q, bgArr },
+	};
+	auto sendAsObj = QJsonObject();
+	for (const auto &[k, v] : _sendAsBots) {
+		if (!v.isEmpty()) {
+			sendAsObj.insert(QString::number(k), v);
+		}
+	}
 	QFile file(filePath);
 	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
 		return;
 	}
 	file.write(QJsonDocument(QJsonObject{
 		{ u"groups"_q, groups },
+		{ u"backend"_q, backendObj },
+		{ u"sendAsBots"_q, sendAsObj },
 	}).toJson(QJsonDocument::Compact));
 }
 
@@ -1016,6 +1121,92 @@ std::vector<GroupConfig> Store::bound() const {
 		}
 	}
 	return result;
+}
+
+BackendConfig Store::backend() const {
+	return _backend;
+}
+
+void Store::setBackend(const BackendConfig &backend) {
+	_backend = backend;
+	save();
+	_sendAsBotChanges.fire(0);
+}
+
+std::vector<SendAsBot> Store::availableBotsForSendAs(uint64 peerKey) const {
+	auto result = std::vector<SendAsBot>();
+	const auto addBot = [&](const QString &token, const QString &name, const QString &username, qint64 botUserId) {
+		const auto clean = token.trimmed();
+		if (clean.isEmpty()) {
+			return;
+		}
+		for (const auto &existing : result) {
+			if (existing.token == clean) {
+				return;
+			}
+		}
+		auto label = name.trimmed();
+		if (label.isEmpty()) {
+			label = username.isEmpty() ? u"机器人"_q : (u"@"_q + username);
+		}
+		result.push_back(SendAsBot{
+			.token = clean,
+			.name = label,
+			.username = username.trimmed(),
+			.botUserId = botUserId,
+		});
+	};
+	for (const auto &config : _groups) {
+		if (config.peerKey == peerKey) {
+			addBot(config.token, config.botName, config.botUsername, config.botUserId);
+			for (int i = 0; i < 3; ++i) {
+				addBot(config.roleToken[i], config.botName, config.botUsername, config.botUserId);
+			}
+			break;
+		}
+	}
+	for (const auto &b : _backend.bots) {
+		addBot(b.token, b.name, b.username, b.botUserId);
+	}
+	for (const auto &config : _groups) {
+		if (config.peerKey != peerKey) {
+			addBot(config.token, config.botName, config.botUsername, config.botUserId);
+		}
+	}
+	return result;
+}
+
+void Store::setSelectedSendAsBot(uint64 peerKey, const QString &token) {
+	const auto clean = token.trimmed();
+	if (clean.isEmpty()) {
+		_sendAsBots.erase(peerKey);
+	} else {
+		_sendAsBots[peerKey] = clean;
+	}
+	save();
+	_sendAsBotChanges.fire_copy(peerKey);
+}
+
+QString Store::selectedSendAsBotToken(uint64 peerKey) const {
+	const auto i = _sendAsBots.find(peerKey);
+	return (i != _sendAsBots.end()) ? i->second : QString();
+}
+
+std::optional<SendAsBot> Store::selectedSendAsBot(uint64 peerKey) const {
+	const auto tok = selectedSendAsBotToken(peerKey);
+	if (tok.isEmpty()) {
+		return std::nullopt;
+	}
+	for (const auto &b : availableBotsForSendAs(peerKey)) {
+		if (b.token == tok) {
+			return b;
+		}
+	}
+	return std::nullopt;
+}
+
+rpl::producer<uint64> Store::sendAsBotChanges() const {
+	return _sendAsBotChanges.events();
 }
 
 } // namespace Mile

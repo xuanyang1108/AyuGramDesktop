@@ -1008,6 +1008,29 @@ void SetupAccountsWrap(
 				.isAttention = true,
 			});
 		}
+
+		{
+			auto removeCallback = [=] {
+				const auto callback = [=](Fn<void()> &&close) {
+					close();
+					session->account().removeLocal();
+				};
+				window->show(
+					Ui::MakeConfirmBox({
+						.text = rpl::single(u"仅从本客户端本地删除该账号数据，不会向 Telegram 服务端发送登出请求，原有登录态不会被踢掉。确认删除？"_q),
+						.confirmed = crl::guard(session, callback),
+						.confirmText = rpl::single(u"删除"_q),
+						.confirmStyle = &st::attentionBoxButton,
+					}),
+					Ui::LayerOption::CloseOther);
+			};
+			addAction({
+				.text = u"删除"_q,
+				.handler = std::move(removeCallback),
+				.icon = &st::menuIconDeleteAttention,
+				.isAttention = true,
+			});
+		}
 	});
 
 	return result;

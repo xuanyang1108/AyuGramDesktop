@@ -295,8 +295,8 @@ MainWidget::MainWidget(
 	}
 	_milePanel.create(this, _controller);
 	_milePanel->hide();
-	_milePanel->setWidthDrag([=](int globalX, bool pressed) {
-		handleMileDrag(globalX, pressed);
+	_milePanel->setWidthDrag([=](int globalX, int phase) {
+		handleMileDrag(globalX, phase);
 	});
 
 	_history->cancelRequests(
@@ -1960,6 +1960,9 @@ void MainWidget::setMileColumnOpen(bool open) {
 			_milePanel->setPeer(nullptr);
 		}
 		_milePanel->show();
+		_mileLastWinX = window.x();
+		_mileLastWidth = width();
+		_mileLastHeight = height();
 	} else {
 		_milePanel->hide();
 		if (_mileExtendedBy > 0
@@ -1974,20 +1977,28 @@ void MainWidget::setMileColumnOpen(bool open) {
 	_controller->updateColumnLayout();
 }
 
-void MainWidget::handleMileDrag(int globalX, bool pressed) {
+void MainWidget::handleMileDrag(int globalX, int phase) {
 	if (!_mileOpen) {
+		_mileDrag = false;
 		return;
 	}
-	if (pressed) {
+	auto &window = *_controller->widget();
+	if (phase > 0) {
 		_mileDrag = true;
 		_mileDragX = globalX;
 		_mileDragWidth = std::max(_mileColumnWidth, st::columnMinimalWidthThird);
 		return;
 	}
+	if (phase < 0) {
+		_mileDrag = false;
+		_mileLastWinX = window.x();
+		_mileLastWidth = width();
+		_mileLastHeight = height();
+		return;
+	}
 	if (!_mileDrag) {
 		return;
 	}
-	auto &window = *_controller->widget();
 	if (window.isFullScreen() || window.isMaximized()) {
 		return;
 	}
@@ -2000,18 +2011,24 @@ void MainWidget::handleMileDrag(int globalX, bool pressed) {
 		return;
 	}
 	if (delta > 0) {
+		const auto prevWidth = _mileColumnWidth;
 		_mileColumnWidth = desired;
 		const auto extended = window.tryToExtendWidthBy(delta);
 		if (extended < delta) {
-			_mileColumnWidth = std::max(minWidth, _mileColumnWidth - (delta - extended));
+			_mileColumnWidth = std::max(minWidth, prevWidth + extended);
 		}
-		_mileExtendedBy += _mileColumnWidth - (desired - delta);
+		_mileExtendedBy += std::max(0, _mileColumnWidth - prevWidth);
 	} else {
 		const auto shrink = std::min(-delta, _mileColumnWidth - minWidth);
-		_mileColumnWidth -= shrink;
-		_mileExtendedBy = std::max(0, _mileExtendedBy - shrink);
-		window.resize(window.width() - shrink, window.height());
+		if (shrink > 0) {
+			_mileColumnWidth -= shrink;
+			_mileExtendedBy = std::max(0, _mileExtendedBy - shrink);
+			window.resize(window.width() - shrink, window.height());
+		}
 	}
+	_mileLastWinX = window.x();
+	_mileLastWidth = width();
+	_mileLastHeight = height();
 	updateControlsGeometry();
 }
 
@@ -2799,6 +2816,31 @@ void MainWidget::showAll() {
 }
 
 void MainWidget::resizeEvent(QResizeEvent *e) {
+	if (_mileOpen && !_mileDrag) {
+		auto &window = *_controller->widget();
+		const auto winX = window.x();
+		if (!window.isFullScreen()
+			&& !window.isMaximized()
+			&& _mileLastWidth > 0
+			&& winX == _mileLastWinX
+			&& height() == _mileLastHeight) {
+			const auto delta = width() - _mileLastWidth;
+			if (delta != 0) {
+				const auto minWidth = st::columnMinimalWidthThird;
+				const auto usedLeft = (_dialogs ? _dialogsWidth : 0)
+					+ (_thirdSection ? _thirdColumnWidth : 0)
+					+ st::columnMinimalWidthMain;
+				const auto maxWidth = std::max(minWidth, width() - usedLeft);
+				const auto prevWidth = std::max(_mileColumnWidth, minWidth);
+				const auto next = std::clamp(prevWidth + delta, minWidth, maxWidth);
+				_mileColumnWidth = next;
+				_mileExtendedBy = std::max(0, _mileExtendedBy + (next - prevWidth));
+			}
+		}
+		_mileLastWinX = winX;
+		_mileLastWidth = width();
+		_mileLastHeight = height();
+	}
 	updateControlsGeometry();
 }
 

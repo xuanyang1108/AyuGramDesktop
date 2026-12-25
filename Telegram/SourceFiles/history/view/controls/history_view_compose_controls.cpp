@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/controls/history_view_compose_controls.h"
+#include "ayu/mile/mile_store.h"
 
 #include "base/call_delayed.h"
 #include "base/event_filter.h"
@@ -5611,10 +5612,15 @@ bool ComposeControls::updateSendAsButton(
 	const auto type = videoStream
 		? Main::SendAsType::VideoStream
 		: Main::SendAsType::Message;
+	const auto hasMileBots = !videoStream
+		&& peer
+		&& (peer->isChat() || peer->isMegagroup())
+		&& !Mile::Store::Get(&session()).availableBotsForSendAs(
+			Mile::PeerKey(peer)).empty();
 	if (!_features.sendAs
 		|| !peer
 		|| isEditingMessage()
-		|| !session().sendAsPeers().shouldChoose({ peer, type })) {
+		|| (!session().sendAsPeers().shouldChoose({ peer, type }) && !hasMileBots)) {
 		if (!_sendAs) {
 			return false;
 		}

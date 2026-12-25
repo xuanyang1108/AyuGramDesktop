@@ -11,6 +11,11 @@
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
+#ifndef QT_NO_SSL
+#include <QtNetwork/QSslError>
+#endif
+#include <QtCore/QUrlQuery>
+#include <QtCore/QVariant>
 
 #include "main/main_session.h"
 
@@ -1441,6 +1446,568 @@ void Runtime::Send(
 		}
 		done({});
 	});
+}
+
+void Runtime::SendMessage(
+		const QString &token,
+		const QString &chatId,
+		const QString &text,
+		int replyToMessageId,
+		std::function<void(QString)> done) {
+	if (token.trimmed().isEmpty() || chatId.trimmed().isEmpty()) {
+		if (done) {
+			done(u"机器人 Token 或群 ID 为空"_q);
+		}
+		return;
+	}
+	auto args = QJsonObject{
+		{ u"chat_id"_q, chatId },
+		{ u"text"_q, text },
+	};
+	if (replyToMessageId > 0) {
+		args.insert(u"reply_to_message_id"_q, replyToMessageId);
+	}
+	Post(
+		*SharedNetwork(),
+		Anchor(),
+		token.trimmed(),
+		u"sendMessage"_q,
+		args,
+		[done = std::move(done)](QJsonObject, QString error) {
+			if (done) {
+				done(error);
+			}
+		});
+}
+
+void Runtime::SendFile(
+		const QString &token,
+		const QString &chatId,
+		const QString &filePath,
+		const QString &method,
+		const QString &fieldName,
+		const QString &caption,
+		int replyToMessageId,
+		std::function<void(QString)> done) {
+	constexpr qint64 kMaxBotApiBytes = 50LL * 1024 * 1024;
+	const auto info = QFileInfo(filePath);
+	if (!info.exists() || !info.isFile()) {
+		if (done) {
+			done(u"找不到要发送的文件"_q);
+		}
+		return;
+	}
+	if (info.size() > kMaxBotApiBytes) {
+		if (done) {
+			done(u"文件超过 Bot API 50MB 限制"_q);
+		}
+		return;
+	}
+	auto *source = new QFile(filePath);
+	if (!source->open(QIODevice::ReadOnly)) {
+		source->deleteLater();
+		if (done) {
+			done(u"无法读取文件"_q);
+		}
+		return;
+	}
+	auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+	source->setParent(multi);
+	const auto addField = [&](const QString &name, const QByteArray &body) {
+		auto part = QHttpPart();
+		part.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			u"form-data; name=\"%1\""_q.arg(name));
+		part.setBody(body);
+		multi->append(part);
+	};
+	addField(u"chat_id"_q, chatId.toUtf8());
+	if (!caption.trimmed().isEmpty()) {
+		addField(u"caption"_q, caption.toUtf8());
+	}
+	if (replyToMessageId > 0) {
+		addField(
+			u"reply_to_message_id"_q,
+			QByteArray::number(replyToMessageId));
+	}
+	auto filePart = QHttpPart();
+	filePart.setHeader(
+		QNetworkRequest::ContentDispositionHeader,
+		u"form-data; name=\"%1\"; filename=\"%2\""_q.arg(
+			fieldName,
+			info.fileName()).toUtf8());
+	filePart.setBodyDevice(source);
+	multi->append(filePart);
+
+	auto request = QNetworkRequest(QUrl(
+		u"https://api.telegram.org/bot%1/%2"_q.arg(token.trimmed(), method)));
+	request.setTransferTimeout(90000);
+	const auto reply = SharedNetwork()->post(request, multi);
+	multi->setParent(reply);
+	QObject::connect(reply, &QNetworkReply::finished, Anchor(), [=] {
+		const auto failed = (reply->error() != QNetworkReply::NoError);
+		const auto object = QJsonDocument::fromJson(reply->readAll()).object();
+		reply->deleteLater();
+		if (!done) {
+			return;
+		}
+		if (failed || !object.value(u"ok"_q).toBool()) {
+			auto description = object.value(u"description"_q).toString();
+			done(description.isEmpty() ? u"机器人发送失败"_q : description);
+			return;
+		}
+		done({});
+	});
+}
+
+namespace {
+
+QString NormalizeBaseUrl(QString baseUrl) {
+	baseUrl = baseUrl.trimmed();
+	while (baseUrl.endsWith('/')) {
+		baseUrl.chop(1);
+	}
+	if (baseUrl.isEmpty()) {
+		baseUrl = u"https://192.255.143.109"_q;
+	} else if (!baseUrl.startsWith(u"http://"_q)
+		&& !baseUrl.startsWith(u"https://"_q)) {
+		baseUrl = u"https://"_q + baseUrl;
+	}
+	return baseUrl;
+}
+
+QString ExtractNamedCookie(const QNetworkReply *reply, const QString &name) {
+	const auto prefix = name + u"="_q;
+	const auto raw = reply->rawHeader("Set-Cookie");
+	const auto lines = QString::fromUtf8(raw).split('\n', Qt::SkipEmptyParts);
+	for (const auto &line : lines) {
+		const auto parts = line.split(';');
+		if (!parts.isEmpty()) {
+			const auto first = parts.first().trimmed();
+			if (first.startsWith(prefix)) {
+				return first;
+			}
+		}
+	}
+	const auto headerVal = reply->header(QNetworkRequest::SetCookieHeader);
+	if (headerVal.isValid()) {
+		const auto txt = headerVal.toString();
+		const auto idx = txt.indexOf(prefix);
+		if (idx >= 0) {
+			const auto end = txt.indexOf(';', idx);
+			return (end > idx) ? txt.mid(idx, end - idx).trimmed() : txt.mid(idx).trimmed();
+		}
+	}
+	return {};
+}
+
+QString NormalizeCookieHeader(const QString &cookie, const QString &defaultName) {
+	const auto clean = cookie.trimmed();
+	if (clean.isEmpty()) {
+		return {};
+	}
+	if (clean.contains('=')) {
+		return clean;
+	}
+	return defaultName + u"="_q + clean;
+}
+
+void BackendApiCall(
+		const QString &rawBaseUrl,
+		bool isGet,
+		const QString &action,
+		const QJsonObject &input,
+		const QString &cookieHeader,
+		const QString &csrfHeaderName,
+		const QString &csrfValue,
+		std::function<void(QJsonObject obj, QString sessionCookie, QString challengeCookie, QString error)> done) {
+	const auto baseUrl = NormalizeBaseUrl(rawBaseUrl);
+	const auto parsedBase = QUrl(baseUrl);
+	const auto allowedHost = parsedBase.host();
+
+	QUrl url(baseUrl + u"/api/v1"_q);
+	if (isGet) {
+		QUrlQuery q;
+		q.addQueryItem(u"action"_q, action);
+		for (auto i = input.begin(); i != input.end(); ++i) {
+			q.addQueryItem(i.key(), i.value().toVariant().toString());
+		}
+		url.setQuery(q);
+	}
+	QNetworkRequest req(url);
+	req.setTransferTimeout(20000);
+	req.setRawHeader("Origin", baseUrl.toUtf8());
+	if (!cookieHeader.trimmed().isEmpty()) {
+		req.setRawHeader("Cookie", cookieHeader.trimmed().toUtf8());
+	}
+	if (!csrfHeaderName.isEmpty() && !csrfValue.isEmpty()) {
+		req.setRawHeader(csrfHeaderName.toUtf8(), csrfValue.toUtf8());
+	}
+	QNetworkReply *reply = nullptr;
+	if (isGet) {
+		reply = SharedNetwork()->get(req);
+	} else {
+		req.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_q);
+		const auto body = QJsonObject{
+			{ u"action"_q, action },
+			{ u"input"_q, input },
+		};
+		reply = SharedNetwork()->post(
+			req,
+			QJsonDocument(body).toJson(QJsonDocument::Compact));
+	}
+#ifndef QT_NO_SSL
+	QObject::connect(reply, &QNetworkReply::sslErrors, Anchor(), [=](const QList<QSslError> &errors) {
+		if (!allowedHost.isEmpty() && reply->url().host() == allowedHost) {
+			reply->ignoreSslErrors(errors);
+		}
+	});
+#endif
+	QObject::connect(reply, &QNetworkReply::finished, Anchor(), [=] {
+		const auto bytes = reply->readAll();
+		const auto netErr = reply->error();
+		const auto netErrStr = reply->errorString();
+		const auto sessCookie = ExtractNamedCookie(reply, u"qun_session"_q);
+		const auto chalCookie = ExtractNamedCookie(reply, u"qun_login_challenge"_q);
+		reply->deleteLater();
+		if (!done) {
+			return;
+		}
+		const auto obj = QJsonDocument::fromJson(bytes).object();
+		if (!obj.value(u"ok"_q).toBool()) {
+			auto err = obj.value(u"error"_q).toString();
+			if (err.isEmpty()) {
+				err = (netErr != QNetworkReply::NoError)
+					? netErrStr
+					: u"弥勒后台返回异常"_q;
+			}
+			done(obj, sessCookie, chalCookie, err);
+			return;
+		}
+		done(obj, sessCookie, chalCookie, {});
+	});
+}
+
+} // namespace
+
+void BackendClient::StartTelegramLoginPush(
+		const QString &baseUrl,
+		std::function<void(QString, QString, bool, QString)> done) {
+	BackendApiCall(
+		baseUrl,
+		false,
+		u"login_push"_q,
+		QJsonObject{},
+		{},
+		{},
+		{},
+		[done = std::move(done)](QJsonObject obj, QString, QString chalCookie, QString err) {
+			if (!done) return;
+			if (!err.isEmpty()) {
+				done({}, {}, false, err);
+				return;
+			}
+			done(
+				chalCookie,
+				obj.value(u"csrf"_q).toString(),
+				obj.value(u"alreadySent"_q).toBool(),
+				{});
+		});
+}
+
+void BackendClient::PollTelegramLoginStatus(
+		const QString &baseUrl,
+		const QString &challengeCookie,
+		const QString &loginCsrf,
+		std::function<void(QString, QString)> done) {
+	BackendApiCall(
+		baseUrl,
+		false,
+		u"login_status"_q,
+		QJsonObject{},
+		NormalizeCookieHeader(challengeCookie, u"qun_login_challenge"_q),
+		u"x-login-csrf"_q,
+		loginCsrf,
+		[done = std::move(done)](QJsonObject obj, QString, QString, QString err) {
+			if (!done) return;
+			if (!err.isEmpty()) {
+				done({}, err);
+				return;
+			}
+			done(obj.value(u"status"_q).toString(), {});
+		});
+}
+
+void BackendClient::RedeemTelegramLogin(
+		const QString &baseUrl,
+		const QString &challengeCookie,
+		const QString &loginCsrf,
+		std::function<void(QString, QString, QJsonObject, QString)> done) {
+	BackendApiCall(
+		baseUrl,
+		false,
+		u"login_redeem"_q,
+		QJsonObject{},
+		NormalizeCookieHeader(challengeCookie, u"qun_login_challenge"_q),
+		u"x-login-csrf"_q,
+		loginCsrf,
+		[done = std::move(done)](QJsonObject obj, QString sessCookie, QString, QString err) {
+			if (!done) return;
+			if (!err.isEmpty()) {
+				done({}, {}, {}, err);
+				return;
+			}
+			done(
+				sessCookie,
+				obj.value(u"csrfToken"_q).toString(),
+				obj.value(u"admin"_q).toObject(),
+				{});
+		});
+}
+
+void BackendClient::LoginWithPassword(
+		const QString &baseUrl,
+		const QString &email,
+		const QString &password,
+		std::function<void(QString, QString, QJsonObject, QString)> done) {
+	BackendApiCall(
+		baseUrl,
+		false,
+		u"login"_q,
+		QJsonObject{
+			{ u"email"_q, email.trimmed() },
+			{ u"password"_q, password },
+		},
+		{},
+		{},
+		{},
+		[done = std::move(done)](QJsonObject obj, QString sessCookie, QString, QString err) {
+			if (!done) return;
+			if (!err.isEmpty()) {
+				done({}, {}, {}, err);
+				return;
+			}
+			done(
+				sessCookie,
+				obj.value(u"csrfToken"_q).toString(),
+				obj.value(u"admin"_q).toObject(),
+				{});
+		});
+}
+
+void BackendClient::VerifySession(
+		const QString &baseUrl,
+		const QString &sessionCookie,
+		std::function<void(QString, QJsonObject, QString)> done) {
+	BackendApiCall(
+		baseUrl,
+		true,
+		u"me"_q,
+		QJsonObject{},
+		NormalizeCookieHeader(sessionCookie, u"qun_session"_q),
+		{},
+		{},
+		[done = std::move(done)](QJsonObject obj, QString, QString, QString err) {
+			if (!done) return;
+			if (!err.isEmpty()) {
+				done({}, {}, err);
+				return;
+			}
+			done(
+				obj.value(u"csrfToken"_q).toString(),
+				obj.value(u"admin"_q).toObject(),
+				{});
+		});
+}
+
+void BackendClient::FetchBotsAndGroups(
+		const QString &baseUrl,
+		const QString &sessionCookie,
+		const QString &csrfToken,
+		std::function<void(std::vector<BackendBot>, std::vector<BackendGroup>, QString)> done) {
+	const auto cookie = NormalizeCookieHeader(sessionCookie, u"qun_session"_q);
+	BackendApiCall(
+		baseUrl,
+		true,
+		u"bots"_q,
+		QJsonObject{},
+		cookie,
+		u"x-csrf-token"_q,
+		csrfToken,
+		[=](QJsonObject botsObj, QString, QString, QString err) {
+			if (!err.isEmpty()) {
+				if (done) done({}, {}, err);
+				return;
+			}
+			auto bots = std::vector<BackendBot>();
+			for (const auto &v : botsObj.value(u"bots"_q).toArray()) {
+				const auto o = v.toObject();
+				BackendBot b;
+				b.id = o.value(u"id"_q).toString();
+				b.name = o.value(u"name"_q).toString();
+				b.username = o.value(u"username"_q).toString();
+				b.status = o.value(u"status"_q).toString();
+				b.groupCount = o.value(u"groupCount"_q).toInt();
+				const auto parentId = o.value(u"parentBotId"_q).toString();
+				const auto parentIdSnake = o.value(u"parent_bot_id"_q).toString();
+				b.isMain = (b.id == u"0667574d-5a02-42d9-8038-835e496cb680"_q)
+					|| (parentId.isEmpty() && parentIdSnake.isEmpty()
+						&& b.username.compare(u"PCmile_bot"_q, Qt::CaseInsensitive) == 0);
+				if (!b.id.isEmpty()) {
+					bots.push_back(std::move(b));
+				}
+			}
+			BackendApiCall(
+				baseUrl,
+				true,
+				u"groups"_q,
+				QJsonObject{},
+				cookie,
+				u"x-csrf-token"_q,
+				csrfToken,
+				[done, bots = std::move(bots)](QJsonObject grpObj, QString, QString, QString err2) mutable {
+					if (!err2.isEmpty()) {
+						if (done) done(std::move(bots), {}, err2);
+						return;
+					}
+					auto groups = std::vector<BackendGroup>();
+					auto countByBot = std::map<QString, int>();
+					for (const auto &v : grpObj.value(u"groups"_q).toArray()) {
+						const auto o = v.toObject();
+						BackendGroup g;
+						g.id = o.value(u"id"_q).toString();
+						g.chatId = o.value(u"telegramChatId"_q).toString();
+						if (g.chatId.isEmpty()) {
+							g.chatId = o.value(u"telegram_chat_id"_q).toString();
+						}
+						g.title = o.value(u"title"_q).toString();
+						g.botId = o.value(u"botId"_q).toString();
+						if (g.botId.isEmpty()) {
+							g.botId = o.value(u"bot_id"_q).toString();
+						}
+						g.botName = o.value(u"botName"_q).toString();
+						g.botUsername = o.value(u"botUsername"_q).toString();
+						if (!g.botId.isEmpty()) {
+							countByBot[g.botId] += 1;
+						}
+						if (!g.id.isEmpty() || !g.chatId.isEmpty()) {
+							groups.push_back(std::move(g));
+						}
+					}
+					for (auto &b : bots) {
+						if (b.groupCount == 0 && countByBot.count(b.id)) {
+							b.groupCount = countByBot[b.id];
+						}
+					}
+					if (done) {
+						done(std::move(bots), std::move(groups), {});
+					}
+				});
+		});
+}
+
+void BackendClient::CreateCloneBot(
+		const QString &baseUrl,
+		const QString &sessionCookie,
+		const QString &csrfToken,
+		const QString &name,
+		const QString &token,
+		std::function<void(QString, QString)> done) {
+	const auto cookie = NormalizeCookieHeader(sessionCookie, u"qun_session"_q);
+	const auto cleanName = name.trimmed().isEmpty() ? u"克隆机器人"_q : name.trimmed();
+	BackendApiCall(
+		baseUrl,
+		false,
+		u"create_bot"_q,
+		QJsonObject{
+			{ u"name"_q, cleanName },
+			{ u"token"_q, token.trimmed() },
+		},
+		cookie,
+		u"x-csrf-token"_q,
+		csrfToken,
+		[=](QJsonObject obj, QString, QString, QString err) {
+			if (!err.isEmpty()) {
+				if (done) done({}, err);
+				return;
+			}
+			const auto botId = obj.value(u"bot"_q).toObject().value(u"id"_q).toString();
+			const auto id = botId.isEmpty() ? obj.value(u"id"_q).toString() : botId;
+			if (!id.isEmpty()) {
+				// Trigger server-side check_bot to activate webhook/status
+				BackendApiCall(
+					baseUrl,
+					false,
+					u"check_bot"_q,
+					QJsonObject{ { u"botId"_q, id } },
+					cookie,
+					u"x-csrf-token"_q,
+					csrfToken,
+					[done, id](QJsonObject, QString, QString, QString) {
+						if (done) done(id, {});
+					});
+			} else if (done) {
+				done(id, {});
+			}
+		});
+}
+
+void BackendClient::DisableCloneBot(
+		const QString &baseUrl,
+		const QString &sessionCookie,
+		const QString &csrfToken,
+		const QString &botId,
+		std::function<void(QString)> done) {
+	BackendApiCall(
+		baseUrl,
+		false,
+		u"disable_bot"_q,
+		QJsonObject{ { u"botId"_q, botId } },
+		NormalizeCookieHeader(sessionCookie, u"qun_session"_q),
+		u"x-csrf-token"_q,
+		csrfToken,
+		[done = std::move(done)](QJsonObject, QString, QString, QString err) {
+			if (done) done(err);
+		});
+}
+
+void BackendClient::BindGroupBot(
+		const QString &baseUrl,
+		const QString &sessionCookie,
+		const QString &csrfToken,
+		const QString &groupId,
+		const QString &chatId,
+		const QString &title,
+		const QString &botId,
+		std::function<void(QString, QString)> done) {
+	const auto cookie = NormalizeCookieHeader(sessionCookie, u"qun_session"_q);
+	const auto isUpdate = !groupId.trimmed().isEmpty();
+	const auto action = isUpdate ? u"update_group"_q : u"create_group"_q;
+	auto input = QJsonObject{
+		{ u"botId"_q, botId },
+		{ u"telegramChatId"_q, chatId },
+		{ u"title"_q, title },
+	};
+	if (isUpdate) {
+		input.insert(u"groupId"_q, groupId);
+	}
+	BackendApiCall(
+		baseUrl,
+		false,
+		action,
+		input,
+		cookie,
+		u"x-csrf-token"_q,
+		csrfToken,
+		[done = std::move(done), groupId](QJsonObject obj, QString, QString, QString err) {
+			if (!done) return;
+			if (!err.isEmpty()) {
+				done({}, err);
+				return;
+			}
+			const auto gid = obj.value(u"group"_q).toObject().value(u"id"_q).toString();
+			done(gid.isEmpty() ? groupId : gid, {});
+		});
 }
 
 } // namespace Mile

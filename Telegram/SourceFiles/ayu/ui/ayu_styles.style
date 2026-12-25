@@ -135,7 +135,7 @@ topBarMileManage: IconButton(topBarSearch) {
 	ripple: defaultRippleAnimationBgOver;
 }
 
-mileHeaderHeight: 96px;
+mileHeaderHeight: 114px;
 mileHeaderPhotoSize: 46px;
 mileHeaderPhotoTop: 24px;
 mileHeaderPhotoLeft: 16px;
@@ -152,6 +152,6 @@ mileButtonRadius: 8px;
 mileGroupTitleHeight: 32px;
 milePlaySize: 28px;
 mileDotSize: 10px;
-mileDragWidth: 8px;
+mileDragWidth: 10px;
 mileStatCardHeight: 64px;
 mileStatChartHeight: 110px;

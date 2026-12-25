@@ -29,7 +29,7 @@ public:
 	[[nodiscard]] PeerData *peer() const;
 	void showPunish(PeerData *peer);
 	void goBack();
-	void setWidthDrag(Fn<void(int globalX, bool pressed)> drag);
+	void setWidthDrag(Fn<void(int globalX, int phase)> drag);
 
 	class MediaWell;
 
@@ -41,6 +41,8 @@ private:
 	void rebuild();
 	void openPage(int page);
 	void refreshAuth();
+	void startOneClickLink();
+	void syncBackendNow();
 
 	const not_null<Window::SessionController*> _controller;
 	PeerData *_peer = nullptr;
@@ -51,7 +53,8 @@ private:
 	bool _botKnown = false;
 	bool _botOk = false;
 	int _authEpoch = 0;
-	Fn<void(int, bool)> _widthDrag;
+	int _linkPollEpoch = 0;
+	Fn<void(int, int)> _widthDrag;
 
 	class Header;
 	class DragEdge;

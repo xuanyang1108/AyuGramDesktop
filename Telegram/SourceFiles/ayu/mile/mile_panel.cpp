@@ -11,6 +11,7 @@
 #include "data/data_photo.h"
 #include "data/data_photo_media.h"
 #include "data/data_session.h"
+#include "data/data_user.h"
 #include "history/history_item.h"
 #include "main/main_session.h"
 #include "settings.h"
@@ -42,11 +43,13 @@
 #include <QtGui/QDropEvent>
 #include <QtGui/QImage>
 #include <QtGui/QImageReader>
+#include <QtGui/QCursor>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QFileDialog>
 
 #include <algorithm>
+#include <memory>
 #include <array>
 #include <variant>
 
@@ -88,6 +91,8 @@ enum class Page {
 	Archives,
 	Push,
 	Templates,
+	BackendLink,
+	CloneCreate,
 };
 
 struct Host {
@@ -97,6 +102,9 @@ struct Host {
 	not_null<Ui::VerticalLayout*> inner;
 	std::function<void()> save;
 	std::function<void()> refresh;
+	std::function<void(int)> openPage;
+	std::function<void()> startOneClickLink;
+	std::function<void()> syncBackend;
 	base::unique_qptr<Ui::PopupMenu> *menu = nullptr;
 	int *memberTab = nullptr;
 
@@ -118,7 +126,9 @@ QString MembersText(not_null<PeerData*> peer) {
 
 QString PageTitle(Page page) {
 	switch (page) {
-	case Page::Bind: return u"绑定机器人"_q;
+	case Page::Bind: return u"关联 / 克隆机器人"_q;
+	case Page::BackendLink: return u"手动关联弥勒后台"_q;
+	case Page::CloneCreate: return u"新建克隆机器人"_q;
 	case Page::BotAdmins: return u"机器人管理员"_q;
 	case Page::BotRights: return u"机器人群/频道权限"_q;
 	case Page::Log: return u"机器人操作记录"_q;
@@ -365,35 +375,440 @@ bool EnsureBound(Host &host) {
 	return false;
 }
 
+class GreenActionButton final : public Ui::AbstractButton {
+public:
+	GreenActionButton(
+		QWidget *parent,
+		const QString &label,
+		bool primary,
+		bool danger = false)
+	: AbstractButton(parent)
+	, _label(label)
+	, _primary(primary)
+	, _danger(danger) {
+		resize(width(), 38);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Painter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const auto r = rect().adjusted(1, 1, -1, -1);
+		if (_primary) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(isOver() ? QColor(0x15, 0x80, 0x3D) : QColor(0x16, 0xA3, 0x4A));
+			p.drawRoundedRect(r, 10, 10);
+			p.setPen(Qt::white);
+		} else if (_danger) {
+			p.setPen(QPen(QColor(0xFC, 0xA5, 0xA5), 1));
+			p.setBrush(isOver() ? QColor(0xFE, 0xE2, 0xE2) : QColor(0xFF, 0xFF, 0xFF));
+			p.drawRoundedRect(r, 10, 10);
+			p.setPen(QColor(0xDC, 0x26, 0x26));
+		} else {
+			p.setPen(QPen(QColor(0xD1, 0xD5, 0xDB), 1));
+			p.setBrush(isOver() ? QColor(0xF3, 0xF4, 0xF6) : QColor(0xFF, 0xFF, 0xFF));
+			p.drawRoundedRect(r, 10, 10);
+			p.setPen(QColor(0x1F, 0x29, 0x37));
+		}
+		p.setFont(st::semiboldFont);
+		p.drawText(r, Qt::AlignCenter, _label);
+	}
+
+private:
+	QString _label;
+	bool _primary = true;
+	bool _danger = false;
+
+};
+
+class HostedStatusStrip final : public Ui::AbstractButton {
+public:
+	HostedStatusStrip(
+		QWidget *parent,
+		const QString &title,
+		const QString &subtitle,
+		const QString &pillText,
+		bool active)
+	: AbstractButton(parent)
+	, _title(title)
+	, _subtitle(subtitle)
+	, _pillText(pillText)
+	, _active(active) {
+		resize(width(), 58);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Painter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const auto card = rect().adjusted(12, 4, -12, -4);
+		p.setPen(Qt::NoPen);
+		p.setBrush(isOver() ? QColor(0xF8, 0xFA, 0xFC) : QColor(0xFF, 0xFF, 0xFF));
+		p.drawRoundedRect(card, 12, 12);
+
+		const auto avSize = 34;
+		const auto avX = card.left() + 10;
+		const auto avY = card.top() + (card.height() - avSize) / 2;
+		p.setBrush(_active ? QColor(0xF5, 0x9E, 0x0B) : QColor(0x9C, 0xA3, 0xAF));
+		p.drawEllipse(avX, avY, avSize, avSize);
+		p.setPen(Qt::white);
+		p.setFont(st::semiboldFont);
+		const auto initial = _title.trimmed().isEmpty() ? u"弥"_q : _title.trimmed().left(1);
+		p.drawText(QRect(avX, avY, avSize, avSize), Qt::AlignCenter, initial);
+
+		const auto pillW = std::max(46, st::semiboldFont->width(_pillText) + 18);
+		const auto pillH = 26;
+		const auto pillRect = QRect(
+			card.right() - 10 - pillW,
+			card.top() + (card.height() - pillH) / 2,
+			pillW,
+			pillH);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0xD1, 0xFA, 0xE5));
+		p.drawRoundedRect(pillRect, 13, 13);
+		p.setPen(QColor(0x16, 0xA3, 0x4A));
+		p.setFont(st::semiboldFont);
+		p.drawText(pillRect, Qt::AlignCenter, _pillText);
+
+		const auto tx = avX + avSize + 10;
+		const auto tw = std::max(0, pillRect.left() - tx - 8);
+		p.setPen(QColor(0x11, 0x18, 0x27));
+		p.setFont(st::semiboldFont);
+		p.drawText(
+			QRect(tx, card.top() + 8, tw, 18),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			st::semiboldFont->elided(_title, tw));
+		p.setPen(_active ? QColor(0x16, 0xA3, 0x4A) : QColor(0x6B, 0x72, 0x80));
+		p.setFont(st::normalFont);
+		p.drawText(
+			QRect(tx, card.top() + 27, tw, 16),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			st::normalFont->elided(_subtitle, tw));
+	}
+
+private:
+	QString _title;
+	QString _subtitle;
+	QString _pillText;
+	bool _active = true;
+
+};
+
+class BotSwitchRow final : public Ui::AbstractButton {
+public:
+	BotSwitchRow(
+		QWidget *parent,
+		const QString &name,
+		const QString &badge,
+		const QString &sub,
+		const QString &actionLabel,
+		bool isCurrent,
+		bool isMain,
+		bool isDanger = false)
+	: AbstractButton(parent)
+	, _name(name)
+	, _badge(badge)
+	, _sub(sub)
+	, _actionLabel(actionLabel)
+	, _isCurrent(isCurrent)
+	, _isMain(isMain)
+	, _isDanger(isDanger) {
+		resize(width(), 60);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Painter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const auto card = rect().adjusted(12, 3, -12, -3);
+		p.setPen(Qt::NoPen);
+		p.setBrush(isOver() ? QColor(0xF8, 0xFA, 0xFC) : QColor(0xFF, 0xFF, 0xFF));
+		p.drawRoundedRect(card, 12, 12);
+
+		const auto avSize = 36;
+		const auto avX = card.left() + 10;
+		const auto avY = card.top() + (card.height() - avSize) / 2;
+		p.setBrush(_isMain ? QColor(0xF5, 0x9E, 0x0B) : QColor(0x64, 0x74, 0x8B));
+		p.drawEllipse(avX, avY, avSize, avSize);
+		p.setPen(Qt::white);
+		p.setFont(st::semiboldFont);
+		const auto ch = _name.trimmed().isEmpty() ? u"机"_q : _name.trimmed().left(1);
+		p.drawText(QRect(avX, avY, avSize, avSize), Qt::AlignCenter, ch);
+
+		const auto btnW = std::max(54, st::semiboldFont->width(_actionLabel) + 20);
+		const auto btnH = 28;
+		const auto btnRect = QRect(
+			card.right() - 10 - btnW,
+			card.top() + (card.height() - btnH) / 2,
+			btnW,
+			btnH);
+		if (_isCurrent) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0xD1, 0xFA, 0xE5));
+			p.drawRoundedRect(btnRect, 14, 14);
+			p.setPen(QColor(0x16, 0xA3, 0x4A));
+		} else if (_isDanger) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0xFE, 0xE2, 0xE2));
+			p.drawRoundedRect(btnRect, 14, 14);
+			p.setPen(QColor(0xDC, 0x26, 0x26));
+		} else {
+			p.setPen(QPen(QColor(0x16, 0xA3, 0x4A), 1));
+			p.setBrush(QColor(0xFF, 0xFF, 0xFF));
+			p.drawRoundedRect(btnRect, 14, 14);
+			p.setPen(QColor(0x16, 0xA3, 0x4A));
+		}
+		p.setFont(st::semiboldFont);
+		p.drawText(btnRect, Qt::AlignCenter, _actionLabel);
+
+		const auto tx = avX + avSize + 10;
+		const auto maxW = std::max(0, btnRect.left() - tx - 8);
+		const auto badgeW = _badge.isEmpty() ? 0 : (st::normalFont->width(_badge) + 12);
+		const auto nameW = std::min(st::semiboldFont->width(_name), std::max(0, maxW - badgeW - 6));
+		p.setPen(QColor(0x11, 0x18, 0x27));
+		p.setFont(st::semiboldFont);
+		p.drawText(
+			QRect(tx, card.top() + 8, nameW, 18),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			st::semiboldFont->elided(_name, nameW));
+		if (!_badge.isEmpty() && nameW + badgeW + 4 <= maxW) {
+			const auto br = QRect(tx + nameW + 6, card.top() + 9, badgeW, 17);
+			p.setPen(Qt::NoPen);
+			p.setBrush(_isMain ? QColor(0xD1, 0xFA, 0xE5) : QColor(0xE5, 0xE7, 0xEB));
+			p.drawRoundedRect(br, 8, 8);
+			p.setPen(_isMain ? QColor(0x16, 0xA3, 0x4A) : QColor(0x4B, 0x55, 0x63));
+			p.setFont(st::normalFont);
+			p.drawText(br, Qt::AlignCenter, _badge);
+		}
+		p.setPen(QColor(0x6B, 0x72, 0x80));
+		p.setFont(st::normalFont);
+		p.drawText(
+			QRect(tx, card.top() + 29, maxW, 16),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			st::normalFont->elided(_sub, maxW));
+	}
+
+private:
+	QString _name;
+	QString _badge;
+	QString _sub;
+	QString _actionLabel;
+	bool _isCurrent = false;
+	bool _isMain = false;
+	bool _isDanger = false;
+
+};
+
+std::optional<BackendBot> ResolveCurrentHostedBot(
+		const BackendConfig &backend,
+		const GroupConfig &config) {
+	if (!backend.linked) {
+		return std::nullopt;
+	}
+	// 1. Explicit hostedBotId on this group
+	if (config.hostedLinked && !config.hostedBotId.isEmpty()) {
+		for (const auto &b : backend.bots) {
+			if (b.id == config.hostedBotId) {
+				return b;
+			}
+		}
+	}
+	// 2. Auto-match from backend.groups by Telegram chatId
+	if (!config.chatId.isEmpty()) {
+		for (const auto &g : backend.groups) {
+			if (g.chatId == config.chatId && !g.botId.isEmpty()) {
+				for (const auto &b : backend.bots) {
+					if (b.id == g.botId) {
+						return b;
+					}
+				}
+				return BackendBot{
+					.id = g.botId,
+					.name = g.botName.isEmpty() ? u"弥勒托管机器人"_q : g.botName,
+					.username = g.botUsername,
+					.status = u"active"_q,
+				};
+			}
+		}
+	}
+	// 3. Fallback to main bot if present
+	for (const auto &b : backend.bots) {
+		if (b.isMain && b.status != u"disabled"_q) {
+			return b;
+		}
+	}
+	if (!backend.bots.empty()) {
+		return backend.bots.front();
+	}
+	return std::nullopt;
+}
+
 void FillBind(Host &host) {
-	const auto bound = host.config->bound && !host.config->token.isEmpty();
+	auto &store = Store::Get(&host.controller->session());
+	const auto backend = store.backend();
+	const auto matched = ResolveCurrentHostedBot(backend, *host.config);
+
 	host.inner->add(
 		object_ptr<Ui::FlatLabel>(
 			host.inner,
-			rpl::single(u"当前状态"_q),
+			rpl::single(u"当前群托管机器人"_q),
 			st::boxDividerLabel),
-		st::boxRowPadding);
+		QMargins(14, 12, 14, 4));
+
+	if (backend.linked && matched) {
+		const auto name = matched->name.isEmpty() ? u"弥勒主机器人"_q : matched->name;
+		const auto user = matched->username.isEmpty()
+			? QString()
+			: (u"@"_q + matched->username);
+		host.inner->add(object_ptr<HostedStatusStrip>(
+			host.inner,
+			name + (user.isEmpty() ? QString() : (u" "_q + user)),
+			u"● 弥勒服务器运行中 · 24h 在线 · 实时同步"_q,
+			u"同步"_q,
+			true))->setClickedCallback([=, &host] {
+			if (host.syncBackend) {
+				host.syncBackend();
+			}
+		});
+		const auto syncBtn = host.inner->add(
+			object_ptr<GreenActionButton>(host.inner, u"立即同步"_q, true),
+			QMargins(14, 6, 14, 4));
+		syncBtn->setClickedCallback([=, &host] {
+			if (host.syncBackend) {
+				host.syncBackend();
+			}
+		});
+		const auto unlinkGroup = host.inner->add(
+			object_ptr<GreenActionButton>(host.inner, u"解除本群关联"_q, false),
+			QMargins(14, 4, 14, 8));
+		unlinkGroup->setClickedCallback([=, &host] {
+			host.config->hostedLinked = false;
+			host.config->hostedBotId.clear();
+			host.config->hostedGroupId.clear();
+			host.config->hostedBotName.clear();
+			host.config->hostedBotUsername.clear();
+			host.save();
+			host.refresh();
+		});
+	} else {
+		AddNote(
+			host.inner,
+			backend.linked
+				? u"当前群尚未匹配到弥勒托管机器人，可在下方一键切换或新建克隆。"_q
+				: u"尚未关联弥勒助手后台。关联后即可共享网页后台数据并 24 小时由服务器运行机器人。"_q);
+		if (!backend.linked) {
+			const auto linkBtn = host.inner->add(
+				object_ptr<GreenActionButton>(host.inner, u"关联弥勒助手后台"_q, true),
+				QMargins(14, 4, 14, 8));
+			linkBtn->setClickedCallback([=, &host] {
+				if (host.openPage) {
+					host.openPage(int(Page::BackendLink));
+				}
+			});
+		}
+	}
+
+	if (backend.linked) {
+		host.inner->add(
+			object_ptr<Ui::FlatLabel>(
+				host.inner,
+				rpl::single(u"可切换的机器人（按账号权限）"_q),
+				st::boxDividerLabel),
+			QMargins(14, 10, 14, 4));
+		for (const auto &b : backend.bots) {
+			if (b.status == u"disabled"_q) {
+				continue;
+			}
+			const auto isCurrent = matched && (matched->id == b.id);
+			const auto badge = b.isMain ? u"主机器人"_q : u"克隆"_q;
+			auto sub = b.username.isEmpty() ? QString() : (u"@"_q + b.username);
+			if (!b.isMain) {
+				if (!sub.isEmpty()) sub += u" · "_q;
+				sub += u"运行中 · 管 %1 个群"_q.arg(b.groupCount);
+			}
+			const auto row = host.inner->add(object_ptr<BotSwitchRow>(
+				host.inner,
+				b.name.isEmpty() ? u"弥勒机器人"_q : b.name,
+				badge,
+				sub,
+				isCurrent ? u"当前使用"_q : u"切换"_q,
+				isCurrent,
+				b.isMain));
+			if (!isCurrent) {
+				row->setClickedCallback([=, &host] {
+					if (!EnsurePeer(host)) {
+						return;
+					}
+					const auto chatId = BotChatId(host.peer);
+					auto existingGroupId = host.config->hostedGroupId;
+					if (existingGroupId.isEmpty()) {
+						for (const auto &g : backend.groups) {
+							if (g.chatId == chatId) {
+								existingGroupId = g.id;
+								break;
+							}
+						}
+					}
+					host.controller->showToast(u"正在切换本群托管机器人…"_q);
+					BackendClient::BindGroupBot(
+						backend.baseUrl,
+						backend.sessionCookie,
+						backend.csrfToken,
+						existingGroupId,
+						chatId,
+						host.peer->name(),
+						b.id,
+						[=, &host](QString gid, QString err) {
+							if (!err.isEmpty()) {
+								host.controller->showToast(u"切换失败："_q + err);
+								return;
+							}
+							host.config->hostedLinked = true;
+							host.config->hostedBotId = b.id;
+							host.config->hostedGroupId = gid;
+							host.config->hostedBotName = b.name;
+							host.config->hostedBotUsername = b.username;
+							if (!b.token.isEmpty()) {
+								host.config->token = b.token;
+								host.config->bound = true;
+								host.config->botName = b.name;
+								host.config->botUsername = b.username;
+							}
+							host.save();
+							host.controller->showToast(u"已切换为 "_q + b.name);
+							if (host.syncBackend) {
+								host.syncBackend();
+							} else {
+								host.refresh();
+							}
+						});
+				});
+			}
+		}
+		const auto createBtn = host.inner->add(
+			object_ptr<GreenActionButton>(host.inner, u"+ 新建克隆机器人"_q, true),
+			QMargins(14, 10, 14, 4));
+		createBtn->setClickedCallback([=, &host] {
+			if (host.openPage) {
+				host.openPage(int(Page::CloneCreate));
+			}
+		});
+		AddNote(host.inner, u"克隆主登录时，仅显示自己名下的克隆机器人与群"_q);
+	}
+
+	// Local token / backend account settings fallback
 	host.inner->add(
 		object_ptr<Ui::FlatLabel>(
 			host.inner,
-			rpl::single(bound ? u"已绑定"_q : u"未绑定"_q),
-			st::boxTitle),
-		st::boxRowPadding);
+			rpl::single(u"本地 Token 绑定（可选 · 用于直接以机器人发言）"_q),
+			st::boxDividerLabel),
+		QMargins(14, 12, 14, 4));
+	const auto bound = host.config->bound && !host.config->token.isEmpty();
 	const auto token = AddLine(
 		host.inner,
 		u"粘贴 BotFather 发给你的 Token"_q,
 		bound ? host.config->token : QString());
-	auto shown = bound
-		? (host.config->botName
-			+ (host.config->botUsername.isEmpty()
-				? QString()
-				: (u"  @"_q + host.config->botUsername)))
-		: u"机器人名称和用户名"_q;
-	AddLine(host.inner, u"绑定后显示"_q, shown)->setDisabled(true);
-	AddNote(
-		host.inner,
-		u"每个群绑定自己的机器人。需要机器人身份才能完成的功能，由这个机器人执行。可以在这里更换或解除绑定。"_q);
-	AddPrimary(host.inner, u"绑定"_q, [=, &host] {
+	AddPrimary(host.inner, u"保存本地 Token"_q, [=, &host] {
 		if (!EnsurePeer(host)) {
 			return;
 		}
@@ -416,28 +831,341 @@ void FillBind(Host &host) {
 				host.config->bound = true;
 				host.config->botName = result.value(u"first_name"_q).toString();
 				host.config->botUsername = result.value(u"username"_q).toString();
+				host.config->botUserId = qint64(result.value(u"id"_q).toDouble());
 				host.save();
 				host.refresh();
 			});
 	});
-	const auto unbind = host.inner->add(
-		object_ptr<Ui::RoundButton>(
+	const auto cfgBtn = host.inner->add(
+		object_ptr<GreenActionButton>(
 			host.inner,
-			rpl::single(u"解除绑定"_q),
-			st::defaultBoxButton),
-		st::boxRowPadding);
-	unbind->setFullWidth(
-		st::columnMinimalWidthThird
-			- st::boxRowPadding.left()
-			- st::boxRowPadding.right());
-	unbind->setClickedCallback([=, &host] {
-		host.config->bound = false;
-		host.config->token.clear();
-		host.config->botName.clear();
-		host.config->botUsername.clear();
-		host.save();
-		host.refresh();
+			backend.linked ? u"弥勒后台账号与地址设置"_q : u"手动填入后台地址与密钥"_q,
+			false),
+		QMargins(14, 6, 14, 12));
+	cfgBtn->setClickedCallback([=, &host] {
+		if (host.openPage) {
+			host.openPage(int(Page::BackendLink));
+		}
 	});
+}
+
+void FillCloneCreate(Host &host) {
+	auto &store = Store::Get(&host.controller->session());
+	const auto backend = store.backend();
+	const auto self = host.controller->session().user();
+
+	AddNote(
+		host.inner,
+		u"提交后由弥勒服务器接管运行，不占用本机资源；拉进群后在左侧点开群即可直接管理。"_q);
+
+	host.inner->add(
+		object_ptr<Ui::FlatLabel>(
+			host.inner,
+			rpl::single(u"克隆备注名称（选填）"_q),
+			st::boxDividerLabel),
+		QMargins(14, 8, 14, 0));
+	const auto noteField = AddLine(host.inner, u"例如：大同专用助手"_q, {});
+
+	host.inner->add(
+		object_ptr<Ui::FlatLabel>(
+			host.inner,
+			rpl::single(u"Bot Token"_q),
+			st::boxDividerLabel),
+		QMargins(14, 8, 14, 0));
+	const auto tokenField = AddLine(host.inner, u"从 @BotFather 获取后粘贴到这里"_q, {});
+
+	host.inner->add(
+		object_ptr<Ui::FlatLabel>(
+			host.inner,
+			rpl::single(u"归属管理员"_q),
+			st::boxDividerLabel),
+		QMargins(14, 8, 14, 0));
+	const auto ownerText = (backend.adminName.isEmpty() ? self->name() : backend.adminName)
+		+ u" · ID "_q
+		+ QString::number(backend.adminTelegramId ? backend.adminTelegramId : qint64(host.controller->session().userId().bare))
+		+ u"（随弥勒后台权限隔离）"_q;
+	AddLine(host.inner, u"归属管理员"_q, ownerText)->setDisabled(true);
+
+	const auto autoLink = host.inner->lifetime().make_state<bool>(true);
+	const auto groupLabel = host.peer
+		? (u"创建后自动关联到当前群（"_q + host.peer->name() + u"）"_q)
+		: u"创建后自动关联到当前群"_q;
+	AddToggle(host.inner, groupLabel, autoLink);
+
+	const auto submit = host.inner->add(
+		object_ptr<GreenActionButton>(host.inner, u"提交到弥勒后台并启动"_q, true),
+		QMargins(14, 10, 14, 8));
+	submit->setClickedCallback([=, &host] {
+		const auto tok = tokenField->getLastText().trimmed();
+		if (!tok.contains(QLatin1Char(':'))) {
+			host.controller->showToast(u"请输入正确的 Bot Token"_q);
+			return;
+		}
+		if (!backend.linked) {
+			host.controller->showToast(u"请先关联弥勒助手后台"_q);
+			return;
+		}
+		const auto note = noteField->getLastText().trimmed();
+		host.controller->showToast(u"正在验证并提交到弥勒后台…"_q);
+		Runtime::Call(
+			tok,
+			u"getMe"_q,
+			QJsonObject(),
+			[=, &host](QJsonObject me, QString meErr) {
+				if (!meErr.isEmpty()) {
+					host.controller->showToast(u"Token 校验失败："_q + meErr);
+					return;
+				}
+				const auto botName = note.isEmpty()
+					? me.value(u"first_name"_q).toString()
+					: note;
+				const auto botUsername = me.value(u"username"_q).toString();
+				const auto botUserId = qint64(me.value(u"id"_q).toDouble());
+				BackendClient::CreateCloneBot(
+					backend.baseUrl,
+					backend.sessionCookie,
+					backend.csrfToken,
+					botName,
+					tok,
+					[=, &host](QString botId, QString err) {
+						if (!err.isEmpty()) {
+							host.controller->showToast(u"提交失败："_q + err);
+							return;
+						}
+						auto &st = Store::Get(&host.controller->session());
+						auto bcfg = st.backend();
+						bcfg.bots.push_back(BackendBot{
+							.id = botId,
+							.name = botName,
+							.username = botUsername,
+							.status = u"active"_q,
+							.isMain = false,
+							.groupCount = (*autoLink && host.peer) ? 1 : 0,
+							.token = tok,
+							.botUserId = botUserId,
+						});
+						st.setBackend(bcfg);
+						if (*autoLink && host.peer && !botId.isEmpty()) {
+							const auto chatId = BotChatId(host.peer);
+							BackendClient::BindGroupBot(
+								bcfg.baseUrl,
+								bcfg.sessionCookie,
+								bcfg.csrfToken,
+								host.config->hostedGroupId,
+								chatId,
+								host.peer->name(),
+								botId,
+								[=, &host](QString gid, QString) {
+									host.config->hostedLinked = true;
+									host.config->hostedBotId = botId;
+									host.config->hostedGroupId = gid;
+									host.config->hostedBotName = botName;
+									host.config->hostedBotUsername = botUsername;
+									host.config->token = tok;
+									host.config->bound = true;
+									host.config->botName = botName;
+									host.config->botUsername = botUsername;
+									host.config->botUserId = botUserId;
+									host.save();
+									host.controller->showToast(u"克隆机器人已提交并关联本群"_q);
+									if (host.openPage) {
+										host.openPage(int(Page::Bind));
+									}
+								});
+						} else {
+							host.controller->showToast(u"克隆机器人已提交到弥勒后台"_q);
+							if (host.openPage) {
+								host.openPage(int(Page::Bind));
+							}
+						}
+					});
+			});
+	});
+
+	// Existing hosted clones with Stop Hosting button
+	auto hasClones = false;
+	for (const auto &b : backend.bots) {
+		if (!b.isMain && b.status != u"disabled"_q) {
+			if (!hasClones) {
+				hasClones = true;
+				host.inner->add(
+					object_ptr<Ui::FlatLabel>(
+						host.inner,
+						rpl::single(u"已托管克隆"_q),
+						st::boxDividerLabel),
+					QMargins(14, 12, 14, 4));
+			}
+			const auto sub = u"● 服务器运行中 · 已管 %1 群"_q.arg(b.groupCount);
+			const auto row = host.inner->add(object_ptr<BotSwitchRow>(
+				host.inner,
+				b.name + (b.username.isEmpty() ? QString() : (u" @"_q + b.username)),
+				QString(),
+				sub,
+				u"停止托管"_q,
+				false,
+				false,
+				true));
+			row->setClickedCallback([=, &host] {
+				host.controller->showToast(u"正在停止托管…"_q);
+				BackendClient::DisableCloneBot(
+					backend.baseUrl,
+					backend.sessionCookie,
+					backend.csrfToken,
+					b.id,
+					[=, &host](QString err) {
+						if (!err.isEmpty()) {
+							host.controller->showToast(u"停止失败："_q + err);
+							return;
+						}
+						host.controller->showToast(u"已停止托管 "_q + b.name);
+						if (host.syncBackend) {
+							host.syncBackend();
+						} else {
+							host.refresh();
+						}
+					});
+			});
+		}
+	}
+}
+
+void FillBackendLink(Host &host) {
+	auto &store = Store::Get(&host.controller->session());
+	const auto backend = store.backend();
+
+	AddNote(
+		host.inner,
+		u"填写弥勒助手后台地址后，可用后台账号密码登录，或直接粘贴浏览器中的 qun_session 会话密钥关联。"_q);
+
+	host.inner->add(
+		object_ptr<Ui::FlatLabel>(
+			host.inner,
+			rpl::single(u"弥勒后台地址"_q),
+			st::boxDividerLabel),
+		QMargins(14, 6, 14, 0));
+	const auto urlField = AddLine(
+		host.inner,
+		u"https://192.255.143.109"_q,
+		backend.baseUrl.isEmpty() ? u"https://192.255.143.109"_q : backend.baseUrl);
+
+	host.inner->add(
+		object_ptr<Ui::FlatLabel>(
+			host.inner,
+			rpl::single(u"方式一：后台邮箱与密码登录"_q),
+			st::boxDividerLabel),
+		QMargins(14, 12, 14, 0));
+	const auto emailField = AddLine(host.inner, u"管理员邮箱"_q, backend.manualKey);
+	const auto passField = AddLine(host.inner, u"管理员密码"_q, {});
+	const auto loginBtn = host.inner->add(
+		object_ptr<GreenActionButton>(host.inner, u"登录并关联弥勒后台"_q, true),
+		QMargins(14, 8, 14, 4));
+	loginBtn->setClickedCallback([=, &host] {
+		const auto url = urlField->getLastText().trimmed();
+		const auto email = emailField->getLastText().trimmed();
+		const auto pass = passField->getLastText();
+		if (email.isEmpty() || pass.isEmpty()) {
+			host.controller->showToast(u"请填写邮箱和密码"_q);
+			return;
+		}
+		host.controller->showToast(u"正在登录弥勒后台…"_q);
+		BackendClient::LoginWithPassword(
+			url,
+			email,
+			pass,
+			[=, &host](QString cookie, QString csrf, QJsonObject admin, QString err) {
+				if (!err.isEmpty()) {
+					host.controller->showToast(u"登录失败："_q + err);
+					return;
+				}
+				auto &st = Store::Get(&host.controller->session());
+				auto cfg = st.backend();
+				cfg.linked = true;
+				cfg.baseUrl = url.isEmpty() ? u"https://192.255.143.109"_q : url;
+				cfg.sessionCookie = cookie;
+				cfg.csrfToken = csrf;
+				cfg.manualKey = email;
+				cfg.adminName = admin.value(u"displayName"_q).toString();
+				cfg.adminRole = admin.value(u"role"_q).toString();
+				cfg.adminTelegramId = admin.value(u"telegramUserId"_q).toString().toLongLong();
+				st.setBackend(cfg);
+				host.controller->showToast(u"已关联弥勒后台"_q);
+				if (host.syncBackend) {
+					host.syncBackend();
+				}
+				if (host.openPage) {
+					host.openPage(int(Page::Home));
+				}
+			});
+	});
+
+	host.inner->add(
+		object_ptr<Ui::FlatLabel>(
+			host.inner,
+			rpl::single(u"方式二：会话密钥（qun_session）直连"_q),
+			st::boxDividerLabel),
+		QMargins(14, 12, 14, 0));
+	const auto keyField = AddLine(
+		host.inner,
+		u"粘贴 qun_session 值或完整 Cookie"_q,
+		backend.sessionCookie);
+	const auto keyBtn = host.inner->add(
+		object_ptr<GreenActionButton>(host.inner, u"验证密钥并关联"_q, false),
+		QMargins(14, 8, 14, 4));
+	keyBtn->setClickedCallback([=, &host] {
+		const auto url = urlField->getLastText().trimmed();
+		const auto key = keyField->getLastText().trimmed();
+		if (key.isEmpty()) {
+			host.controller->showToast(u"请输入会话密钥"_q);
+			return;
+		}
+		host.controller->showToast(u"正在验证弥勒后台会话…"_q);
+		BackendClient::VerifySession(
+			url,
+			key,
+			[=, &host](QString csrf, QJsonObject admin, QString err) {
+				if (!err.isEmpty()) {
+					host.controller->showToast(u"验证失败："_q + err);
+					return;
+				}
+				auto &st = Store::Get(&host.controller->session());
+				auto cfg = st.backend();
+				cfg.linked = true;
+				cfg.baseUrl = url.isEmpty() ? u"https://192.255.143.109"_q : url;
+				cfg.sessionCookie = key;
+				cfg.csrfToken = csrf;
+				cfg.adminName = admin.value(u"displayName"_q).toString();
+				cfg.adminRole = admin.value(u"role"_q).toString();
+				cfg.adminTelegramId = admin.value(u"telegramUserId"_q).toString().toLongLong();
+				st.setBackend(cfg);
+				host.controller->showToast(u"已关联弥勒后台"_q);
+				if (host.syncBackend) {
+					host.syncBackend();
+				}
+				if (host.openPage) {
+					host.openPage(int(Page::Home));
+				}
+			});
+	});
+
+	if (backend.linked) {
+		const auto logoutBtn = host.inner->add(
+			object_ptr<GreenActionButton>(host.inner, u"退出弥勒后台关联"_q, false, true),
+			QMargins(14, 14, 14, 12));
+		logoutBtn->setClickedCallback([=, &host] {
+			auto &st = Store::Get(&host.controller->session());
+			auto cfg = st.backend();
+			cfg.linked = false;
+			cfg.sessionCookie.clear();
+			cfg.csrfToken.clear();
+			cfg.bots.clear();
+			cfg.groups.clear();
+			st.setBackend(cfg);
+			host.controller->showToast(u"已解除弥勒后台关联"_q);
+			if (host.openPage) {
+				host.openPage(int(Page::Home));
+			}
+		});
+	}
 }
 
 void FillApiList(Host &host, const QString &method, const QString &empty) {
@@ -543,7 +1271,7 @@ public:
 
 	void showPeer(PeerData *peer);
 	void showTitle(const QString &title);
-	void setAuth(bool accountOk, bool botKnown, bool botOk);
+	void setAuth(bool accountOk, bool botKnown, bool botOk, bool backendLinked);
 	[[nodiscard]] rpl::producer<> backClicks() const;
 
 protected:
@@ -558,6 +1286,7 @@ private:
 	bool _accountOk = false;
 	bool _botKnown = false;
 	bool _botOk = false;
+	bool _backendLinked = false;
 	Ui::PeerUserpicView _userpic;
 	rpl::event_stream<> _backClicks;
 	rpl::lifetime _watch;
@@ -600,10 +1329,11 @@ void Panel::Header::showTitle(const QString &title) {
 	update();
 }
 
-void Panel::Header::setAuth(bool accountOk, bool botKnown, bool botOk) {
+void Panel::Header::setAuth(bool accountOk, bool botKnown, bool botOk, bool backendLinked) {
 	_accountOk = accountOk;
 	_botKnown = botKnown;
 	_botOk = botOk;
+	_backendLinked = backendLinked;
 	update();
 }
 
@@ -686,9 +1416,16 @@ void Panel::Header::paintEvent(QPaintEvent *e) {
 	paintBadge(
 		_accountOk ? u"账号 已授权"_q : u"账号 未授权"_q,
 		_accountOk);
-	paintBadge(
-		(_botKnown && _botOk) ? u"机器人 已授权"_q : u"机器人 未授权"_q,
-		_botKnown && _botOk);
+	if (_backendLinked) {
+		paintBadge(
+			(_botKnown && _botOk) ? u"机器人 已授权"_q : u"机器人 未授权"_q,
+			_botKnown && _botOk);
+		badgeLeft = left;
+		badgeY += badgeHeight + 4;
+		paintBadge(u"后台 已关联"_q, true);
+	} else {
+		paintBadge(u"后台 未关联"_q, false);
+	}
 }
 
 Panel::MediaWell::MediaWell(
@@ -1806,6 +2543,12 @@ void FillPage(Host &host, Page page) {
 	case Page::Bind:
 		FillBind(host);
 		break;
+	case Page::BackendLink:
+		FillBackendLink(host);
+		break;
+	case Page::CloneCreate:
+		FillCloneCreate(host);
+		break;
 	case Page::BotAdmins:
 		FillBotAdmins(host);
 		break;
@@ -2212,19 +2955,44 @@ public:
 		setMouseTracking(true);
 	}
 
-	Fn<void(int, bool)> drag;
+	Fn<void(int, int)> drag;
 
 protected:
+	void paintEvent(QPaintEvent *e) override {
+		if (_pressed) {
+			Painter p(this);
+			p.fillRect(width() - 3, 0, 3, height(), QColor(0x16, 0xA3, 0x4A, 140));
+		}
+	}
 	void mousePressEvent(QMouseEvent *e) override {
-		if (e->button() == Qt::LeftButton && drag) {
-			drag(e->globalPos().x(), true);
+		if (e->button() == Qt::LeftButton) {
+			_pressed = true;
+			update();
+			if (drag) {
+				drag(QCursor::pos().x(), 1);
+			}
+			e->accept();
 		}
 	}
 	void mouseMoveEvent(QMouseEvent *e) override {
-		if ((e->buttons() & Qt::LeftButton) && drag) {
-			drag(e->globalPos().x(), false);
+		if (_pressed && (e->buttons() & Qt::LeftButton) && drag) {
+			drag(QCursor::pos().x(), 0);
+			e->accept();
 		}
 	}
+	void mouseReleaseEvent(QMouseEvent *e) override {
+		if (e->button() == Qt::LeftButton && _pressed) {
+			_pressed = false;
+			update();
+			if (drag) {
+				drag(QCursor::pos().x(), -1);
+			}
+			e->accept();
+		}
+	}
+
+private:
+	bool _pressed = false;
 
 };
 
@@ -2242,9 +3010,9 @@ Panel::Panel(
 	) | rpl::on_next([=] {
 		goBack();
 	}, lifetime());
-	_drag->drag = [=](int globalX, bool pressed) {
+	_drag->drag = [=](int globalX, int phase) {
 		if (_widthDrag) {
-			_widthDrag(globalX, pressed);
+			_widthDrag(globalX, phase);
 		}
 	};
 	_inner = _scroll->setOwnedWidget(
@@ -2288,7 +3056,7 @@ void Panel::goBack() {
 	openPage(int(Page::Home));
 }
 
-void Panel::setWidthDrag(Fn<void(int globalX, bool pressed)> drag) {
+void Panel::setWidthDrag(Fn<void(int globalX, int phase)> drag) {
 	_widthDrag = std::move(drag);
 }
 
@@ -2318,9 +3086,11 @@ void Panel::refreshAuth() {
 	} else if (const auto chat = _peer ? _peer->asChat() : nullptr) {
 		accountOk = chat->amCreator() || chat->hasAdminRights();
 	}
-	_botKnown = false;
-	_botOk = false;
-	_header->setAuth(accountOk, false, false);
+	const auto backend = Store::Get(&_controller->session()).backend();
+	const auto matched = ResolveCurrentHostedBot(backend, _config);
+	_botKnown = backend.linked && matched.has_value();
+	_botOk = _botKnown && (matched->status != u"disabled"_q);
+	_header->setAuth(accountOk, _botKnown, _botOk, backend.linked);
 	if (!_peer || !_config.bound || _config.token.isEmpty()) {
 		return;
 	}
@@ -2344,7 +3114,7 @@ void Panel::refreshAuth() {
 		const auto userId = _config.botUserId;
 		if (!userId) {
 			_botKnown = true;
-			_header->setAuth(accountOk, true, false);
+			_header->setAuth(accountOk, true, false, Store::Get(&_controller->session()).backend().linked);
 			return;
 		}
 		Runtime::Call(
@@ -2362,9 +3132,126 @@ void Panel::refreshAuth() {
 				_botKnown = true;
 				_botOk = memberError.isEmpty()
 					&& (status == u"administrator"_q || status == u"creator"_q);
-				_header->setAuth(accountOk, _botKnown, _botOk);
+				_header->setAuth(accountOk, _botKnown, _botOk, Store::Get(&_controller->session()).backend().linked);
 			});
 	});
+}
+
+void Panel::startOneClickLink() {
+	auto &store = Store::Get(&_controller->session());
+	const auto backend = store.backend();
+	const auto baseUrl = backend.baseUrl.isEmpty()
+		? u"https://192.255.143.109"_q
+		: backend.baseUrl;
+	const auto epoch = ++_linkPollEpoch;
+	const auto guard = QPointer<Panel>(this);
+	_controller->showToast(u"正在向你的 Telegram 发送弥勒后台确认消息…"_q);
+	BackendClient::StartTelegramLoginPush(
+		baseUrl,
+		[=](QString chalCookie, QString csrf, bool alreadySent, QString err) {
+			if (!guard || epoch != _linkPollEpoch) {
+				return;
+			}
+			if (!err.isEmpty()) {
+				_controller->showToast(u"一键关联失败（可点下方手动关联）："_q + err);
+				return;
+			}
+			if (alreadySent) {
+				_controller->showToast(u"确认消息已发送到你的 Telegram，请点击确认"_q);
+				return;
+			}
+			_controller->showToast(u"请在 Telegram 机器人消息里点击「确认登录」"_q);
+			const auto poll = std::make_shared<std::function<void(int)>>();
+			*poll = [=](int attempts) {
+				if (!guard || epoch != _linkPollEpoch || attempts <= 0) {
+					return;
+				}
+				QTimer::singleShot(2000, guard.data(), [=] {
+					if (!guard || epoch != _linkPollEpoch) {
+						return;
+					}
+					BackendClient::PollTelegramLoginStatus(
+						baseUrl,
+						chalCookie,
+						csrf,
+						[=](QString status, QString pollErr) {
+							if (!guard || epoch != _linkPollEpoch) {
+								return;
+							}
+							if (!pollErr.isEmpty()) {
+								return;
+							}
+							if (status == u"approved"_q) {
+								BackendClient::RedeemTelegramLogin(
+									baseUrl,
+									chalCookie,
+									csrf,
+									[=](QString sessCookie, QString csrfToken, QJsonObject admin, QString redeemErr) {
+										if (!guard) return;
+										if (!redeemErr.isEmpty()) {
+											_controller->showToast(u"关联兑换失败："_q + redeemErr);
+											return;
+										}
+										auto &st = Store::Get(&_controller->session());
+										auto cfg = st.backend();
+										cfg.linked = true;
+										cfg.baseUrl = baseUrl;
+										cfg.sessionCookie = sessCookie;
+										cfg.csrfToken = csrfToken;
+										cfg.adminName = admin.value(u"displayName"_q).toString();
+										cfg.adminRole = admin.value(u"role"_q).toString();
+										cfg.adminTelegramId = admin.value(u"telegramUserId"_q).toString().toLongLong();
+										st.setBackend(cfg);
+										_controller->showToast(u"弥勒后台已关联"_q);
+										syncBackendNow();
+									});
+							} else if (status == u"pending"_q || status.isEmpty()) {
+								(*poll)(attempts - 1);
+							} else {
+								_controller->showToast(u"登录确认已取消或过期"_q);
+							}
+						});
+				});
+			};
+			(*poll)(30);
+		});
+}
+
+void Panel::syncBackendNow() {
+	auto &store = Store::Get(&_controller->session());
+	const auto backend = store.backend();
+	if (!backend.linked) {
+		return;
+	}
+	const auto guard = QPointer<Panel>(this);
+	BackendClient::FetchBotsAndGroups(
+		backend.baseUrl,
+		backend.sessionCookie,
+		backend.csrfToken,
+		[=](std::vector<BackendBot> bots, std::vector<BackendGroup> groups, QString err) {
+			if (!guard) return;
+			if (!err.isEmpty()) {
+				_controller->showToast(u"同步弥勒后台失败："_q + err);
+				return;
+			}
+			auto &st = Store::Get(&_controller->session());
+			auto cfg = st.backend();
+			// Preserve any locally-stored tokens for cloned bots
+			for (auto &nb : bots) {
+				for (const auto &old : cfg.bots) {
+					if (old.id == nb.id && !old.token.isEmpty()) {
+						nb.token = old.token;
+						nb.botUserId = old.botUserId;
+						break;
+					}
+				}
+			}
+			cfg.bots = std::move(bots);
+			cfg.groups = std::move(groups);
+			st.setBackend(cfg);
+			refreshAuth();
+			rebuild();
+		});
 }
 
 PeerData *Panel::peer() const {
@@ -2395,6 +3282,9 @@ void Panel::resizeEvent(QResizeEvent *e) {
 
 void Panel::openPage(int page) {
 	_page = page;
+	if (page == int(Page::Home)) {
+		refreshAuth();
+	}
 	rebuild();
 }
 
@@ -2431,11 +3321,80 @@ void Panel::rebuild() {
 		.refresh = [=] {
 			QTimer::singleShot(0, this, [=] { openPage(_page); });
 		},
+		.openPage = [=](int next) {
+			QTimer::singleShot(0, this, [=] { openPage(next); });
+		},
+		.startOneClickLink = [=] {
+			startOneClickLink();
+		},
+		.syncBackend = [=] {
+			syncBackendNow();
+		},
 		.menu = &_menu,
 		.memberTab = &_memberTab,
 	});
 	Host &host = *hostState;
 	if (page == Page::Home) {
+		const auto backend = Store::Get(&_controller->session()).backend();
+		if (!backend.linked) {
+			const auto card = _inner->add(
+				object_ptr<Ui::VerticalLayout>(_inner),
+				QMargins(12, 8, 12, 6));
+			card->paintRequest() | rpl::on_next([=](QRect) {
+				Painter p(card);
+				p.setRenderHint(QPainter::Antialiasing, true);
+				p.setPen(Qt::NoPen);
+				p.setBrush(QColor(0xFF, 0xFF, 0xFF));
+				p.drawRoundedRect(card->rect(), 14, 14);
+			}, card->lifetime());
+			card->add(
+				object_ptr<Ui::FlatLabel>(
+					card,
+					rpl::single(u"关联弥勒助手后台"_q),
+					st::boxTitle),
+				QMargins(14, 14, 14, 4));
+			card->add(
+				object_ptr<Ui::FlatLabel>(
+					card,
+					rpl::single(u"关联后与弥勒网页后台共用一套数据，机器人由服务器 24 小时运行，关掉电脑也不停。"_q),
+					st::boxDividerLabel),
+				QMargins(14, 0, 14, 10));
+			const auto oneClick = card->add(
+				object_ptr<GreenActionButton>(card, u"用当前账号一键关联"_q, true),
+				QMargins(14, 0, 14, 8));
+			oneClick->setClickedCallback([=] {
+				startOneClickLink();
+			});
+			const auto manualBtn = card->add(
+				object_ptr<GreenActionButton>(card, u"手动填入后台地址与密钥"_q, false),
+				QMargins(14, 0, 14, 14));
+			manualBtn->setClickedCallback([=] {
+				QTimer::singleShot(0, this, [=] { openPage(int(Page::BackendLink)); });
+			});
+			const auto self = _controller->session().user();
+			AddNote(
+				_inner,
+				u"当前登录账号："_q + self->name() + u" ("_q + QString::number(qint64(_controller->session().userId().bare)) + u") · 自动按弥勒后台权限放行"_q);
+			AddNote(_inner, u"关联后台后自动加载本群配置"_q);
+		} else {
+			const auto matched = ResolveCurrentHostedBot(backend, _config);
+			const auto title = matched
+				? ((matched->name.isEmpty() ? u"弥勒主机器人"_q : matched->name)
+					+ (matched->username.isEmpty() ? QString() : (u" @"_q + matched->username)))
+				: u"弥勒托管机器人 · 未匹配"_q;
+			const auto sub = matched
+				? u"● 服务器运行中 · 实时同步"_q
+				: u"点击右侧按钮选择本群托管机器人"_q;
+			const auto strip = _inner->add(object_ptr<HostedStatusStrip>(
+				_inner,
+				title,
+				sub,
+				u"切换"_q,
+				matched.has_value()));
+			strip->setClickedCallback([=] {
+				QTimer::singleShot(0, this, [=] { openPage(int(Page::Bind)); });
+			});
+		}
 		struct Row {
 			QString title;
 			Page page;
@@ -2450,7 +3409,7 @@ void Panel::rebuild() {
 				u"机器人管理"_q,
 				QColor(0x3B, 0x82, 0xF6),
 				{
-					{ u"绑定机器人"_q, Page::Bind },
+					{ u"关联 / 克隆机器人"_q, Page::Bind },
 					{ u"机器人管理员"_q, Page::BotAdmins },
 					{ u"机器人群/频道权限"_q, Page::BotRights },
 					{ u"机器人操作记录"_q, Page::Log },
@@ -2544,6 +3503,11 @@ void Panel::rebuild() {
 			: st::milePageBarHeight;
 		_header->setGeometry(0, 0, width(), bar);
 		_scroll->setGeometry(0, bar, width(), std::max(0, height() - bar));
+		if (_drag) {
+			const auto grip = st::mileDragWidth;
+			_drag->setGeometry(std::max(0, width() - grip), 0, grip, height());
+			_drag->raise();
+		}
 		_inner->resizeToWidth(width());
 	}
 }
