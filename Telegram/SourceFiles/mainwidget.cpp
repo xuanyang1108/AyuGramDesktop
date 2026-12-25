@@ -2844,25 +2844,10 @@ void MainWidget::destroyThirdSection() {
 }
 
 void MainWidget::refreshResizeAreas() {
-	if (!isOneColumn() && _dialogs) {
-		ensureFirstColumnResizeAreaCreated();
-		_firstColumnResizeArea->setGeometryToLeft(
-			_history->x(),
-			0,
-			st::historyResizeWidth,
-			height());
-	} else if (_firstColumnResizeArea) {
+	if (_firstColumnResizeArea) {
 		_firstColumnResizeArea.destroy();
 	}
-
-	if (isThreeColumn() && _thirdSection) {
-		ensureThirdColumnResizeAreaCreated();
-		_thirdColumnResizeArea->setGeometryToLeft(
-			_thirdSection->x(),
-			0,
-			st::historyResizeWidth,
-			height());
-	} else if (_thirdColumnResizeArea) {
+	if (_thirdColumnResizeArea) {
 		_thirdColumnResizeArea.destroy();
 	}
 }

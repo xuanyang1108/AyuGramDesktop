@@ -1,0 +1,35 @@
+/*
+ * This is the source code of AyuGram for Desktop.
+ *
+ * We do not and cannot prevent the use of our code,
+ * but be respectful and credit the original author.
+ *
+ * Copyright @Radolyn, 2026
+ */
+
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+
+ayuRelayLeftWidth: 320px;
+ayuRelayChatWidth: 520px;
+ayuRelayPanelWidth: 500px;
+ayuRelayHeaderHeight: 52px;
+ayuRelaySummaryHeight: 36px;
+ayuRelayPillHeight: 28px;
+ayuRelayPillPadding: 11px;
+ayuRelayPillGap: 6px;
+ayuRelayToggleWidth: 44px;
+ayuRelayToggleHeight: 24px;
+ayuRelayToggleKnob: 18px;
+ayuRelayCardRadius: 12px;
+ayuRelayCardSkip: 10px;
+ayuRelayInputHeight: 34px;
+ayuRelaySaveHeight: 36px;
+ayuRelaySearchToggleHeight: 26px;
+ayuRelaySearchToggleSkip: 6px;
+
+ayuRelayField: InputField(defaultInputField) {
+	heightMin: 34px;
+	textMargins: margins(8px, 7px, 8px, 5px);
+	placeholderMargins: margins(0px, 0px, 0px, 0px);
+}

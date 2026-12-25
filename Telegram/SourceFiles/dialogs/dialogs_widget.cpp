@@ -32,6 +32,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/peers/edit_peer_requests_box.h"
 #include "boxes/choose_filter_box.h"
 #include "ui/text/text_utilities.h"
+#include "ui/qt_object_factory.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/chat_filters_tabs_strip.h"
 #include "ui/widgets/elastic_scroll.h"
@@ -110,14 +111,41 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/ui/settings/settings_user_relay.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "base/platform/base_platform_haptic.h"
+#include "styles/style_user_relay.h"
+
 
 
 namespace Dialogs {
 namespace {
 
 constexpr auto kSearchPerPage = 50;
+
+class RelaySearchToggle final : public Ui::AbstractButton {
+public:
+	explicit RelaySearchToggle(QWidget *parent)
+	: AbstractButton(parent) {
+		resize(
+			st::ayuRelaySearchToggleHeight * 3,
+			st::ayuRelaySearchToggleHeight);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto open = Settings::AyuUserRelayPanelOpen();
+		p.setPen(Qt::NoPen);
+		p.setBrush(open ? QColor(34, 197, 94) : QColor(226, 232, 240));
+		p.drawRoundedRect(rect(), height() / 2., height() / 2.);
+		p.setPen(open ? QColor(255, 255, 255) : QColor(71, 85, 105));
+		p.setFont(st::semiboldFont);
+		p.drawText(rect(), Qt::AlignCenter, u"● 转发"_q);
+	}
+
+};
 constexpr auto kStoriesExpandDuration = crl::time(200);
 constexpr auto kSearchRequestDelay = crl::time(900);
 
@@ -675,6 +703,15 @@ Widget::Widget(
 	}) | rpl::on_next([=] {
 		Ui::PostponeCall(this, [=] { listScrollUpdated(); });
 	}, lifetime());
+
+	if (_layout == Layout::Main) {
+		_relayToggle = Ui::CreateChild<RelaySearchToggle>(_searchControls.get());
+		_relayToggle->setClickedCallback([=] {
+			Settings::ToggleAyuUserRelayPanel(controller);
+			_relayToggle->update();
+		});
+		_relayToggle->show();
+	}
 
 	setAttribute(Qt::WA_InputMethodEnabled);
 	controller->widget()->imeCompositionStarts(
@@ -4660,9 +4697,13 @@ void Widget::updateControlsGeometry() {
 		+ st::dialogsFilterPadding.x();
 	const auto filterRight = st::dialogsFilterSkip
 		+ st::dialogsFilterPadding.x();
+	const auto relayWidth = _relayToggle
+		? (_relayToggle->width() + st::ayuRelaySearchToggleSkip)
+		: 0;
 	const auto filterWidth = std::max(ratiow, smallw)
 		- filterLeft
-		- filterRight;
+		- filterRight
+		- relayWidth;
 	const auto filterAreaHeight = st::topBarHeight;
 	_searchControls->setGeometry(0, filterAreaTop, ratiow, filterAreaHeight);
 	if (_subsectionTopBar) {
@@ -4679,6 +4720,12 @@ void Widget::updateControlsGeometry() {
 		filterTop,
 		filterWidth,
 		_search->height());
+	if (_relayToggle) {
+		_relayToggle->moveToLeft(
+			filterLeft + filterWidth + st::ayuRelaySearchToggleSkip,
+			(filterAreaHeight - _relayToggle->height()) / 2);
+		_relayToggle->raise();
+	}
 
 	auto mainMenuLeft = anim::interpolate(
 		st::dialogsFilterPadding.x(),

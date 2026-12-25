@@ -45,6 +45,12 @@ public:
 	[[nodiscard]] QString saveRule(RuleFields fields);
 	void deleteRule(std::uint64_t id);
 	void setEnabled(std::uint64_t id, bool enabled);
+	void setAccountEnabled(bool enabled);
+	[[nodiscard]] bool accountEnabled() const;
+	[[nodiscard]] bool accountConfigured() const;
+	[[nodiscard]] QString accountStatus() const;
+	[[nodiscard]] QString accountRoute() const;
+	void ensureRunning();
 	void openRecords();
 	[[nodiscard]] QString recordsPath() const;
 
@@ -98,6 +104,7 @@ private:
 	std::deque<OutputKey> _outputOrder;
 	base::Timer _timer;
 	base::Timer _saveTimer;
+	base::Timer _keepAlive;
 	mtpRequestId _requestId = 0;
 	int _cursor = 0;
 	bool _inPump = false;

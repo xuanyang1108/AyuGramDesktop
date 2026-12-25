@@ -132,6 +132,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "styles/style_user_relay.h"
 
 
 namespace Window {
@@ -2659,8 +2660,7 @@ auto SessionController::computeColumnLayout() const -> ColumnLayout {
 		dialogsWidth = chatWidth = bodyWidth;
 	} else if (useNormalLayout()) {
 		layout = Adaptive::WindowLayout::Normal;
-		dialogsWidth = countDialogsWidthFromRatio(bodyWidth);
-		accumulate_min(dialogsWidth, bodyWidth - st::columnMinimalWidthMain);
+		dialogsWidth = std::min(st::ayuRelayLeftWidth, bodyWidth);
 		chatWidth = bodyWidth - dialogsWidth;
 	} else {
 		layout = Adaptive::WindowLayout::ThreeColumn;

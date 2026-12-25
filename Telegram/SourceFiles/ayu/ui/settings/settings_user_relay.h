@@ -32,6 +32,9 @@ private:
 };
 
 void OpenAyuUserRelayPanel(not_null<Window::SessionController*> controller);
+void ToggleAyuUserRelayPanel(not_null<Window::SessionController*> controller);
+[[nodiscard]] bool AyuUserRelayPanelOpen();
+void SaveAyuUserRelayPanel();
 void SaveAndCloseAyuUserRelayPanel();
 
 } // namespace Settings

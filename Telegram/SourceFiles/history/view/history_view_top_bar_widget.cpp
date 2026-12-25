@@ -175,9 +175,7 @@ TopBarWidget::TopBarWidget(
 	});
 	_groupCall->setClickedCallback([=] { groupCall(); });
 	_menuToggle->addClickHandler([=](auto) { showPeerMenu(); });
-	_relayToggle->setClickedCallback([=] {
-		Settings::OpenAyuUserRelayPanel(_controller);
-	});
+	_relayToggle->hide();
 	_menuToggle->setAcceptBoth(true, true);
 	_infoToggle->setClickedCallback([=] { toggleInfoSection(); });
 
@@ -1318,10 +1316,7 @@ void TopBarWidget::updateControlsGeometry() {
 	}
 
 	_rightTaken = 0;
-	_relayToggle->moveToRight(_rightTaken, otherButtonsTop);
-	if (!_relayToggle->isHidden()) {
-		_rightTaken += _relayToggle->width() + st::topBarSkip;
-	}
+	_relayToggle->hide();
 	_menuToggle->moveToRight(_rightTaken, otherButtonsTop);
 	if (_menuToggle->isHidden()) {
 		_rightTaken += (_menuToggle->width() - _search->width());
@@ -1461,10 +1456,7 @@ void TopBarWidget::updateControlsVisibility() {
 	_menuToggle->setVisible(hasMenu
 		&& !_chooseForReportReason
 		&& (_narrowRatio < 1.));
-	_relayToggle->setVisible(hasMenu
-		&& !showSelectedState()
-		&& !_chooseForReportReason
-		&& (_narrowRatio < 1.));
+	_relayToggle->hide();
 	_infoToggle->setVisible(hasInfo
 		&& !isOneColumn
 		&& _controller->canShowThirdSection()

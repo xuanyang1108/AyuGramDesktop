@@ -1359,7 +1359,7 @@ void AccountsList::rebuild() {
 					_closeRequests.fire({});
 					return;
 				}
-				Settings::SaveAndCloseAyuUserRelayPanel();
+				Settings::SaveAyuUserRelayPanel();
 				const auto newWindow = (modifiers & Qt::ControlModifier);
 				auto activate = [=, guard = _accountSwitchGuard.make_guard()]{
 					if (guard) {

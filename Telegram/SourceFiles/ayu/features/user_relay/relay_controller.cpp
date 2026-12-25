@@ -408,7 +408,8 @@ void ReadTargetProgress(TargetState &target, const json &node) {
 Controller::Controller(not_null<Main::Session*> session)
 : _session(session)
 , _timer([=] { pump(); })
-, _saveTimer([=] { saveNow(); }) {
+, _saveTimer([=] { saveNow(); })
+, _keepAlive([=] { ensureRunning(); }) {
 	_path = cWorkingDir()
 		+ u"tdata/ayu_user_relay_"_q
 		+ QString::number(_session->userId().bare)
@@ -416,6 +417,7 @@ Controller::Controller(not_null<Main::Session*> session)
 	_recordsPath = cWorkingDir() + u"relay_records.csv"_q;
 	load();
 	refreshSourceKinds();
+	_keepAlive.callEach(crl::time(5000));
 }
 
 Controller *Controller::TryGet(not_null<Main::Session*> session) {
@@ -449,6 +451,7 @@ void Consider(not_null<HistoryItem*> item) {
 void Controller::shutdown() {
 	_timer.cancel();
 	_saveTimer.cancel();
+	_keepAlive.cancel();
 	if (_requestId) {
 		_session->api().request(base::take(_requestId)).cancel();
 	}
@@ -532,13 +535,15 @@ QString Controller::saveRule(RuleFields fields) {
 			}
 		}
 		if (!state->fields.enabled) {
-			_timer.cancel();
-			if (_requestId) {
-				_session->api().request(base::take(_requestId)).cancel();
-			}
 			for (auto index = 0; index < int(state->targets.size()); ++index) {
 				if (!state->targets[index].inFlight.empty()) {
 					UndoTake(*state, index);
+				}
+			}
+			if (!accountEnabled()) {
+				_timer.cancel();
+				if (_requestId) {
+					_session->api().request(base::take(_requestId)).cancel();
 				}
 			}
 		}
@@ -574,15 +579,15 @@ void Controller::setEnabled(std::uint64_t id, bool enabled) {
 		}
 	}
 	if (!enabled) {
-		_timer.cancel();
-		if (_requestId) {
-			_session->api().request(base::take(_requestId)).cancel();
+		for (auto index = 0; index < int(state->targets.size()); ++index) {
+			if (!state->targets[index].inFlight.empty()) {
+				UndoTake(*state, index);
+			}
 		}
-		for (auto &rule : _rules) {
-			for (auto index = 0; index < int(rule.targets.size()); ++index) {
-				if (!rule.targets[index].inFlight.empty()) {
-					UndoTake(rule, index);
-				}
+		if (!accountEnabled()) {
+			_timer.cancel();
+			if (_requestId) {
+				_session->api().request(base::take(_requestId)).cancel();
 			}
 		}
 	}
@@ -591,6 +596,91 @@ void Controller::setEnabled(std::uint64_t id, bool enabled) {
 	if (enabled) {
 		pump();
 	}
+}
+
+bool Controller::accountEnabled() const {
+	for (const auto &state : _rules) {
+		if (state.fields.enabled) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool Controller::accountConfigured() const {
+	return !_rules.empty();
+}
+
+void Controller::setAccountEnabled(bool enabled) {
+	if (_rules.empty()) {
+		return;
+	}
+	setEnabled(_rules.front().id, enabled);
+}
+
+QString Controller::accountRoute() const {
+	if (_rules.empty()) {
+		return u"尚未配置转发规则"_q;
+	}
+	const auto &fields = _rules.front().fields;
+	auto source = fields.sourceTitle.empty()
+		? u"来源群/频道"_q
+		: QString::fromStdString(fields.sourceTitle);
+	if (fields.sources.size() > 1) {
+		source = QString::number(fields.sources.size()) + u" 个来源"_q;
+	}
+	auto target = fields.targetTitle.empty()
+		? u"目标群"_q
+		: QString::fromStdString(fields.targetTitle);
+	if (fields.targets.size() > 1) {
+		target = QString::number(fields.targets.size()) + u" 个目标群"_q;
+	}
+	return source + u" → "_q + target;
+}
+
+QString Controller::accountStatus() const {
+	if (_rules.empty()) {
+		return u"尚未配置转发规则"_q;
+	}
+	const auto &state = _rules.front();
+	if (!state.fields.enabled) {
+		return u"已暂停"_q;
+	}
+	if (!state.lastError.empty()) {
+		return QString::fromStdString(state.lastError);
+	}
+	for (const auto &target : state.targets) {
+		if (!target.lastError.empty()) {
+			return QString::fromStdString(target.lastError);
+		}
+	}
+	auto forwarded = std::int64_t(0);
+	for (const auto &target : state.targets) {
+		forwarded += target.forwardedCount;
+	}
+	auto mode = (state.fields.startMode == StartMode::Sync)
+		? u"同步转发"_q
+		: u"补发后同步"_q;
+	auto user = QString();
+	if (!state.fields.sourceUserTitle.empty()) {
+		user = u" · 指定用户 "_q
+			+ QString::fromStdString(state.fields.sourceUserTitle);
+	} else if (state.fields.sourceUserId) {
+		user = u" · 指定用户 "_q
+			+ QString::number(state.fields.sourceUserId);
+	}
+	return mode
+		+ user
+		+ u" · 已转 "_q
+		+ QString::number(forwarded)
+		+ u" 条"_q;
+}
+
+void Controller::ensureRunning() {
+	if (!accountEnabled() || _requestId || _inPump) {
+		return;
+	}
+	pump();
 }
 
 void Controller::consider(not_null<HistoryItem*> item) {

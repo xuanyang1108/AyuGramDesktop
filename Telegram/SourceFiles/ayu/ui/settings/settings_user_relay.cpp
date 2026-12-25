@@ -25,6 +25,7 @@
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 #include "styles/style_widgets.h"
+#include "styles/style_user_relay.h"
 #include "styles/style_window.h"
 #include "ui/layers/generic_box.h"
 #include "ui/qt_object_factory.h"
@@ -42,7 +43,12 @@
 #include "ui/wrap/vertical_layout.h"
 #include "core/file_utilities.h"
 #include "mainwindow.h"
+#include "window/window_controller.h"
 #include "window/window_session_controller.h"
+#include "core/application.h"
+#include "core/core_settings.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 
 #include <QMouseEvent>
 #include <QPainter>
@@ -252,12 +258,12 @@ protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = Painter(this);
 		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(st::shadowFg);
-		p.setBrush(PanelBackground());
+		p.setPen(QPen(QColor(123, 196, 150), 1.5));
+		p.setBrush(QColor(255, 255, 255));
 		p.drawRoundedRect(
-			QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5),
-			st::boxRadius,
-			st::boxRadius);
+			QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75),
+			st::ayuRelayCardRadius,
+			st::ayuRelayCardRadius);
 	}
 
 private:
@@ -277,36 +283,55 @@ public:
 	: AbstractButton(parent)
 	, _text(text)
 	, _plus(plus) {
-		auto width = st::boxTextFont->width(_text);
-		auto height = st::boxTextFont->height;
+		auto width = st::semiboldFont->width(_text) + st::ayuRelayPillPadding * 2;
 		if (_plus) {
 			width += st::menuIconAdd.width() + st::boxLittleSkip;
-			height = std::max(height, st::menuIconAdd.height());
 		}
-		resize(width, height);
+		resize(width, plus ? std::max(st::ayuRelayPillHeight, st::menuIconAdd.height()) : st::ayuRelayPillHeight);
+	}
+
+	void setActive(bool active) {
+		if (_active == active) {
+			return;
+		}
+		_active = active;
+		update();
 	}
 
 protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = Painter(this);
-		auto left = 0;
+		auto hq = PainterHighQualityEnabler(p);
+		const auto radius = height() / 2.;
+		if (_plus) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(isOver() ? QColor(226, 232, 240) : QColor(241, 245, 249));
+		} else if (_active) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(29, 155, 240));
+		} else {
+			p.setPen(QPen(QColor(203, 213, 225), 1));
+			p.setBrush(isOver() ? QColor(226, 232, 240) : QColor(241, 245, 249));
+		}
+		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+		auto left = st::ayuRelayPillPadding;
 		if (_plus) {
 			const auto top = (height() - st::menuIconAdd.height()) / 2;
 			st::menuIconAdd.paint(p, left, top, width());
 			left += st::menuIconAdd.width() + st::boxLittleSkip;
 		}
-		p.setFont(st::boxTextFont);
-		p.setPen(st::windowFg);
-		p.drawTextLeft(
-			left,
-			(height() - st::boxTextFont->height) / 2,
-			width(),
+		p.setFont(_active ? st::semiboldFont : st::normalFont);
+		p.setPen(_active && !_plus ? QColor(255, 255, 255) : QColor(55, 65, 81));
+		p.drawText(
+			QRect(left, 0, width() - left - st::ayuRelayPillPadding, height()),
+			Qt::AlignVCenter | Qt::AlignLeft,
 			_text);
 	}
 
 private:
 	QString _text;
 	bool _plus = false;
+	bool _active = false;
 
 };
 
@@ -320,7 +345,7 @@ public:
 	: RpWidget(parent)
 	, _field(Ui::CreateChild<Ui::InputField>(
 		this,
-		st::defaultMultiSelectSearchField,
+		st::ayuRelayField,
 		Ui::InputField::Mode::SingleLine,
 		std::move(placeholder)))
 	, _action(Ui::CreateChild<SideAction>(this, action, plus)) {
@@ -373,6 +398,86 @@ private:
 	Ui::InputField *_field = nullptr;
 	SideAction *_action = nullptr;
 	QRect _box;
+
+};
+
+class DateTimeRow final : public Ui::RpWidget {
+public:
+	explicit DateTimeRow(QWidget *parent)
+	: RpWidget(parent)
+	, _date(Ui::CreateChild<Ui::InputField>(
+		this,
+		st::ayuRelayField,
+		Ui::InputField::Mode::SingleLine,
+		rpl::single(u"YYYY-MM-DD"_q)))
+	, _clock(Ui::CreateChild<Ui::InputField>(
+		this,
+		st::ayuRelayField,
+		Ui::InputField::Mode::SingleLine,
+		rpl::single(u"HH:MM"_q)))
+	, _zone(Ui::CreateChild<Ui::FlatLabel>(
+		this,
+		rpl::single(u"北京时间"_q),
+		st::boxDividerLabel)) {
+		resize(1, st::ayuRelayInputHeight);
+	}
+
+	[[nodiscard]] not_null<Ui::InputField*> date() const {
+		return _date;
+	}
+
+	[[nodiscard]] not_null<Ui::InputField*> clock() const {
+		return _clock;
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto gap = st::ayuRelayPillGap;
+		const auto zoneWidth = _zone->width();
+		const auto dateWidth = std::max(
+			(newWidth - zoneWidth - gap * 2) * 48 / 78,
+			1);
+		const auto clockWidth = std::max(
+			newWidth - zoneWidth - gap * 2 - dateWidth,
+			1);
+		_date->setGeometry(0, 0, dateWidth, st::ayuRelayInputHeight);
+		_clock->setGeometry(
+			dateWidth + gap,
+			0,
+			clockWidth,
+			st::ayuRelayInputHeight);
+		_zone->moveToLeft(
+			dateWidth + gap + clockWidth + gap,
+			(st::ayuRelayInputHeight - _zone->height()) / 2,
+			newWidth);
+		return st::ayuRelayInputHeight;
+	}
+
+private:
+	Ui::InputField *_date = nullptr;
+	Ui::InputField *_clock = nullptr;
+	Ui::FlatLabel *_zone = nullptr;
+
+};
+
+class SaveRuleButton final : public Ui::AbstractButton {
+public:
+	explicit SaveRuleButton(QWidget *parent)
+	: AbstractButton(parent) {
+		resize(1, st::ayuRelaySaveHeight);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(isOver() ? QColor(30, 150, 240) : QColor(29, 155, 240));
+		p.drawRoundedRect(rect(), 9, 9);
+		p.setPen(QColor(255, 255, 255));
+		p.setFont(st::semiboldFont);
+		p.drawText(rect(), Qt::AlignCenter, u"保存这条规则"_q);
+	}
 
 };
 
@@ -547,8 +652,16 @@ private:
 
 };
 
+void ToastOn(
+		not_null<Window::Controller*> window,
+		const QString &text) {
+	if (const auto controller = window->sessionController()) {
+		controller->showToast(text);
+	}
+}
+
 void ResolveGroupLink(
-		not_null<Window::SessionController*> controller,
+		not_null<Window::Controller*> window,
 		not_null<Main::Session*> session,
 		not_null<QWidget*> guard,
 		const QString &text,
@@ -557,7 +670,7 @@ void ResolveGroupLink(
 		const QString &reject = QString()) {
 	const auto parsed = ParseGroupLink(text.trimmed().toStdString());
 	if (!parsed.ok) {
-		controller->showToast(allowBroadcast
+		ToastOn(window, allowBroadcast
 			? u"群或频道链接无法识别"_q
 			: u"群链接无法识别"_q);
 		return;
@@ -569,10 +682,10 @@ void ResolveGroupLink(
 			return;
 		}
 		if (!reject.isEmpty()) {
-			controller->showToast(reject);
+			ToastOn(window, reject);
 			return;
 		}
-		controller->showToast(allowBroadcast
+		ToastOn(window, allowBroadcast
 			? u"请添加群或频道，不是个人用户"_q
 			: u"请添加群，不是频道或用户"_q);
 	};
@@ -586,13 +699,13 @@ void ResolveGroupLink(
 			}, [&](const MTPDchatInvitePeek &data) {
 				peer = session->data().processChat(data.vchat());
 			}, [&](const MTPDchatInvite &) {
-				controller->showToast(u"请先加入这个群或频道"_q);
+				ToastOn(window, u"请先加入这个群或频道"_q);
 			});
 			if (peer) {
 				accept(peer);
 			}
 		})).fail(crl::guard(guard, [=] {
-			controller->showToast(u"没能打开这个邀请链接"_q);
+			ToastOn(window, u"没能打开这个邀请链接"_q);
 		})).send();
 		return;
 	}
@@ -607,14 +720,14 @@ void ResolveGroupLink(
 			session->data().processChats(data.vchats());
 			const auto peer = session->data().peerLoaded(peerFromMTP(data.vpeer()));
 			if (!peer) {
-				controller->showToast(allowBroadcast
+				ToastOn(window, allowBroadcast
 					? u"没能打开这个群或频道"_q
 					: u"没能打开这个群链接"_q);
 				return;
 			}
 			accept(peer);
 		})).fail(crl::guard(guard, [=] {
-			controller->showToast(allowBroadcast
+			ToastOn(window, allowBroadcast
 				? u"没能打开这个群或频道"_q
 				: u"没能打开这个群链接"_q);
 		})).send();
@@ -630,21 +743,22 @@ void ResolveGroupLink(
 		accept(peer);
 		return;
 	}
-	controller->showToast(allowBroadcast
+	ToastOn(window, allowBroadcast
 		? u"请先在对话列表里打开过这个群或频道"_q
 		: u"请先在对话列表里打开过这个群"_q);
 }
 
 void FillEditor(
 		not_null<Ui::VerticalLayout*> layout,
-		not_null<Window::SessionController*> controller,
+		not_null<Window::Controller*> window,
+		not_null<Main::Session*> session,
 		RuleFields fields,
 		not_null<bool*> enabledFlag,
 		Fn<void()> prepareSave,
 		Fn<void()> saveFailed,
 		Fn<void()> afterSave,
 		Fn<void(Fn<void(bool)>)> installSave) {
-	const auto relay = Controller::TryGet(&controller->session());
+	const auto relay = Controller::TryGet(session);
 	if (!relay) {
 		return;
 	}
@@ -657,7 +771,7 @@ void FillEditor(
 		});
 	}
 	for (auto &source : fields.sources) {
-		if (const auto peer = controller->session().data().peerLoaded(
+		if (const auto peer = session->data().peerLoaded(
 				PeerId(PeerIdHelper{ source.peerId }))) {
 			source.broadcast = peer->isBroadcast();
 			source.title = peer->name().toStdString();
@@ -676,8 +790,12 @@ void FillEditor(
 		fields.startTime = QDateTime::currentSecsSinceEpoch();
 	}
 	const auto draft = layout->lifetime().make_state<RuleFields>(std::move(fields));
-	const auto show = controller->uiShow();
-	const auto session = &controller->session();
+	const auto show = window->sessionController()
+		? window->sessionController()->uiShow()
+		: nullptr;
+	if (!show) {
+		return;
+	}
 	const auto sectionPad = style::margins(0, 0, 0, st::boxLittleSkip);
 	const auto rowsPad = style::margins(0, st::boxLittleSkip, 0, 0);
 	const auto addSection = [=](const QString &title) {
@@ -728,7 +846,7 @@ void FillEditor(
 	};
 	sourceRow->setClickedCallback([=] {
 		ResolveGroupLink(
-			controller,
+			window,
 			session,
 			layout,
 			sourceField->getLastText(),
@@ -736,7 +854,7 @@ void FillEditor(
 			[=](not_null<PeerData*> peer) {
 				for (const auto &source : draft->sources) {
 					if (source.peerId == peer->id.value) {
-						controller->showToast(u"这个来源已经加过了"_q);
+						ToastOn(window, u"这个来源已经加过了"_q);
 						return;
 					}
 				}
@@ -775,11 +893,11 @@ void FillEditor(
 		const auto peer = session->data().peerLoaded(
 			PeerId(PeerIdHelper{ sourceId }));
 		if (!peer) {
-			controller->showToast(u"请先添加来源群/频道"_q);
+			ToastOn(window, u"请先添加来源群/频道"_q);
 			return;
 		}
 		if (peer->isBroadcast()) {
-			controller->showToast(u"频道帖子不用指定用户，群来源才需要"_q);
+			ToastOn(window, u"频道帖子不用指定用户，群来源才需要"_q);
 			return;
 		}
 		const auto holder = std::make_shared<QPointer<Ui::BoxContent>>();
@@ -801,7 +919,7 @@ void FillEditor(
 			},
 			[] {});
 		if (!picker) {
-			controller->showToast(
+			ToastOn(window, 
 				u"这个群的成员列表读不出来，请直接填用户名或 ID"_q);
 			return;
 		}
@@ -868,14 +986,14 @@ void FillEditor(
 			const auto user = peer ? peer->asUser() : nullptr;
 			if (!user) {
 				revert();
-				controller->showToast(u"这个用户名不是用户"_q);
+				ToastOn(window, u"这个用户名不是用户"_q);
 				return;
 			}
 			draft->sourceUserId = peerToUser(user->id).bare;
 			draft->sourceUserTitle = user->name().toStdString();
 			finish();
 		})).fail(crl::guard(layout, [=] {
-			controller->showToast(clearField
+			ToastOn(window, clearField
 				? u"没能解析这个用户名"_q
 				: u"没能解析这个用户名，将先按用户名匹配"_q);
 			finish();
@@ -922,7 +1040,7 @@ void FillEditor(
 					const auto peer = session->data().peerLoaded(
 						PeerId(PeerIdHelper{ current.peerId }));
 					if (!peer) {
-						controller->showToast(u"请先打开一次这个群"_q);
+						ToastOn(window, u"请先打开一次这个群"_q);
 						return;
 					}
 					PickTopic(show, peer, [=](not_null<Data::ForumTopic*> topic) {
@@ -952,7 +1070,7 @@ void FillEditor(
 	};
 	targetRow->setClickedCallback([=] {
 		ResolveGroupLink(
-			controller,
+			window,
 			session,
 			layout,
 			targetField->getLastText(),
@@ -960,13 +1078,13 @@ void FillEditor(
 			[=](not_null<PeerData*> peer) {
 				for (const auto &source : draft->sources) {
 					if (source.peerId == peer->id.value) {
-						controller->showToast(u"来源群/频道不能作为目标群"_q);
+						ToastOn(window, u"来源群/频道不能作为目标群"_q);
 						return;
 					}
 				}
 				for (const auto &target : draft->targets) {
 					if (target.peerId == peer->id.value) {
-						controller->showToast(u"这个目标群已经加过了"_q);
+						ToastOn(window, u"这个目标群已经加过了"_q);
 						return;
 					}
 				}
@@ -978,7 +1096,7 @@ void FillEditor(
 				draft->targets.push_back(std::move(added));
 				targetField->setText(QString());
 				if (forum) {
-					controller->showToast(u"这个群有话题，请点标签选择话题"_q);
+					ToastOn(window, u"这个群有话题，请点标签选择话题"_q);
 				}
 				(*rebuildTargets)();
 			});
@@ -1017,23 +1135,10 @@ void FillEditor(
 		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
 			startInner,
 			object_ptr<Ui::VerticalLayout>(startInner)));
-	const auto dateField = timeWrap->entity()->add(
-		object_ptr<Ui::InputField>(
-			timeWrap->entity(),
-			st::windowFilterNameInput,
-			Ui::InputField::Mode::SingleLine,
-			rpl::single(u"YYYY-MM-DD"_q)));
-	const auto clockField = timeWrap->entity()->add(
-		object_ptr<Ui::InputField>(
-			timeWrap->entity(),
-			st::windowFilterNameInput,
-			Ui::InputField::Mode::SingleLine,
-			rpl::single(u"HH:MM"_q)));
-	timeWrap->entity()->add(
-		object_ptr<Ui::FlatLabel>(
-			timeWrap->entity(),
-			rpl::single(u"北京时间"_q),
-			st::boxDividerLabel));
+	const auto dateRow = timeWrap->entity()->add(
+		object_ptr<DateTimeRow>(timeWrap->entity()));
+	const auto dateField = dateRow->date();
+	const auto clockField = dateRow->clock();
 	const auto timePreview = timeWrap->entity()->add(
 		object_ptr<Ui::FlatLabel>(
 			timeWrap->entity(),
@@ -1199,7 +1304,7 @@ void FillEditor(
 	const auto secondsField = customWrap->entity()->add(
 		object_ptr<Ui::InputField>(
 			customWrap->entity(),
-			st::windowFilterNameInput,
+			st::ayuRelayField,
 			Ui::InputField::Mode::SingleLine,
 			rpl::single(u"每隔几秒转发一条"_q)));
 	if (draft->customIntervalSeconds > 0) {
@@ -1213,6 +1318,14 @@ void FillEditor(
 	const auto showCustom = [=] {
 		customWrap->toggle(*customPicked, anim::type::instant);
 	};
+	const auto refreshPace = [=] {
+		const auto custom = *customPicked;
+		const auto seconds = draft->customIntervalSeconds;
+		pace3->setActive(!custom && seconds == 3);
+		pace10->setActive(!custom && seconds == 10);
+		pace30->setActive(!custom && seconds == 30);
+		paceCustom->setActive(custom);
+	};
 	const auto choosePace = [=](int seconds, bool custom) {
 		draft->intervalMode = IntervalMode::Custom;
 		intervalGroup->setValue(int(IntervalMode::Custom));
@@ -1221,6 +1334,7 @@ void FillEditor(
 			draft->customIntervalSeconds = seconds;
 			secondsField->setText(QString::number(seconds));
 		}
+		refreshPace();
 		showCustom();
 	};
 	pace3->setClickedCallback([=] { choosePace(3, false); });
@@ -1234,6 +1348,7 @@ void FillEditor(
 		}
 		showCustom();
 	});
+	refreshPace();
 	showCustom();
 
 	const auto showStart = [=](StartMode mode) {
@@ -1242,6 +1357,9 @@ void FillEditor(
 		timeWrap->toggle(mode == StartMode::ByTime, anim::type::instant);
 		linkWrap->toggle(mode == StartMode::ByMessage, anim::type::instant);
 		intervalCard->toggle(mode != StartMode::Sync, anim::type::instant);
+		syncPill->setActive(mode == StartMode::Sync);
+		timePill->setActive(mode == StartMode::ByTime);
+		linkPill->setActive(mode == StartMode::ByMessage);
 		if (mode == StartMode::ByTime) {
 			refreshTimePreview();
 		} else if (mode == StartMode::ByMessage
@@ -1262,12 +1380,8 @@ void FillEditor(
 			st::defaultBoxCheckbox),
 		st::settingsCheckboxPadding);
 	const auto saveButton = layout->add(
-		object_ptr<Ui::RoundButton>(
-			layout,
-			rpl::single(u"保存这条规则"_q),
-			st::defaultActiveButton),
+		object_ptr<SaveRuleButton>(layout),
 		st::boxRowPadding);
-	saveButton->setFullRadius(true);
 	if (draft->id) {
 		layout->add(
 			object_ptr<Ui::FlatLabel>(
@@ -1293,7 +1407,7 @@ void FillEditor(
 				saveFailed();
 			}
 			if (!quiet) {
-				controller->showToast(error);
+				ToastOn(window, error);
 			}
 			return;
 		}
@@ -1303,7 +1417,7 @@ void FillEditor(
 			}
 			return;
 		}
-		controller->showToast(u"已保存"_q);
+		ToastOn(window, u"已保存"_q);
 		if (afterSave) {
 			afterSave();
 		}
@@ -1334,7 +1448,7 @@ void FillEditor(
 					saveFailed();
 				}
 				if (!quiet) {
-					controller->showToast(u"日期或时间无法识别"_q);
+					ToastOn(window, u"日期或时间无法识别"_q);
 				}
 				return;
 			}
@@ -1345,7 +1459,7 @@ void FillEditor(
 					saveFailed();
 				}
 				if (!quiet) {
-					controller->showToast(*linkPreviewText);
+					ToastOn(window, *linkPreviewText);
 				}
 				return;
 			}
@@ -1383,7 +1497,8 @@ void EditRuleBox(
 	const auto enabledFlag = box->lifetime().make_state<bool>(fields.enabled);
 	FillEditor(
 		box->verticalLayout(),
-		controller,
+		&controller->window(),
+		&controller->session(),
 		std::move(fields),
 		enabledFlag,
 		nullptr,
@@ -1409,7 +1524,7 @@ public:
 	EnableSwitch(QWidget *parent, bool enabled)
 	: AbstractButton(parent)
 	, _enabled(enabled) {
-		resize(st::boxTextFont->width(u"未开启"_q) + st::boxLittleSkip * 4, st::boxTextFont->height + st::boxLittleSkip);
+		resize(st::ayuRelayToggleWidth, st::ayuRelayToggleHeight);
 	}
 
 	void setEnabledState(bool enabled) {
@@ -1426,11 +1541,13 @@ protected:
 		auto p = Painter(this);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
-		p.setBrush(_enabled ? QColor(76, 175, 80) : QColor(180, 180, 180));
-		p.drawRoundedRect(QRectF(rect()), height() / 2., height() / 2.);
-		p.setPen(Qt::white);
-		p.setFont(st::boxTextFont);
-		p.drawText(rect(), Qt::AlignCenter, _enabled ? u"开启"_q : u"未开启"_q);
+		p.setBrush(_enabled ? QColor(34, 197, 94) : QColor(203, 213, 225));
+		p.drawRoundedRect(rect(), height() / 2., height() / 2.);
+		const auto knob = st::ayuRelayToggleKnob;
+		const auto pad = (height() - knob) / 2;
+		const auto left = _enabled ? (width() - knob - pad) : pad;
+		p.setBrush(QColor(255, 255, 255));
+		p.drawEllipse(QRect(left, pad, knob, knob));
 	}
 
 private:
@@ -1438,237 +1555,437 @@ private:
 
 };
 
-class PanelHeader final : public Ui::RpWidget {
+class ManageHeader final : public Ui::RpWidget {
 public:
-	PanelHeader(QWidget *parent, bool enabled, Fn<void(bool)> toggle)
+	ManageHeader(QWidget *parent)
 	: RpWidget(parent)
-	, _title(Ui::CreateChild<Ui::FlatLabel>(
+	, _all(Ui::CreateChild<SideAction>(this, u"全部账号"_q, false))
+	, _rules(Ui::CreateChild<SideAction>(this, u"规则设置"_q, false))
+	, _enableAll(Ui::CreateChild<SideAction>(this, u"全部开启"_q, false))
+	, _pauseAll(Ui::CreateChild<SideAction>(this, u"全部暂停"_q, false))
+	, _back(Ui::CreateChild<SideAction>(this, u"← 返回全部"_q, false)) {
+		resize(1, st::ayuRelayHeaderHeight);
+		_all->show();
+		_rules->show();
+		_enableAll->show();
+		_pauseAll->show();
+		_back->show();
+	}
+
+	void setRulesTab(bool rules) {
+		_rulesTab = rules;
+		_all->setActive(!rules);
+		_rules->setActive(rules);
+		_enableAll->setVisible(!rules);
+		_pauseAll->setVisible(!rules);
+		_back->setVisible(rules);
+		resizeToWidth(width());
+		update();
+	}
+
+	void onAll(Fn<void()> callback) { _all->setClickedCallback(std::move(callback)); }
+	void onRules(Fn<void()> callback) { _rules->setClickedCallback(std::move(callback)); }
+	void onEnableAll(Fn<void()> callback) { _enableAll->setClickedCallback(std::move(callback)); }
+	void onPauseAll(Fn<void()> callback) { _pauseAll->setClickedCallback(std::move(callback)); }
+	void onBack(Fn<void()> callback) { _back->setClickedCallback(std::move(callback)); }
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto top = (st::ayuRelayHeaderHeight - _all->height()) / 2;
+		_all->moveToLeft(12, top, newWidth);
+		_rules->moveToLeft(12 + _all->width() + 6, top, newWidth);
+		if (_rulesTab) {
+			_back->moveToRight(12, top, newWidth);
+		} else {
+			_pauseAll->moveToRight(12, top, newWidth);
+			_enableAll->moveToRight(12 + _pauseAll->width() + 6, top, newWidth);
+		}
+		return st::ayuRelayHeaderHeight;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.fillRect(rect(), QColor(213, 235, 217));
+		p.fillRect(0, height() - 1, width(), 1, QColor(185, 221, 193));
+		const auto track = QRect(
+			8,
+			(height() - _all->height() - 8) / 2,
+			_all->width() + _rules->width() + 14,
+			_all->height() + 8);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(194, 224, 200));
+		auto hq = PainterHighQualityEnabler(p);
+		p.drawRoundedRect(track, track.height() / 2., track.height() / 2.);
+	}
+
+private:
+	SideAction *_all = nullptr;
+	SideAction *_rules = nullptr;
+	SideAction *_enableAll = nullptr;
+	SideAction *_pauseAll = nullptr;
+	SideAction *_back = nullptr;
+	bool _rulesTab = false;
+
+};
+
+class RelayManagePanel;
+
+QPointer<RelayManagePanel> &OpenedManagePanel() {
+	static auto panel = QPointer<RelayManagePanel>();
+	return panel;
+}
+
+[[nodiscard]] QString AccountRemark(UserId userId) {
+	const auto key = QByteArray("ayu_account_remark_")
+		+ QByteArray::number(qulonglong(userId.bare));
+	return QString::fromUtf8(Core::App().settings().readPref<QByteArray>(
+		std::string_view(key.constData(), key.size())));
+}
+
+class AccountCard final : public Ui::RpWidget {
+public:
+	AccountCard(
+		QWidget *parent,
+		not_null<Main::Session*> session,
+		bool current,
+		Fn<void(bool)> toggle,
+		Fn<void()> settings)
+	: RpWidget(parent)
+	, _session(session)
+	, _current(current)
+	, _toggle(Ui::CreateChild<EnableSwitch>(
 		this,
-		rpl::single(u"发言转发"_q),
-		st::boxTitle))
-	, _toggle(Ui::CreateChild<EnableSwitch>(this, enabled)) {
+		Controller::TryGet(session) && Controller::TryGet(session)->accountEnabled()))
+	, _settings(Ui::CreateChild<SideAction>(
+		this,
+		(Controller::TryGet(session) && Controller::TryGet(session)->accountConfigured())
+			? u"设置"_q
+			: u"去配置"_q,
+		false)) {
 		_toggle->setClickedCallback([=] {
 			toggle(!_toggle->enabledState());
 		});
-	}
-
-	void setEnabledState(bool enabled) {
-		_toggle->setEnabledState(enabled);
+		_settings->setClickedCallback(std::move(settings));
+		_toggle->show();
+		_settings->show();
+		resize(1, 108);
 	}
 
 protected:
 	int resizeGetHeight(int newWidth) override {
-		const auto toggleWidth = _toggle->width();
-		const auto titleWidth = std::max(
-			newWidth - toggleWidth - st::boxLittleSkip,
-			1);
-		_title->resizeToWidth(titleWidth);
-		const auto height = std::max(_title->height(), _toggle->height());
-		_title->moveToLeft(0, (height - _title->height()) / 2, newWidth);
-		_toggle->moveToRight(0, (height - _toggle->height()) / 2, newWidth);
-		return height;
+		_toggle->moveToRight(12, 16, newWidth);
+		_settings->moveToRight(12, 72, newWidth);
+		return 108;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto relay = Controller::TryGet(_session);
+		const auto enabled = relay && relay->accountEnabled();
+		const auto configured = relay && relay->accountConfigured();
+		const auto status = relay ? relay->accountStatus() : u"尚未配置转发规则"_q;
+		const auto error = enabled
+			&& (status.contains(u"禁止"_q)
+				|| status.contains(u"失败"_q)
+				|| status.contains(u"无法"_q));
+		p.setPen(QPen(QColor(205, 227, 210), 1));
+		p.setBrush(QColor(255, 255, 255));
+		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+		p.setPen(Qt::NoPen);
+		p.setBrush(!configured || !enabled
+			? QColor(203, 213, 225)
+			: error
+			? QColor(239, 68, 68)
+			: QColor(34, 197, 94));
+		p.drawRoundedRect(QRect(1, 10, 4, height() - 20), 2, 2);
+
+		const auto user = _session->user();
+		user->paintUserpicLeft(p, _view, 16, 14, width(), 36);
+		p.setPen(QColor(15, 23, 42));
+		p.setFont(st::semiboldFont);
+		p.drawText(60, 28, user->name());
+		const auto remark = AccountRemark(_session->userId());
+		auto nameRight = 60 + st::semiboldFont->width(user->name()) + 6;
+		if (!remark.isEmpty()) {
+			const auto badge = remark.simplified();
+			const auto badgeWidth = st::normalFont->width(badge) + 12;
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(241, 245, 249));
+			p.drawRoundedRect(QRect(nameRight, 14, badgeWidth, 18), 9, 9);
+			p.setPen(QColor(71, 85, 105));
+			p.setFont(st::normalFont);
+			p.drawText(QRect(nameRight, 14, badgeWidth, 18), Qt::AlignCenter, badge);
+			nameRight += badgeWidth + 6;
+		}
+		if (_current) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(219, 234, 254));
+			p.drawRoundedRect(QRect(nameRight, 14, 58, 18), 9, 9);
+			p.setPen(QColor(37, 99, 235));
+			p.setFont(st::normalFont);
+			p.drawText(QRect(nameRight, 14, 58, 18), Qt::AlignCenter, u"当前窗口"_q);
+		}
+		p.setPen(QColor(100, 116, 139));
+		p.setFont(st::normalFont);
+		p.drawText(60, 48, relay ? relay->accountRoute() : u"尚未配置转发规则"_q);
+		p.fillRect(16, 62, width() - 32, 1, QColor(241, 245, 249));
+		p.setBrush(!enabled
+			? QColor(148, 163, 184)
+			: error
+			? QColor(239, 68, 68)
+			: QColor(34, 197, 94));
+		p.setPen(Qt::NoPen);
+		p.drawEllipse(QRect(16, 78, 8, 8));
+		p.setPen(error ? QColor(220, 38, 38) : QColor(71, 85, 105));
+		p.drawText(30, 88, status);
 	}
 
 private:
-	Ui::FlatLabel *_title = nullptr;
+	const not_null<Main::Session*> _session;
+	bool _current = false;
 	EnableSwitch *_toggle = nullptr;
+	SideAction *_settings = nullptr;
+	Ui::PeerUserpicView _view;
 
 };
 
-class RelaySidePanel final : public Ui::RpWidget {
+class RelayManagePanel final : public Ui::RpWidget {
 public:
-	RelaySidePanel(
+	RelayManagePanel(
 		QWidget *parent,
-		not_null<Window::SessionController*> controller);
+		not_null<Window::Controller*> window)
+	: RpWidget(parent)
+	, _window(window)
+	, _header(Ui::CreateChild<ManageHeader>(this))
+	, _summary(Ui::CreateChild<Ui::RpWidget>(this))
+	, _scroll(Ui::CreateChild<Ui::ScrollArea>(this, st::defaultScrollArea)) {
+		setFixedWidth(st::ayuRelayPanelWidth);
+		UsePanelBackground(this);
+		UsePanelBackground(_scroll);
+		UsePanelBackground(_scroll->viewport());
+		_header->show();
+		_summary->show();
+		_header->onAll([=] { showOverview(); });
+		_header->onRules([=] { showRules(_editSession); });
+		_header->onBack([=] { showOverview(); });
+		_header->onEnableAll([=] { setAllEnabled(true); });
+		_header->onPauseAll([=] { setAllEnabled(false); });
+		_summary->paintRequest() | rpl::on_next([=] {
+			paintSummary();
+		}, _summary->lifetime());
+		Core::App().domain().accountsChanges(
+		) | rpl::on_next([=] {
+			if (!_rulesTab) {
+				showOverview();
+			}
+		}, lifetime());
+		showOverview();
+	}
 
-	void requestSave(bool quiet);
-	void closePanel();
+	void requestSave(bool quiet) {
+		if (_save) {
+			_save(quiet);
+		}
+	}
+
+	void closePanel() {
+		_window->widget()->showRightColumn(nullptr);
+	}
 
 protected:
-	void paintEvent(QPaintEvent *e) override;
-	void resizeEvent(QResizeEvent *e) override;
+	void paintEvent(QPaintEvent *e) override {
+		QPainter(this).fillRect(e->rect(), PanelBackground());
+	}
+
+	void resizeEvent(QResizeEvent *e) override {
+		updateControls();
+		RpWidget::resizeEvent(e);
+	}
+
+	void updateControls() {
+		_header->setGeometry(0, 0, width(), st::ayuRelayHeaderHeight);
+		const auto summaryHeight = _rulesTab ? 0 : st::ayuRelaySummaryHeight;
+		_summary->setVisible(!_rulesTab);
+		_summary->setGeometry(0, st::ayuRelayHeaderHeight, width(), summaryHeight);
+		const auto top = st::ayuRelayHeaderHeight + summaryHeight;
+		_scroll->setGeometry(0, top, width(), std::max(height() - top, 1));
+		if (_inner) {
+			_inner->resizeToWidth(std::max(width(), 1));
+		}
+	}
 
 private:
-	void rebuild();
-	void scheduleRebuild();
+	void paintSummary() {
+		auto p = Painter(_summary);
+		p.fillRect(_summary->rect(), QColor(237, 247, 240));
+		auto logged = 0;
+		auto running = 0;
+		for (const auto &account : Core::App().domain().orderedAccounts()) {
+			if (!account->sessionExists()) {
+				continue;
+			}
+			++logged;
+			if (const auto relay = Controller::TryGet(&account->session())) {
+				if (relay->accountEnabled()) {
+					++running;
+				}
+			}
+		}
+		p.setFont(st::semiboldFont);
+		p.setPen(QColor(22, 101, 52));
+		p.drawText(
+			12,
+			24,
+			u"正在后台转发："_q
+				+ QString::number(running)
+				+ u" 个账号 / 共 "_q
+				+ QString::number(logged)
+				+ u" 个已登录"_q);
+		p.setFont(st::normalFont);
+		p.setPen(QColor(71, 85, 105));
+		const auto hint = u"切号不中断 · 独立运行"_q;
+		p.drawText(
+			_summary->width() - 12 - st::normalFont->width(hint),
+			24,
+			hint);
+	}
 
-	const not_null<Window::SessionController*> _controller;
+	void setAllEnabled(bool enabled) {
+		for (const auto &account : Core::App().domain().orderedAccounts()) {
+			if (!account->sessionExists()) {
+				continue;
+			}
+			if (const auto relay = Controller::TryGet(&account->session())) {
+				relay->setAccountEnabled(enabled);
+			}
+		}
+		base::call_delayed(crl::time(0), this, [=] {
+			showOverview();
+		});
+	}
+
+	void showOverview() {
+		_rulesTab = false;
+		_save = nullptr;
+		_header->setRulesTab(false);
+		auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
+		const auto layout = owned.data();
+		AddSkip(layout, 8);
+		const auto active = Core::App().domain().active().maybeSession();
+		for (const auto &account : Core::App().domain().orderedAccounts()) {
+			if (!account->sessionExists()) {
+				continue;
+			}
+			const auto session = &account->session();
+			layout->add(
+				object_ptr<AccountCard>(
+					layout,
+					session,
+					active == session,
+					[=](bool enabled) {
+						if (const auto relay = Controller::TryGet(session)) {
+							relay->setAccountEnabled(enabled);
+						}
+						base::call_delayed(crl::time(0), this, [=] {
+							showOverview();
+						});
+					},
+					[=] {
+						base::call_delayed(crl::time(0), this, [=] {
+							showRules(session);
+						});
+					}),
+				style::margins(10, 0, 10, 8));
+		}
+		AddSkip(layout, 8);
+		_inner = _scroll->setOwnedWidget(std::move(owned));
+		_inner->resizeToWidth(std::max(width(), 1));
+		_summary->update();
+		resizeToWidth(width());
+		updateControls();
+	}
+
+	void showRules(Main::Session *session) {
+		if (!session) {
+			if (const auto controller = _window->sessionController()) {
+				session = &controller->session();
+			}
+		}
+		if (!session) {
+			return;
+		}
+		_rulesTab = true;
+		_editSession = session;
+		_header->setRulesTab(true);
+		auto fields = RuleFields();
+		if (const auto relay = Controller::TryGet(session)) {
+			const auto rules = relay->rules();
+			if (!rules.empty()) {
+				fields = rules.front();
+			}
+		}
+		_enabled = fields.enabled;
+		auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
+		const auto layout = owned.data();
+		layout->add(
+			object_ptr<Ui::FlatLabel>(
+				layout,
+				rpl::single(
+					u"正在编辑："_q
+					+ session->user()->name()
+					+ (AccountRemark(session->userId()).isEmpty()
+						? QString()
+						: (u" ["_q + AccountRemark(session->userId()) + u"]"_q))),
+				st::defaultFlatLabel),
+			style::margins(12, 10, 12, 4));
+		const auto toggle = layout->add(
+			object_ptr<EnableSwitch>(layout, _enabled),
+			style::margins(12, 0, 12, 8));
+		toggle->setClickedCallback([=] {
+			_enabled = !_enabled;
+			toggle->setEnabledState(_enabled);
+			base::call_delayed(crl::time(0), this, [=] {
+				requestSave(false);
+			});
+		});
+		FillEditor(
+			layout,
+			_window,
+			session,
+			std::move(fields),
+			&_enabled,
+			nullptr,
+			nullptr,
+			[=] {
+				base::call_delayed(crl::time(0), this, [=] {
+					showRules(session);
+				});
+			},
+			[=](Fn<void(bool)> callback) { _save = std::move(callback); });
+		AddSkip(layout);
+		_inner = _scroll->setOwnedWidget(std::move(owned));
+		_inner->resizeToWidth(std::max(width(), 1));
+		updateControls();
+	}
+
+	const not_null<Window::Controller*> _window;
+	ManageHeader *_header = nullptr;
+	Ui::RpWidget *_summary = nullptr;
 	Ui::ScrollArea *_scroll = nullptr;
 	Ui::VerticalLayout *_inner = nullptr;
-	PanelHeader *_header = nullptr;
+	Main::Session *_editSession = nullptr;
 	Fn<void(bool quiet)> _save;
-	std::uint64_t _ruleId = 0;
+	bool _rulesTab = false;
 	bool _enabled = false;
-	bool _creating = false;
-	bool _pause = false;
-	bool _inSave = false;
-	bool _rebuildQueued = false;
 
 };
 
-QPointer<RelaySidePanel> &OpenedRelayPanel() {
-	static auto panel = QPointer<RelaySidePanel>();
+QPointer<RelayManagePanel> &OpenedRelayPanel() {
+	static auto panel = QPointer<RelayManagePanel>();
 	return panel;
 }
 
-RelaySidePanel::RelaySidePanel(
-	QWidget *parent,
-	not_null<Window::SessionController*> controller)
-: RpWidget(parent)
-, _controller(controller)
-, _scroll(Ui::CreateChild<Ui::ScrollArea>(this, st::defaultScrollArea)) {
-	UsePanelBackground(this);
-	UsePanelBackground(_scroll);
-	UsePanelBackground(_scroll->viewport());
-	if (const auto relay = Controller::TryGet(&controller->session())) {
-		const auto rules = relay->rules();
-		if (!rules.empty()) {
-			_ruleId = rules.front().id;
-		}
-		relay->structureChanges() | rpl::on_next([=] {
-			if (_pause) {
-				return;
-			}
-			crl::on_main(this, [=] { rebuild(); });
-		}, lifetime());
-	}
-	rebuild();
-}
-
-void RelaySidePanel::paintEvent(QPaintEvent *e) {
-	QPainter(this).fillRect(e->rect(), PanelBackground());
-}
-
-void RelaySidePanel::resizeEvent(QResizeEvent *e) {
-	const auto headerHeight = _header ? _header->height() : 0;
-	if (_header) {
-		_header->setGeometry(
-			st::boxRowPadding.left(),
-			st::boxLittleSkip,
-			std::max(width() - st::boxRowPadding.left() - st::boxRowPadding.right(), 1),
-			_header->height());
-	}
-	_scroll->setGeometry(0, headerHeight + st::boxLittleSkip * 2, width(), std::max(height() - headerHeight - st::boxLittleSkip * 2, 1));
-	if (_inner) {
-		_inner->resizeToWidth(std::max(width(), 1));
-	}
-	RpWidget::resizeEvent(e);
-}
-
-void RelaySidePanel::requestSave(bool quiet) {
-	if (_inSave) {
-		return;
-	}
-	_inSave = true;
-	const auto save = _save;
-	if (save) {
-		save(quiet);
-	}
-	_inSave = false;
-}
-
-void RelaySidePanel::scheduleRebuild() {
-	// WHY: rebuilding here deletes the save button while its click is still
-	// on the stack, and that crashes when a backfill update is in flight.
-	if (_rebuildQueued) {
-		return;
-	}
-	_rebuildQueued = true;
-	base::call_delayed(crl::time(0), this, [=] {
-		_rebuildQueued = false;
-		_pause = false;
-		_creating = false;
-		if (const auto current = Controller::TryGet(&_controller->session())) {
-			for (const auto &rule : current->rules()) {
-				_ruleId = std::max(_ruleId, rule.id);
-			}
-		}
-		rebuild();
-	});
-}
-
-void RelaySidePanel::closePanel() {
-	_controller->widget()->showRightColumn(nullptr);
-}
-
-void RelaySidePanel::rebuild() {
-	const auto relay = Controller::TryGet(&_controller->session());
-	auto fields = RuleFields();
-	if (relay && !_creating) {
-		const auto rules = relay->rules();
-		for (const auto &rule : rules) {
-			if (!_ruleId || rule.id == _ruleId) {
-				fields = rule;
-				_ruleId = rule.id;
-				break;
-			}
-		}
-	}
-	_enabled = fields.enabled;
-	if (!_header) {
-		_header = Ui::CreateChild<PanelHeader>(this, _enabled, [=](bool enabled) {
-			_enabled = enabled;
-			if (_header) {
-				_header->setEnabledState(enabled);
-			}
-			requestSave(false);
-		});
-		_header->show();
-	} else {
-		_header->setEnabledState(_enabled);
-	}
-	auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
-	const auto layout = owned.data();
-	AddSkip(layout);
-	if (relay && !_creating) {
-		const auto rules = relay->rules();
-		if (rules.size() > 1) {
-			for (const auto &rule : rules) {
-				const auto id = rule.id;
-				AddButtonWithIcon(
-					layout,
-					rpl::single(RuleTitle(rule)),
-					st::settingsButton,
-					{ &st::menuIconForward }
-				)->setClickedCallback([=] {
-					_ruleId = id;
-					_creating = false;
-					crl::on_main(this, [=] { rebuild(); });
-				});
-			}
-		}
-	}
-	FillEditor(
-		layout,
-		_controller,
-		std::move(fields),
-		&_enabled,
-		[=] { _pause = true; },
-		[=] {
-			_pause = false;
-			if (const auto current = Controller::TryGet(&_controller->session())) {
-				for (const auto &rule : current->rules()) {
-					if (rule.id == _ruleId) {
-						_enabled = rule.enabled;
-						break;
-					}
-				}
-			}
-			if (_header) {
-				_header->setEnabledState(_enabled);
-			}
-		},
-		[=] { scheduleRebuild(); },
-		[=](Fn<void(bool)> callback) { _save = std::move(callback); });
-	AddSkip(layout);
-	_inner = _scroll->setOwnedWidget(std::move(owned));
-	_inner->resizeToWidth(std::max(width(), st::columnMinimalWidthThird));
-	if (_header) {
-		_header->resizeToWidth(std::max(
-			width() - st::boxRowPadding.left() - st::boxRowPadding.right(),
-			1));
-	}
-}
 
 const auto kMeta = BuildHelper({
 	.id = AyuUserRelay::Id(),
@@ -1785,15 +2102,31 @@ void AyuUserRelay::setupContent() {
 	Ui::ResizeFitChild(this, _content);
 }
 
+
+void SaveAyuUserRelayPanel() {
+	if (const auto panel = OpenedRelayPanel().data()) {
+		panel->requestSave(true);
+	}
+}
+
 void SaveAndCloseAyuUserRelayPanel() {
-	const auto panel = OpenedRelayPanel().data();
-	if (!panel) {
+	SaveAyuUserRelayPanel();
+	if (const auto panel = OpenedRelayPanel().data()) {
+		panel->closePanel();
+	}
+}
+
+void ToggleAyuUserRelayPanel(not_null<Window::SessionController*> controller) {
+	if (OpenedRelayPanel()) {
+		SaveAyuUserRelayPanel();
+		controller->widget()->showRightColumn(nullptr);
 		return;
 	}
-	panel->requestSave(true);
-	if (const auto still = OpenedRelayPanel().data()) {
-		still->closePanel();
-	}
+	OpenAyuUserRelayPanel(controller);
+}
+
+bool AyuUserRelayPanelOpen() {
+	return OpenedRelayPanel() != nullptr;
 }
 
 void OpenAyuUserRelayPanel(not_null<Window::SessionController*> controller) {
@@ -1802,26 +2135,7 @@ void OpenAyuUserRelayPanel(not_null<Window::SessionController*> controller) {
 		return;
 	}
 	const auto window = controller->widget();
-	const auto panelWidth = st::columnMinimalWidthThird;
-	const auto fits = window->width() + window->maximalExtendBy()
-		>= st::windowMinWidth + panelWidth;
-	if (!fits) {
-		controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-			auto fields = RuleFields();
-			if (const auto relay = UserRelay::Controller::TryGet(
-					&controller->session())) {
-				const auto rules = relay->rules();
-				if (!rules.empty()) {
-					fields = rules.front();
-				}
-			}
-			EditRuleBox(box, controller, std::move(fields));
-		}));
-		controller->showToast(u"窗口太窄，改在弹窗里编辑。拉宽窗口后再打开右侧栏。"_q);
-		return;
-	}
-	auto panel = object_ptr<RelaySidePanel>(window, controller);
-	panel->setFixedWidth(panelWidth);
+	auto panel = object_ptr<RelayManagePanel>(window, &controller->window());
 	OpenedRelayPanel() = panel.data();
 	window->showRightColumn(std::move(panel));
 }
