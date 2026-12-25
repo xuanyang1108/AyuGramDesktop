@@ -42,7 +42,12 @@ public:
 	[[nodiscard]] const std::vector<ResultRow> &results() const {
 		return _results;
 	}
+	[[nodiscard]] const std::vector<CollectionRecord> &records() const {
+		return _records;
+	}
+	[[nodiscard]] std::vector<ResultRow> resultsForRun(int runId) const;
 	void clearResults();
+	void deleteRecord(int runId);
 
 	[[nodiscard]] const Progress &progress() const {
 		return _progress;
@@ -63,7 +68,7 @@ public:
 
 	void setKeepChatVisible(bool keep);
 	void rememberWindow(not_null<Window::SessionController*> controller);
-	void backfillAdmins();
+	void backfillAdmins(int runId = 0);
 	void start(
 		not_null<Window::SessionController*> controller,
 		const QString &keywords);
@@ -143,9 +148,26 @@ private:
 	void handleApiFail(const QString &type, Phase retry);
 	[[nodiscard]] int randomDelay(int minSeconds, int maxSeconds) const;
 	void rebuildLinkIndex();
+	void persist();
+	void recountRecords();
+	void finishCurrentRecord(const QString &status);
+	void noteBotKeywordDone();
+	void noteSearchStageDone();
+	[[nodiscard]] CollectionRecord *currentRecord();
+	void countRunItems(
+		const QString &bot,
+		const QString &keyword,
+		int &groups,
+		int &channels) const;
 
 	Settings _settings;
+	std::vector<CollectionRecord> _records;
 	std::vector<ResultRow> _results;
+	int _nextRunId = 0;
+	int _currentRunId = 0;
+	int _countRunId = 0;
+	bool _searchStageLogged = false;
+	std::vector<QString> _finishedBots;
 	QSet<QString> _links;
 	int _nextId = 0;
 	Progress _progress;

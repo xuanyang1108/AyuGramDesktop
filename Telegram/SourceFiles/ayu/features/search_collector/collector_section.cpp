@@ -22,6 +22,7 @@
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QTextCursor>
@@ -34,6 +35,7 @@
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
+#include <QtWidgets/QMenu>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QProgressBar>
 #include <QtWidgets/QPushButton>
@@ -50,7 +52,7 @@ namespace {
 class Panel;
 QPointer<Panel> ShownPanel;
 
-constexpr auto kPageSize = 10;
+constexpr auto kPageSize = 16;
 
 [[nodiscard]] QString PanelStyle() {
 	return QString::fromLatin1(
@@ -66,6 +68,7 @@ constexpr auto kPageSize = 10;
 		"QPushButton#primary:disabled { background: #9bb5a8; }"
 		"QPushButton#ghost { background: #ffffff; color: #2e7d5a; border: 1px solid #d6e0da; border-radius: 8px; padding: 8px 12px; }"
 		"QPushButton#danger { background: #ffffff; color: #b42318; border: 1px solid #e7c1bc; border-radius: 8px; padding: 8px 12px; }"
+		"QPushButton#rowExport { background: #1f6e43; color: white; border: none; border-radius: 6px; padding: 2px 8px; font-weight: 600; }"
 		"QPlainTextEdit, QLineEdit, QSpinBox, QComboBox { background: white; border: 1px solid #d6e0da; border-radius: 8px; padding: 4px; color: #1c3328; }"
 		"QCheckBox { color: #1c3328; spacing: 6px; }"
 		"QTableWidget { background: white; border: 1px solid #d6e0da; gridline-color: #e6eee8; }"
@@ -162,7 +165,10 @@ private:
 	void refillTable();
 	void refillAccounts();
 	void refillBotChecks();
-	[[nodiscard]] std::vector<ResultRow> filtered() const;
+	[[nodiscard]] std::vector<CollectionRecord> filteredRecords() const;
+	[[nodiscard]] int selectedRunId() const;
+	void exportRows(const std::vector<ResultRow> &rows, bool asXlsx, const QString &keyword);
+	void showRecordMenu(const QPoint &pos);
 
 	const Window::Column _column;
 	int _tab = 0;
@@ -185,9 +191,6 @@ private:
 	QLabel *_botStates = nullptr;
 	QTableWidget *_table = nullptr;
 	QLineEdit *_filterText = nullptr;
-	QComboBox *_filterBot = nullptr;
-	QComboBox *_filterKeyword = nullptr;
-	QComboBox *_filterType = nullptr;
 	QLabel *_pageLabel = nullptr;
 	QWidget *_accountHost = nullptr;
 	QVBoxLayout *_accountLayout = nullptr;
@@ -557,78 +560,162 @@ QWidget *Panel::buildProgress() {
 	return page;
 }
 
-std::vector<ResultRow> Panel::filtered() const {
-	auto rows = std::vector<ResultRow>();
+std::vector<CollectionRecord> Panel::filteredRecords() const {
+	auto records = std::vector<CollectionRecord>();
 	const auto text = _filterText
 		? _filterText->text().trimmed().toLower()
 		: QString();
-	const auto bot = _filterBot ? _filterBot->currentData().toString() : QString();
-	const auto keyword = _filterKeyword
-		? _filterKeyword->currentData().toString()
-		: QString();
-	const auto type = _filterType ? _filterType->currentData().toInt() : -1;
-	for (const auto &row : Service::Instance().results()) {
-		if (!bot.isEmpty() && row.bot.compare(bot, Qt::CaseInsensitive) != 0) {
-			continue;
-		}
-		if (!keyword.isEmpty() && row.keyword != keyword) {
-			continue;
-		}
-		if (type == -2 && row.remark != u"广告"_q) {
-			continue;
-		}
-		if (type == -3 && row.remark == u"广告"_q) {
-			continue;
-		}
-		if (type >= 0 && int(row.type) != type) {
-			continue;
-		}
+	const auto &all = Service::Instance().records();
+	for (auto i = int(all.size()) - 1; i >= 0; --i) {
+		const auto &record = all[i];
 		if (!text.isEmpty()
-			&& !row.name.toLower().contains(text)
-			&& !row.link.toLower().contains(text)) {
+			&& !record.keywords.toLower().contains(text)
+			&& !record.bots.toLower().contains(text)) {
 			continue;
 		}
-		rows.push_back(row);
+		records.push_back(record);
 	}
-	return rows;
+	return records;
+}
+
+int Panel::selectedRunId() const {
+	if (_table && _table->currentRow() >= 0) {
+		if (const auto item = _table->item(_table->currentRow(), 0)) {
+			return item->data(Qt::UserRole).toInt();
+		}
+	}
+	const auto records = filteredRecords();
+	return records.empty() ? 0 : records.front().id;
+}
+
+void Panel::exportRows(
+		const std::vector<ResultRow> &rows,
+		bool asXlsx,
+		const QString &keyword) {
+	const auto stamp = QDateTime::currentDateTime().toString(
+		u"yyyyMMdd_HHmmss"_q);
+	auto safe = keyword;
+	safe.replace(u'/', u'_');
+	safe.replace(u'\\', u'_');
+	safe.replace(u':', u'_');
+	const auto name = u"搜索采集_"_q
+		+ stamp
+		+ (safe.isEmpty() ? QString() : (u"_"_q + safe))
+		+ (asXlsx ? u".xlsx"_q : u".csv"_q);
+	FileDialog::GetWritePath(
+		this,
+		asXlsx ? u"导出 Excel"_q : u"导出 CSV"_q,
+		asXlsx ? u"Excel (*.xlsx)"_q : u"CSV (*.csv)"_q,
+		name,
+		[=](QString &&path) {
+			if (path.isEmpty()) {
+				return;
+			}
+			const auto bytes = asXlsx ? BuildXlsx(rows) : BuildCsv(rows);
+			if (!WriteExportFile(path, bytes)) {
+				return;
+			}
+		});
+}
+
+void Panel::showRecordMenu(const QPoint &pos) {
+	if (!_table) {
+		return;
+	}
+	const auto row = _table->rowAt(pos.y());
+	if (row < 0) {
+		return;
+	}
+	_table->selectRow(row);
+	const auto runId = selectedRunId();
+	if (!runId) {
+		return;
+	}
+	auto menu = QMenu(this);
+	menu.addAction(u"导出 Excel"_q, this, [=] {
+		exportRows(
+			Service::Instance().resultsForRun(runId),
+			true,
+			QString());
+	});
+	menu.addAction(u"导出 CSV"_q, this, [=] {
+		exportRows(
+			Service::Instance().resultsForRun(runId),
+			false,
+			QString());
+	});
+	menu.addAction(u"删除该记录"_q, this, [=] {
+		Service::Instance().deleteRecord(runId);
+	});
+	menu.exec(_table->viewport()->mapToGlobal(pos));
 }
 
 void Panel::refillTable() {
 	if (!_table) {
 		return;
 	}
-	const auto rows = filtered();
-	const auto pages = std::max(1, (int(rows.size()) + kPageSize - 1) / kPageSize);
+	const auto selected = (_table->currentRow() >= 0 && _table->item(_table->currentRow(), 0))
+		? _table->item(_table->currentRow(), 0)->data(Qt::UserRole).toInt()
+		: 0;
+	const auto records = filteredRecords();
+	const auto pages = std::max(
+		1,
+		(int(records.size()) + kPageSize - 1) / kPageSize);
 	_resultPage = std::clamp(_resultPage, 0, pages - 1);
 	_table->setRowCount(0);
 	const auto begin = _resultPage * kPageSize;
-	const auto end = std::min(int(rows.size()), begin + kPageSize);
+	const auto end = std::min(int(records.size()), begin + kPageSize);
 	for (auto i = begin; i < end; ++i) {
-		const auto &row = rows[i];
+		const auto &record = records[i];
 		const auto index = _table->rowCount();
 		_table->insertRow(index);
-		const auto cells = QStringList{
-			QString::number(row.id),
-			u"@"_q + row.bot,
-			row.keyword,
-			row.name,
-			row.link,
-			row.members,
-			CategoryLabel(row.type),
-			row.remark,
-			row.admins,
-			row.adminBots,
-			row.time,
-		};
-		for (auto column = 0; column < cells.size(); ++column) {
-			_table->setItem(index, column, new QTableWidgetItem(cells[column]));
+		_table->setRowHeight(index, st::collectRecordRowHeight);
+		const auto when = QDateTime::fromSecsSinceEpoch(record.startedAt)
+			.toLocalTime()
+			.toString(u"MM-dd HH:mm"_q);
+		const auto time = new QTableWidgetItem(when);
+		time->setData(Qt::UserRole, record.id);
+		time->setToolTip(record.status);
+		_table->setItem(index, 0, time);
+		const auto keywords = new QTableWidgetItem(record.keywords);
+		keywords->setToolTip(record.keywords);
+		_table->setItem(index, 1, keywords);
+		const auto bots = new QTableWidgetItem(record.bots);
+		bots->setToolTip(record.bots);
+		_table->setItem(index, 2, bots);
+		const auto groups = new QTableWidgetItem(
+			QString::number(record.groupCount));
+		groups->setTextAlignment(Qt::AlignCenter);
+		_table->setItem(index, 3, groups);
+		const auto channels = new QTableWidgetItem(
+			QString::number(record.channelCount));
+		channels->setTextAlignment(Qt::AlignCenter);
+		_table->setItem(index, 4, channels);
+		const auto host = new QWidget(_table);
+		const auto rowLayout = new QHBoxLayout(host);
+		rowLayout->setContentsMargins(4, 4, 4, 4);
+		const auto exportButton = new QPushButton(u"导出"_q, host);
+		exportButton->setObjectName(u"rowExport"_q);
+		exportButton->setFixedHeight(st::collectRecordExportHeight);
+		const auto runId = record.id;
+		const auto keyword = record.keywords.section(u'、', 0, 0);
+		exportButton->connect(exportButton, &QPushButton::clicked, this, [=](bool) {
+			exportRows(
+				Service::Instance().resultsForRun(runId),
+				true,
+				keyword);
+		});
+		rowLayout->addWidget(exportButton);
+		_table->setCellWidget(index, 5, host);
+		if (record.id == selected) {
+			_table->selectRow(index);
 		}
 	}
 	if (_pageLabel) {
-		_pageLabel->setText(u"%1 / %2 · 共 %3 条"_q
+		_pageLabel->setText(u"%1 / %2 · 共 %3 条记录"_q
 			.arg(_resultPage + 1)
 			.arg(pages)
-			.arg(rows.size()));
+			.arg(records.size()));
 	}
 }
 
@@ -639,122 +726,56 @@ QWidget *Panel::buildResults() {
 	layout->setSpacing(8);
 	const auto filters = new QHBoxLayout();
 	_filterText = new QLineEdit(page);
-	_filterText->setPlaceholderText(u"筛选名称 / 链接"_q);
-	_filterBot = new QComboBox(page);
-	_filterKeyword = new QComboBox(page);
-	_filterType = new QComboBox(page);
-	_filterType->addItem(u"类型：全部"_q, -1);
-	for (const auto category : AllCategories()) {
-		_filterType->addItem(CategoryLabel(category), int(category));
-	}
-	_filterType->addItem(u"仅广告"_q, -2);
-	_filterType->addItem(u"不含广告"_q, -3);
-	const auto changed = [=] {
+	_filterText->setPlaceholderText(u"搜索关键词或来源..."_q);
+	_filterText->setMinimumWidth(0);
+	QObject::connect(_filterText, &QLineEdit::textChanged, this, [=](const QString &) {
 		_resultPage = 0;
 		_tableStamp = -1;
 		refillTable();
-	};
-	QObject::connect(_filterText, &QLineEdit::textChanged, this, [=](const QString &) {
-		changed();
 	});
-	QObject::connect(
-		_filterBot,
-		qOverload<int>(&QComboBox::currentIndexChanged),
-		this,
-		[=](int) { changed(); });
-	QObject::connect(
-		_filterKeyword,
-		qOverload<int>(&QComboBox::currentIndexChanged),
-		this,
-		[=](int) { changed(); });
-	QObject::connect(
-		_filterType,
-		qOverload<int>(&QComboBox::currentIndexChanged),
-		this,
-		[=](int) { changed(); });
-	_filterText->setPlaceholderText(u"搜索名称或链接..."_q);
-	_filterText->setMinimumWidth(0);
 	filters->addWidget(_filterText, 1);
 	layout->addLayout(filters);
-	const auto filterChoices = new QHBoxLayout();
-	filterChoices->addWidget(_filterBot, 1);
-	filterChoices->addWidget(_filterKeyword, 1);
-	filterChoices->addWidget(_filterType, 1);
-	layout->addLayout(filterChoices);
 
-	const auto actions = new QGridLayout();
-	const auto backfill = new QPushButton(u"补采管理员/机器人"_q, page);
-	backfill->setObjectName(u"ghost"_q);
-	backfill->connect(backfill, &QPushButton::clicked, this, [=](bool) {
-		Service::Instance().backfillAdmins();
-		showTab(1);
-	});
-	const auto excel = new QPushButton(u"导出 Excel"_q, page);
+	const auto actions = new QHBoxLayout();
+	const auto excel = new QPushButton(u"导出全部 Excel"_q, page);
 	excel->setObjectName(u"primary"_q);
-	const auto csv = new QPushButton(u"导出 CSV"_q, page);
-	csv->setObjectName(u"ghost"_q);
-	const auto saveAs = [=](bool asXlsx) {
-		const auto rows = filtered();
-		const auto stamp = QDateTime::currentDateTime().toString(u"yyyyMMdd_HHmmss"_q);
-		const auto name = u"搜索采集_"_q + stamp + (asXlsx ? u".xlsx"_q : u".csv"_q);
-		FileDialog::GetWritePath(
-			this,
-			asXlsx ? u"导出 Excel"_q : u"导出 CSV"_q,
-			asXlsx ? u"Excel (*.xlsx)"_q : u"CSV (*.csv)"_q,
-			name,
-			[=](QString &&path) {
-				if (path.isEmpty()) {
-					return;
-				}
-				const auto bytes = asXlsx ? BuildXlsx(rows) : BuildCsv(rows);
-				if (!WriteExportFile(path, bytes)) {
-					return;
-				}
-			});
-	};
-	excel->connect(excel, &QPushButton::clicked, this, [=](bool) { saveAs(true); });
-	csv->connect(csv, &QPushButton::clicked, this, [=](bool) { saveAs(false); });
-	const auto clear = new QPushButton(u"清空结果"_q, page);
+	excel->connect(excel, &QPushButton::clicked, this, [=](bool) {
+		exportRows(Service::Instance().results(), true, QString());
+	});
+	const auto clear = new QPushButton(u"清空记录"_q, page);
 	clear->setObjectName(u"danger"_q);
 	clear->connect(clear, &QPushButton::clicked, this, [=](bool) {
 		Service::Instance().clearResults();
 	});
-	for (const auto button : { backfill, excel, csv, clear }) {
-		button->setMinimumWidth(button->sizeHint().width());
-		button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-	}
-	actions->addWidget(backfill, 0, 0);
-	actions->addWidget(excel, 0, 1);
-	actions->addWidget(csv, 1, 0);
-	actions->addWidget(clear, 1, 1);
+	actions->addWidget(excel, 1);
+	actions->addWidget(clear, 1);
 	layout->addLayout(actions);
 
 	_table = new QTableWidget(page);
-	_table->setColumnCount(11);
+	_table->setColumnCount(6);
 	_table->setHorizontalHeaderLabels({
-		u"#"_q,
-		u"来源"_q,
+		u"时间"_q,
 		u"关键词"_q,
-		u"名称"_q,
-		u"链接"_q,
-		u"人数"_q,
-		u"类型"_q,
-		u"备注"_q,
-		u"群管理员"_q,
-		u"管理机器人"_q,
-		u"采集时间"_q,
+		u"来源"_q,
+		u"群"_q,
+		u"频道"_q,
+		u"导出"_q,
 	});
 	_table->horizontalHeader()->setStretchLastSection(false);
-	_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-	_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-	_table->setColumnWidth(0, st::collectTableIndexWidth);
-	_table->setColumnWidth(1, st::collectTableSourceWidth);
-	_table->setColumnWidth(2, st::collectTableKeywordWidth);
-	_table->setColumnWidth(4, st::collectTableLinkWidth);
-	_table->setColumnWidth(5, st::collectTableMembersWidth);
-	_table->setColumnWidth(6, st::collectTableTypeWidth);
-	_table->setColumnWidth(7, st::collectTableRemarkWidth);
-	_table->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+	_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+	_table->setColumnWidth(0, st::collectRecordTimeWidth);
+	_table->setColumnWidth(2, st::collectRecordSourceWidth);
+	_table->setColumnWidth(3, st::collectRecordGroupWidth);
+	_table->setColumnWidth(4, st::collectRecordChannelWidth);
+	_table->setColumnWidth(5, st::collectRecordExportWidth);
+	_table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	_table->setContextMenuPolicy(Qt::CustomContextMenu);
+	_table->connect(
+		_table,
+		&QTableWidget::customContextMenuRequested,
+		this,
+		[=](const QPoint &pos) { showRecordMenu(pos); });
 	_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
 	_table->setSelectionBehavior(QAbstractItemView::SelectRows);
 	_table->verticalHeader()->setVisible(false);
@@ -1212,6 +1233,9 @@ void Panel::refresh() {
 		_headline->setText(progress.headline.isEmpty()
 			? u"等待开始"_q
 			: progress.headline);
+		_headline->setStyleSheet(progress.completed
+			? u"color: #1f6e43; font-weight: 700;"_q
+			: QString());
 	}
 	if (_detail) {
 		_detail->setText(progress.detail);
@@ -1220,9 +1244,17 @@ void Panel::refresh() {
 		_accountLine->setText(progress.accountLine);
 	}
 	if (_bar) {
-		const auto cap = std::max(1, progress.maxPages);
-		_bar->setMaximum(cap);
-		_bar->setValue(std::clamp(progress.page, 0, cap));
+		if (progress.completed) {
+			_bar->setMaximum(100);
+			_bar->setValue(100);
+			_bar->setStyleSheet(
+				u"QProgressBar::chunk { background: #1f6e43; }"_q);
+		} else {
+			const auto cap = std::max(1, progress.maxPages);
+			_bar->setMaximum(cap);
+			_bar->setValue(std::clamp(progress.page, 0, cap));
+			_bar->setStyleSheet(QString());
+		}
 	}
 	if (_collected) {
 		_collected->setText(QString::number(progress.collected));
@@ -1251,46 +1283,27 @@ void Panel::refresh() {
 	if (_botStates) {
 		auto lines = QStringList();
 		for (const auto &bot : progress.bots) {
-			lines.push_back(u"%1 @%2 · %3"_q
-				.arg(bot.state)
-				.arg(bot.username)
-				.arg(bot.detail));
+			if (bot.state == u"✅"_q) {
+				lines.push_back(u"✅ @%1 · %2"_q
+					.arg(bot.username)
+					.arg(bot.detail));
+			} else {
+				lines.push_back(u"%1 @%2 · %3"_q
+					.arg(bot.state)
+					.arg(bot.username)
+					.arg(bot.detail));
+			}
 		}
 		_botStates->setText(lines.isEmpty()
 			? u"还没有开始"_q
 			: lines.join(u'\n'));
 	}
-	auto stamp = int(Service::Instance().results().size());
-	for (const auto &row : Service::Instance().results()) {
-		stamp += row.admins.size() + row.adminBots.size();
+	auto stamp = int(Service::Instance().records().size())
+		+ int(Service::Instance().results().size());
+	for (const auto &record : Service::Instance().records()) {
+		stamp += record.groupCount + record.channelCount + record.status.size();
 	}
-	if (_filterBot && _filterKeyword && stamp != _tableStamp) {
-		const auto bots = _filterBot->currentData().toString();
-		const auto keyword = _filterKeyword->currentData().toString();
-		_filterBot->blockSignals(true);
-		_filterKeyword->blockSignals(true);
-		_filterBot->clear();
-		_filterKeyword->clear();
-		_filterBot->addItem(u"来源：全部"_q, QString());
-		_filterKeyword->addItem(u"关键词：全部"_q, QString());
-		auto seenBots = QSet<QString>();
-		auto seenKeywords = QSet<QString>();
-		for (const auto &row : Service::Instance().results()) {
-			if (!seenBots.contains(row.bot.toLower())) {
-				seenBots.insert(row.bot.toLower());
-				_filterBot->addItem(u"@"_q + row.bot, row.bot);
-			}
-			if (!row.keyword.isEmpty() && !seenKeywords.contains(row.keyword)) {
-				seenKeywords.insert(row.keyword);
-				_filterKeyword->addItem(row.keyword, row.keyword);
-			}
-		}
-		const auto botIndex = _filterBot->findData(bots);
-		const auto keywordIndex = _filterKeyword->findData(keyword);
-		_filterBot->setCurrentIndex(std::max(0, botIndex));
-		_filterKeyword->setCurrentIndex(std::max(0, keywordIndex));
-		_filterBot->blockSignals(false);
-		_filterKeyword->blockSignals(false);
+	if (_table && stamp != _tableStamp) {
 		_tableStamp = stamp;
 		refillTable();
 	}

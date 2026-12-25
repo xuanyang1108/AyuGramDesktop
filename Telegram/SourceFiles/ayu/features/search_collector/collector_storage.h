@@ -13,7 +13,12 @@ namespace Ayu::SearchCollect {
 [[nodiscard]] QString StorageDir();
 [[nodiscard]] Settings LoadSettings();
 void SaveSettings(const Settings &settings);
-[[nodiscard]] std::vector<ResultRow> LoadResults();
-void SaveResults(const std::vector<ResultRow> &results);
+struct SavedCollector {
+	std::vector<CollectionRecord> records;
+	std::vector<ResultRow> items;
+};
+
+[[nodiscard]] SavedCollector LoadCollector();
+void SaveCollector(const SavedCollector &saved);
 
 } // namespace Ayu::SearchCollect

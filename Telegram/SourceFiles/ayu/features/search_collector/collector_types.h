@@ -83,8 +83,21 @@ struct Settings {
 	NotifySettings notify;
 };
 
+struct CollectionRecord {
+	int id = 0;
+	qint64 startedAt = 0;
+	qint64 finishedAt = 0;
+	QString keywords;
+	QString bots;
+	QString status;
+	int groupCount = 0;
+	int channelCount = 0;
+	int totalCount = 0;
+};
+
 struct ResultRow {
 	int id = 0;
+	int runId = 0;
 	QString bot;
 	QString keyword;
 	QString name;
@@ -108,6 +121,7 @@ struct BotStatus {
 struct Progress {
 	bool running = false;
 	bool paused = false;
+	bool completed = false;
 	bool waitingAccounts = false;
 	QString headline;
 	QString detail;

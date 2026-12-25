@@ -9,8 +9,10 @@
 #include "ayu/libs/json.hpp"
 #include "ayu/libs/json_ext.hpp"
 
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QStringList>
 
 namespace Ayu::SearchCollect {
 namespace {
@@ -226,9 +228,46 @@ void SaveSettings(const Settings &settings) {
 	WriteJson(ConfigPath(), json);
 }
 
-std::vector<ResultRow> LoadResults() {
-	auto result = std::vector<ResultRow>();
+void RecountRecord(
+		CollectionRecord &record,
+		const std::vector<ResultRow> &items) {
+	record.groupCount = 0;
+	record.channelCount = 0;
+	record.totalCount = 0;
+	for (const auto &row : items) {
+		if (row.runId != record.id) {
+			continue;
+		}
+		++record.totalCount;
+		if (row.type == Category::Group) {
+			++record.groupCount;
+		} else if (row.type == Category::Channel) {
+			++record.channelCount;
+		}
+	}
+}
+
+SavedCollector LoadCollector() {
+	auto result = SavedCollector();
 	const auto json = ReadJson(ResultsPath());
+	if (json.contains("records") && json["records"].is_array()) {
+		for (const auto &item : json["records"]) {
+			if (!item.is_object()) {
+				continue;
+			}
+			auto record = CollectionRecord();
+			record.id = item.value("id", 0);
+			record.startedAt = item.value("startedAt", qint64(0));
+			record.finishedAt = item.value("finishedAt", qint64(0));
+			record.keywords = QString::fromStdString(
+				item.value("keywords", std::string()));
+			record.bots = QString::fromStdString(
+				item.value("bots", std::string()));
+			record.status = QString::fromStdString(
+				item.value("status", std::string()));
+			result.records.push_back(std::move(record));
+		}
+	}
 	if (!json.contains("items") || !json["items"].is_array()) {
 		return result;
 	}
@@ -238,6 +277,7 @@ std::vector<ResultRow> LoadResults() {
 		}
 		auto row = ResultRow();
 		row.id = item.value("id", 0);
+		row.runId = item.value("runId", 0);
 		row.bot = QString::fromStdString(item.value("bot", std::string()));
 		row.keyword = QString::fromStdString(
 			item.value("keyword", std::string()));
@@ -256,16 +296,76 @@ std::vector<ResultRow> LoadResults() {
 		const auto type = CategoryFromKey(QString::fromStdString(
 			item.value("type", std::string("channel"))));
 		row.type = type.value_or(Category::Channel);
-		result.push_back(std::move(row));
+		result.items.push_back(std::move(row));
+	}
+	auto legacy = false;
+	for (const auto &row : result.items) {
+		if (row.runId <= 0) {
+			legacy = true;
+			break;
+		}
+	}
+	if (legacy) {
+		auto record = CollectionRecord();
+		record.id = 1;
+		for (const auto &existing : result.records) {
+			record.id = std::max(record.id, existing.id + 1);
+		}
+		auto bots = QStringList();
+		for (auto &row : result.items) {
+			if (row.runId > 0) {
+				continue;
+			}
+			row.runId = record.id;
+			const auto bot = row.bot.startsWith(u'@')
+				? row.bot
+				: (u"@"_q + row.bot);
+			if (!row.bot.isEmpty() && !bots.contains(bot)) {
+				bots.push_back(bot);
+			}
+		}
+		record.keywords = u"历史采集记录"_q;
+		record.bots = bots.join(u", "_q);
+		record.status = u"已完成"_q;
+		record.startedAt = QDateTime::currentSecsSinceEpoch();
+		record.finishedAt = record.startedAt;
+		result.records.push_back(std::move(record));
+	}
+	for (auto &record : result.records) {
+		if (record.status == u"采集中"_q) {
+			record.status = u"已停止"_q;
+			if (!record.finishedAt) {
+				record.finishedAt = QDateTime::currentSecsSinceEpoch();
+			}
+		}
+		RecountRecord(record, result.items);
+	}
+	if (legacy) {
+		SaveCollector(result);
 	}
 	return result;
 }
 
-void SaveResults(const std::vector<ResultRow> &results) {
+void SaveCollector(const SavedCollector &saved) {
+	auto records = Json::array();
+	for (const auto &record : saved.records) {
+		records.push_back({
+			{ "id", record.id },
+			{ "startedAt", record.startedAt },
+			{ "finishedAt", record.finishedAt },
+			{ "keywords", record.keywords.toStdString() },
+			{ "bots", record.bots.toStdString() },
+			{ "status", record.status.toStdString() },
+			{ "groupCount", record.groupCount },
+			{ "channelCount", record.channelCount },
+			{ "totalCount", record.totalCount },
+		});
+	}
 	auto items = Json::array();
-	for (const auto &row : results) {
+	for (const auto &row : saved.items) {
 		items.push_back({
 			{ "id", row.id },
+			{ "runId", row.runId },
 			{ "bot", row.bot.toStdString() },
 			{ "keyword", row.keyword.toStdString() },
 			{ "name", row.name.toStdString() },
@@ -280,6 +380,7 @@ void SaveResults(const std::vector<ResultRow> &results) {
 		});
 	}
 	WriteJson(ResultsPath(), Json{
+		{ "records", std::move(records) },
 		{ "items", std::move(items) },
 	});
 }

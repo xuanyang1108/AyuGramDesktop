@@ -30,8 +30,11 @@
 #include "window/window_session_controller.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QStringList>
 #include <QtCore/QRandomGenerator>
 #include <QtCore/QRegularExpression>
+
+#include <algorithm>
 
 namespace Ayu::SearchCollect {
 namespace {
@@ -201,14 +204,89 @@ Service &Service::Instance() {
 }
 
 Service::Service()
-: _settings(LoadSettings())
-, _results(LoadResults()) {
+: _settings(LoadSettings()) {
+	const auto saved = LoadCollector();
+	_records = saved.records;
+	_results = saved.items;
 	_timer.setCallback([=] { onTimer(); });
 	_quiet.setCallback([=] { onQuiet(); });
 	rebuildLinkIndex();
 	for (const auto &row : _results) {
 		_nextId = std::max(_nextId, row.id);
 	}
+	for (const auto &record : _records) {
+		_nextRunId = std::max(_nextRunId, record.id);
+	}
+}
+
+void Service::persist() {
+	recountRecords();
+	SaveCollector({ _records, _results });
+}
+
+void Service::recountRecords() {
+	for (auto &record : _records) {
+		record.groupCount = 0;
+		record.channelCount = 0;
+		record.totalCount = 0;
+		for (const auto &row : _results) {
+			if (row.runId != record.id) {
+				continue;
+			}
+			++record.totalCount;
+			if (row.type == Category::Group) {
+				++record.groupCount;
+			} else if (row.type == Category::Channel) {
+				++record.channelCount;
+			}
+		}
+	}
+}
+
+CollectionRecord *Service::currentRecord() {
+	for (auto &record : _records) {
+		if (record.id == _currentRunId) {
+			return &record;
+		}
+	}
+	return nullptr;
+}
+
+void Service::finishCurrentRecord(const QString &status) {
+	if (const auto record = currentRecord()) {
+		record->status = status;
+		record->finishedAt = QDateTime::currentSecsSinceEpoch();
+	}
+	_currentRunId = 0;
+}
+
+std::vector<ResultRow> Service::resultsForRun(int runId) const {
+	auto rows = std::vector<ResultRow>();
+	for (const auto &row : _results) {
+		if (row.runId == runId) {
+			rows.push_back(row);
+		}
+	}
+	return rows;
+}
+
+void Service::deleteRecord(int runId) {
+	_results.erase(
+		std::remove_if(_results.begin(), _results.end(), [&](const ResultRow &row) {
+			return row.runId == runId;
+		}),
+		_results.end());
+	_records.erase(
+		std::remove_if(
+			_records.begin(),
+			_records.end(),
+			[&](const CollectionRecord &record) {
+				return record.id == runId;
+			}),
+		_records.end());
+	rebuildLinkIndex();
+	persist();
+	publish();
 }
 
 void Service::saveSettings() {
@@ -227,13 +305,16 @@ void Service::resetSettings() {
 
 void Service::clearResults() {
 	_results.clear();
+	_records.clear();
 	_links.clear();
 	_nextId = 0;
+	_nextRunId = 0;
+	_currentRunId = 0;
 	_progress.collected = 0;
 	_progress.kept = 0;
 	_progress.skippedDupes = 0;
 	_progress.byType = {};
-	SaveResults(_results);
+	persist();
 	publish();
 }
 
@@ -289,11 +370,20 @@ void Service::publish() {
 		auto status = BotStatus();
 		status.username = _bots[i].username;
 		status.title = _bots[i].title;
-		if (i == _botIndex && _running) {
+		const auto finished = ranges::contains(
+			_finishedBots,
+			_bots[i].username);
+		if (finished || (!_running && _progress.completed)) {
+			auto groups = 0;
+			auto channels = 0;
+			countRunItems(_bots[i].username, QString(), groups, channels);
+			status.state = u"✅"_q;
+			status.detail = u"已完成（群 %1 / 频道 %2）"_q
+				.arg(groups)
+				.arg(channels);
+		} else if (i == _botIndex && _running) {
 			status.state = _paused ? u"已暂停"_q : u"进行中"_q;
 			status.detail = _progress.keyword;
-		} else if (i < _botIndex) {
-			status.state = u"已完成"_q;
 		} else {
 			status.state = u"待加入"_q;
 		}
@@ -1216,6 +1306,7 @@ void Service::collectPage(bool fromCategory) {
 		_links.insert(key);
 		auto stored = ResultRow();
 		stored.id = ++_nextId;
+		stored.runId = _currentRunId;
 		stored.bot = _bots[_botIndex].username;
 		stored.keyword = _keywords[_keywordIndex];
 		stored.name = row.name;
@@ -1230,7 +1321,7 @@ void Service::collectPage(bool fromCategory) {
 		++_progress.byType[int(rowCategory)];
 		++added;
 	}
-	SaveResults(_results);
+	persist();
 	log(u"第 %1 页解析 %2 条，新增 %3 条"_q
 		.arg(_page)
 		.arg(rows.size())
@@ -1289,7 +1380,72 @@ void Service::finishCategory() {
 	enter(Phase::ClickCategory);
 }
 
+void Service::countRunItems(
+		const QString &bot,
+		const QString &keyword,
+		int &groups,
+		int &channels) const {
+	groups = 0;
+	channels = 0;
+	for (const auto &row : _results) {
+		if (_countRunId && row.runId != _countRunId) {
+			continue;
+		}
+		if (!bot.isEmpty()
+			&& row.bot.compare(bot, Qt::CaseInsensitive) != 0) {
+			continue;
+		}
+		if (!keyword.isEmpty() && row.keyword != keyword) {
+			continue;
+		}
+		if (row.type == Category::Group) {
+			++groups;
+		} else if (row.type == Category::Channel) {
+			++channels;
+		}
+	}
+}
+
+void Service::noteBotKeywordDone() {
+	if (_botIndex < 0
+		|| _botIndex >= int(_bots.size())
+		|| _keywordIndex < 0
+		|| _keywordIndex >= int(_keywords.size())) {
+		return;
+	}
+	auto groups = 0;
+	auto channels = 0;
+	countRunItems(
+		_bots[_botIndex].username,
+		_keywords[_keywordIndex],
+		groups,
+		channels);
+	log(u"✅ @%1「%2」搜索完成（群 %3 / 频道 %4）"_q
+		.arg(_bots[_botIndex].username)
+		.arg(_keywords[_keywordIndex])
+		.arg(groups)
+		.arg(channels));
+	if (_keywordIndex + 1 >= int(_keywords.size())
+		&& !ranges::contains(_finishedBots, _bots[_botIndex].username)) {
+		_finishedBots.push_back(_bots[_botIndex].username);
+	}
+}
+
+void Service::noteSearchStageDone() {
+	if (_searchStageLogged) {
+		return;
+	}
+	_searchStageLogged = true;
+	auto groups = 0;
+	auto channels = 0;
+	countRunItems(QString(), QString(), groups, channels);
+	log(u"✅ 搜索采集全部完成（共 %1 群 / %2 频道）"_q
+		.arg(groups)
+		.arg(channels));
+}
+
 void Service::finishBotKeyword() {
+	noteBotKeywordDone();
 	dropPeer();
 	_categoryIndex = 0;
 	_page = 0;
@@ -1307,6 +1463,7 @@ void Service::finishBotKeyword() {
 	++_keywordIndex;
 	_botIndex = 0;
 	if (_keywordIndex >= int(_keywords.size())) {
+		noteSearchStageDone();
 		enter(Phase::Finished);
 		return;
 	}
@@ -1342,7 +1499,7 @@ void Service::applyAdmins(
 	}
 	_results[index].admins = humans;
 	_results[index].adminBots = bots;
-	SaveResults(_results);
+	persist();
 	if (!_adminQueue.empty() && _adminQueue.front() == index) {
 		_adminQueue.erase(_adminQueue.begin());
 	}
@@ -1667,9 +1824,12 @@ void Service::handleApiFail(const QString &type, Phase retry) {
 	}
 }
 
-void Service::backfillAdmins() {
+void Service::backfillAdmins(int runId) {
 	_adminQueue.clear();
 	for (auto i = 0; i < int(_results.size()); ++i) {
+		if (runId > 0 && _results[i].runId != runId) {
+			continue;
+		}
 		if (_results[i].type == Category::Group && _results[i].admins.isEmpty()) {
 			_adminQueue.push_back(i);
 		}
@@ -1765,6 +1925,27 @@ void Service::start(
 	_running = true;
 	_paused = false;
 	_adminOnly = false;
+	auto record = CollectionRecord();
+	record.id = ++_nextRunId;
+	record.startedAt = QDateTime::currentSecsSinceEpoch();
+	record.status = u"采集中"_q;
+	auto keywordText = QStringList();
+	for (const auto &keyword : _keywords) {
+		keywordText.push_back(keyword);
+	}
+	record.keywords = keywordText.join(u"、"_q);
+	auto botText = QStringList();
+	for (const auto &bot : _bots) {
+		botText.push_back(u"@"_q + bot.username);
+	}
+	record.bots = botText.join(u", "_q);
+	_records.push_back(std::move(record));
+	_currentRunId = _nextRunId;
+	_countRunId = _nextRunId;
+	_searchStageLogged = false;
+	_finishedBots.clear();
+	_progress.completed = false;
+	persist();
 	_botIndex = 0;
 	_keywordIndex = 0;
 	_categoryIndex = 0;
@@ -1840,7 +2021,8 @@ void Service::stop() {
 	_progress.paused = false;
 	_progress.headline = u"已停止"_q;
 	log(u"已停止"_q);
-	SaveResults(_results);
+	finishCurrentRecord(u"已停止"_q);
+	persist();
 	publish();
 }
 
@@ -1849,13 +2031,35 @@ void Service::finishRun(bool completed) {
 	_paused = false;
 	_adminOnly = false;
 	_progress.running = false;
-	_progress.headline = completed ? u"任务完成"_q : u"已停止"_q;
+	_progress.completed = completed;
+	_progress.headline = completed ? u"✅ 全部采集完成"_q : u"已停止"_q;
+	_progress.detail = completed
+		? (u"用时 "_q + ElapsedText(_startedAt))
+		: QString();
+	if (completed) {
+		noteSearchStageDone();
+		if (_settings.collectAdmins) {
+			auto written = 0;
+			for (const auto &row : _results) {
+				if (row.runId == _countRunId
+					&& row.type == Category::Group
+					&& !row.admins.isEmpty()) {
+					++written;
+				}
+			}
+			log(written
+				? u"✅ 群管理员与管理机器人采集完成（已写入 %1 个群）"_q.arg(written)
+				: u"✅ 群管理员与管理机器人采集完成（无需补采）"_q);
+		}
+		log(u"✅ 全部任务已完成，可前往「③ 结果」导出"_q);
+	}
+	finishCurrentRecord(completed ? u"已完成"_q : u"已停止"_q);
 	const auto elapsed = ElapsedText(_startedAt);
 	log(u"任务完成，采集 %1 条，去重后 %2 条，用时 %3"_q
 		.arg(_progress.collected)
 		.arg(_progress.kept)
 		.arg(elapsed));
-	SaveResults(_results);
+	persist();
 	if (completed) {
 		notice(
 			_settings.notify.onFinished,

@@ -135,6 +135,13 @@ collectTableLinkWidth: 150px;
 collectTableMembersWidth: 58px;
 collectTableTypeWidth: 58px;
 collectTableRemarkWidth: 52px;
+collectRecordTimeWidth: 92px;
+collectRecordSourceWidth: 98px;
+collectRecordGroupWidth: 48px;
+collectRecordChannelWidth: 52px;
+collectRecordExportWidth: 76px;
+collectRecordRowHeight: 38px;
+collectRecordExportHeight: 26px;
 collectSearchButton: RoundButton(defaultActiveButton) {
 	height: 28px;
 	radius: 14px;
