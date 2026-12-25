@@ -615,7 +615,7 @@ void Controller::setAccountEnabled(bool enabled) {
 	if (_rules.empty()) {
 		return;
 	}
-	setEnabled(_rules.front().id, enabled);
+	setEnabled(_rules.front().fields.id, enabled);
 }
 
 QString Controller::accountRoute() const {
