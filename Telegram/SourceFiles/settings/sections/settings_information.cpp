@@ -79,10 +79,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <string_view>
 
 // AyuGram includes
+#include "ayu/features/user_relay/relay_controller.h"
 #include "ayu/ui/ayu_userpic.h"
+#include "settings.h"
 #include "ayu/ui/settings/settings_user_relay.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "styles/style_info.h"
+
+#include <QtCore/QFile>
 
 
 namespace Settings {
@@ -1172,6 +1176,43 @@ void SetupAccountsWrap(
 				.isAttention = true,
 			});
 		}
+		const auto account = &session->account();
+		const auto accountName = session->user()->name();
+		addAction({
+			.text = u"删除"_q,
+			.handler = [=] {
+				const auto weak = base::make_weak(account);
+				window->show(
+					Ui::MakeConfirmBox({
+						.text = u"确定删除账号「"_q
+							+ accountName
+							+ u"」的本地数据吗？\n不会向 Telegram 发送登出请求，仅从本机移除该账号的本地数据。"_q,
+						.confirmed = [=](Fn<void()> close) {
+							close();
+							const auto account = weak.get();
+							if (!account || !account->sessionExists()) {
+								return;
+							}
+							if (const auto relay = UserRelay::Controller::TryGet(
+									&account->session())) {
+								relay->shutdown();
+							}
+							account->forcedLogOut();
+							WriteAccountRemark(userId, QString());
+							QFile::remove(
+								cWorkingDir()
+								+ u"tdata/ayu_user_relay_"_q
+								+ QString::number(userId.bare)
+								+ u".json"_q);
+						},
+						.confirmText = u"删除"_q,
+						.confirmStyle = &st::attentionBoxButton,
+					}),
+					Ui::LayerOption::CloseOther);
+			},
+			.icon = &st::menuIconDeleteAttention,
+			.isAttention = true,
+		});
 	});
 
 	return result;

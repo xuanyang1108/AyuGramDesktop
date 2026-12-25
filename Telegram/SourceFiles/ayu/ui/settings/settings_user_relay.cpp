@@ -1776,6 +1776,21 @@ public:
 		}, _summary->lifetime());
 		Core::App().domain().accountsChanges(
 		) | rpl::on_next([=] {
+			if (_rulesTab && _editSession) {
+				auto alive = false;
+				for (const auto &account : Core::App().domain().orderedAccounts()) {
+					if (account->sessionExists()
+						&& &account->session() == _editSession) {
+						alive = true;
+						break;
+					}
+				}
+				if (!alive) {
+					_editSession = nullptr;
+					showOverview();
+					return;
+				}
+			}
 			if (!_rulesTab) {
 				showOverview();
 			}
