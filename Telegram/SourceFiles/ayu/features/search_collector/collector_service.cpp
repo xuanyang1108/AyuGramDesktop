@@ -1091,6 +1091,7 @@ void Service::sendKeyword() {
 	_page = 0;
 	_categoryChanged = false;
 	_plainCatalog = false;
+	resetHomeNav();
 	_settleRetries = 0;
 	_resultId = 0;
 	_lockedResult = false;
@@ -1149,6 +1150,29 @@ void Service::clickCategory() {
 		return;
 	}
 	if (!hit) {
+		if (!_triedHomeForCategory) {
+			if (const auto home = FindHomeButton(markup)) {
+				_triedHomeForCategory = true;
+				_returningHome = true;
+				_fingerprint = MessageFingerprint(item);
+				_settleRetries = 0;
+				log(u"点击「首页」返回分类栏"_q);
+				_requestId = _bind->api.request(MTPmessages_GetBotCallbackAnswer(
+					MTP_flags(MTPmessages_GetBotCallbackAnswer::Flag::f_data),
+					item->history()->peer->input(),
+					MTP_int(item->id),
+					MTP_bytes(home->data),
+					MTP_inputCheckPasswordEmpty()
+				)).done([=](const MTPmessages_BotCallbackAnswer &) {
+					_requestId = 0;
+				}).fail([=](const MTP::Error &error) {
+					_requestId = 0;
+					handleApiFail(error.type(), Phase::ClickCategory);
+				}).send();
+				enter(Phase::WaitCategory);
+				return;
+			}
+		}
 		const auto hasLinks = MessageHasResultLinks(item);
 		if (buttons.empty() && hasLinks) {
 			if (_plainCatalog) {
@@ -1166,7 +1190,7 @@ void Service::clickCategory() {
 			return;
 		}
 		log(u"没有找到「%1」按钮，跳过该分类"_q.arg(CategoryLabel(category)));
-		_categoryIndex++;
+		advanceCategory();
 		enter(Phase::ClickCategory);
 		return;
 	}
@@ -1196,25 +1220,48 @@ void Service::afterCategorySettle() {
 	const auto item = _bind->session->data().message(
 		FullMsgId(_peerId, _resultId));
 	if (!item) {
-		_categoryIndex++;
+		_returningHome = false;
+		advanceCategory();
 		enter(Phase::ClickCategory);
 		return;
 	}
 	const auto fingerprint = MessageFingerprint(item);
-	if (fingerprint == _fingerprint && _categoryChanged) {
+	if (_returningHome) {
+		if (fingerprint == _fingerprint && _settleRetries < kSettleRetries) {
+			++_settleRetries;
+			log(u"首页还没刷新，继续等待"_q);
+			_quiet.callOnce(kSettle);
+			return;
+		}
+		_returningHome = false;
+		_settleRetries = 0;
+		_fingerprint = fingerprint;
+		enter(Phase::ClickCategory);
+		return;
+	}
+	if (fingerprint == _fingerprint) {
 		if (_settleRetries < kSettleRetries) {
 			++_settleRetries;
 			log(u"分类结果还没刷新，继续等待"_q);
 			_quiet.callOnce(kSettle);
 			return;
 		}
-		log(u"分类没有刷新，跳过"_q);
-		_categoryIndex++;
-		const auto seconds = randomDelay(
-			_settings.switchDelayMin,
-			_settings.switchDelayMax);
-		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ClickCategory); });
-		return;
+		if (MessageHasResultLinks(item)) {
+			log(u"分类已是当前页，直接采集"_q);
+			_settleRetries = 0;
+			_page = 1;
+			collectPage(true);
+			return;
+		}
+		if (_categoryChanged) {
+			log(u"分类没有刷新，跳过"_q);
+			advanceCategory();
+			const auto seconds = randomDelay(
+				_settings.switchDelayMin,
+				_settings.switchDelayMax);
+			arm(crl::time(seconds) * 1000, [=] { enter(Phase::ClickCategory); });
+			return;
+		}
 	}
 	_settleRetries = 0;
 	_categoryChanged = _categoryChanged || (fingerprint != _fingerprint);
@@ -1246,7 +1293,7 @@ void Service::clickNext() {
 			finishBotKeyword();
 			return;
 		}
-		_categoryIndex++;
+		advanceCategory();
 		const auto seconds = randomDelay(
 			_settings.switchDelayMin,
 			_settings.switchDelayMax);
@@ -1254,7 +1301,7 @@ void Service::clickNext() {
 		return;
 	}
 	if (_settings.stopWhenNoNext && next->data.isEmpty()) {
-		_categoryIndex++;
+		advanceCategory();
 		enter(Phase::ClickCategory);
 		return;
 	}
@@ -1295,7 +1342,7 @@ void Service::afterPageSettle() {
 			return;
 		}
 		log(u"内容没有变化，停止该分类"_q);
-		_categoryIndex++;
+		advanceCategory();
 		const auto seconds = randomDelay(
 			_settings.switchDelayMin,
 			_settings.switchDelayMax);
@@ -1402,7 +1449,7 @@ void Service::collectPage(bool fromCategory) {
 		_categoryIndex = int(_categories.size());
 		_progress.detail = u"无分类页采集完成"_q;
 	} else {
-		_categoryIndex++;
+		advanceCategory();
 		_progress.detail = u"切换分类将在 %1 秒后"_q.arg(delaySeconds);
 	}
 	if (!_adminQueue.empty()) {
@@ -1519,10 +1566,21 @@ void Service::noteSearchStageDone() {
 		.arg(channels));
 }
 
+void Service::resetHomeNav() {
+	_returningHome = false;
+	_triedHomeForCategory = false;
+}
+
+void Service::advanceCategory() {
+	++_categoryIndex;
+	resetHomeNav();
+}
+
 void Service::finishBotKeyword() {
 	noteBotKeywordDone();
 	dropPeer();
 	_categoryIndex = 0;
+	resetHomeNav();
 	_page = 0;
 	++_botIndex;
 	if (_botIndex < int(_bots.size())) {
@@ -1894,7 +1952,7 @@ void Service::handleApiFail(const QString &type, Phase retry) {
 	}
 	log(u"请求失败：%1"_q.arg(type));
 	if (retry == Phase::ClickCategory || retry == Phase::ClickNext) {
-		_categoryIndex++;
+		advanceCategory();
 		enter(Phase::ClickCategory);
 	}
 }
@@ -2024,6 +2082,7 @@ void Service::start(
 	_botIndex = 0;
 	_keywordIndex = 0;
 	_categoryIndex = 0;
+	resetHomeNav();
 	_page = 0;
 	_botsQueried = 0;
 	_startedAt = crl::now();

@@ -51,6 +51,8 @@ struct CategoryHit {
 	const std::vector<MarkupButton> &buttons,
 	int currentPage = 0,
 	const QString &messageText = QString());
+[[nodiscard]] std::optional<MarkupButton> FindHomeButton(
+	const std::vector<MarkupButton> &buttons);
 [[nodiscard]] std::vector<ParsedRow> ParseResultMessage(
 	not_null<HistoryItem*> item,
 	const QString &botUsername,

@@ -62,7 +62,10 @@ struct LineSpan {
 	}
 	static const QRegularExpression kPage(
 		uR"(^\d+\s*/\s*\d+$)"_q);
-	if (kPage.match(folded).hasMatch()) {
+	static const QRegularExpression kIndex(
+		uR"(^\d{1,2}$)"_q);
+	if (kPage.match(folded).hasMatch()
+		|| kIndex.match(folded).hasMatch()) {
 		return true;
 	}
 	return ContainsAny(folded, {
@@ -84,6 +87,11 @@ struct LineSpan {
 		u"更多筛选"_q,
 		u"翻页"_q,
 		u"加载更多"_q,
+		u"关闭"_q,
+		u"收录"_q,
+		u"刷新"_q,
+		u"🔚"_q,
+		u"🚦"_q,
 	});
 }
 
@@ -190,6 +198,7 @@ struct LineSpan {
 		u"text"_q,
 		u"post"_q,
 		u"msg"_q,
+		u"ℹ"_q,
 	})) {
 		return Category::Text;
 	}
@@ -291,16 +300,17 @@ struct LineSpan {
 		u"广告"_q,
 		u"购买广告"_q,
 		u"更多筛选"_q,
+		u"返回"_q,
 	})) {
 		return true;
 	}
-	static const auto kLeft = QString::fromUtf8("⬅◀‹«←👈");
-	for (const auto ch : text) {
-		if (kLeft.contains(ch)) {
-			return true;
-		}
-	}
-	return false;
+	return ContainsAny(text, {
+		u"⬅"_q,
+		u"◀"_q,
+		u"‹"_q,
+		u"«"_q,
+		u"←"_q,
+	}) || text.contains(u"👈"_q);
 }
 
 [[nodiscard]] bool IsNextText(const QString &raw) {
@@ -322,13 +332,19 @@ struct LineSpan {
 	})) {
 		return true;
 	}
-	static const auto kArrows = QString::fromUtf8("➡▶▷▸›»→⏩⏭>");
-	for (const auto ch : text) {
-		if (kArrows.contains(ch)) {
-			return true;
-		}
-	}
-	return text.contains(u"👉"_q);
+	return ContainsAny(text, {
+		u"➡"_q,
+		u"▶"_q,
+		u"▷"_q,
+		u"▸"_q,
+		u"›"_q,
+		u"»"_q,
+		u"→"_q,
+		u"⏩"_q,
+		u"⏭"_q,
+		u">"_q,
+		u"👉"_q,
+	});
 }
 
 [[nodiscard]] std::vector<LineSpan> SplitLines(const QString &text) {
@@ -376,8 +392,15 @@ struct LineSpan {
 	return MatchCategoryText(mark);
 }
 
+[[nodiscard]] QString StripListPrefix(QString text) {
+	static const QRegularExpression kIndex(
+		uR"(^\d{1,3}[\.\)、]\s*)"_q);
+	text.remove(kIndex);
+	return text.trimmed();
+}
+
 [[nodiscard]] std::optional<Category> CategoryFromLine(const QString &line) {
-	auto text = FoldButton(line);
+	auto text = StripListPrefix(FoldButton(line));
 	if (text.isEmpty()) {
 		return std::nullopt;
 	}
@@ -395,7 +418,9 @@ struct LineSpan {
 
 [[nodiscard]] bool IsHotLine(const QString &line) {
 	const auto text = line.trimmed();
-	return text.startsWith(u"热搜"_q) || text.startsWith(u"🔥"_q);
+	return text.startsWith(u"热搜"_q)
+		|| text.startsWith(u"🔥"_q)
+		|| text.contains(u"相似内容"_q);
 }
 
 [[nodiscard]] bool IsAdMark(const QString &mark) {
@@ -413,7 +438,11 @@ struct LineSpan {
 	if (text.startsWith(u"广告"_q)
 		|| text.startsWith(u"推广"_q)
 		|| text.startsWith(u"赞助"_q)
-		|| text.startsWith(u"sponsored"_q, Qt::CaseInsensitive)) {
+		|| text.startsWith(u"sponsored"_q, Qt::CaseInsensitive)
+		|| text.startsWith(u"[AD]"_q, Qt::CaseInsensitive)
+		|| text.startsWith(u"【AD】"_q, Qt::CaseInsensitive)
+		|| text.startsWith(u"[广告]"_q)
+		|| text.startsWith(u"【广告】"_q)) {
 		return true;
 	}
 	return IsAdMark(LeadingMark(text));
@@ -450,7 +479,7 @@ struct LineSpan {
 }
 
 [[nodiscard]] QString CleanName(QString line, const QString &members) {
-	line = line.trimmed();
+	line = StripListPrefix(line.trimmed());
 	line.replace(QChar(0xFE0F), QString());
 	if (!members.isEmpty()) {
 		const auto at = line.lastIndexOf(members);
@@ -483,9 +512,25 @@ struct MemberSplit {
 		uR"((?:^|[\s·•|｜])(\d+(?:\.\d+)?)\s*([kKmMwW万])\s*$)"_q);
 	static const QRegularExpression kBare(
 		uR"([·•|｜]\s*(\d{2,})\s*$)"_q);
+	static const QRegularExpression kBareSpace(
+		uR"((?:\s|[·•|｜])(\d{2,6})\s*$)"_q);
 	auto match = kWithUnit.match(line);
 	if (!match.hasMatch()) {
 		match = kBare.match(line);
+	}
+	if (!match.hasMatch()) {
+		match = kBareSpace.match(line);
+		if (match.hasMatch()) {
+			const auto number = match.captured(1).toInt();
+			const auto rest = line.left(match.capturedStart()).trimmed();
+			if ((match.captured(1).size() == 4
+					&& number >= 2020
+					&& number <= 2030)
+				|| rest.endsWith(u"第"_q)
+				|| rest.endsWith(u"年"_q)) {
+				return {};
+			}
+		}
 	}
 	if (!match.hasMatch()) {
 		return {};
@@ -699,6 +744,9 @@ std::vector<CategoryHit> FindCategoryButtons(
 	return match.hasMatch() && match.captured(1).toInt() == want;
 }
 
+std::optional<MarkupButton> FindHomeButton(
+	const std::vector<MarkupButton> &buttons);
+
 std::optional<MarkupButton> FindNextButton(
 		const std::vector<MarkupButton> &buttons,
 		int currentPage,
@@ -708,7 +756,7 @@ std::optional<MarkupButton> FindNextButton(
 		if (!button.callback || button.data.isEmpty()) {
 			continue;
 		}
-		if (!IsNextText(button.text)) {
+		if (FindHomeButton({ button }) || !IsNextText(button.text)) {
 			continue;
 		}
 		if (!found
@@ -726,6 +774,7 @@ std::optional<MarkupButton> FindNextButton(
 			continue;
 		}
 		if (IsPrevText(button.text)
+			|| FindHomeButton({ button })
 			|| MatchCategoryText(button.text)
 			|| MatchCategoryData(button.data)
 			|| button.text.contains(u"广告"_q)) {
@@ -748,6 +797,40 @@ std::optional<MarkupButton> FindNextButton(
 		return std::nullopt;
 	}
 	return *found;
+}
+
+std::optional<MarkupButton> FindHomeButton(
+		const std::vector<MarkupButton> &buttons) {
+	for (const auto &button : buttons) {
+		if (!button.callback || button.data.isEmpty()) {
+			continue;
+		}
+		const auto folded = FoldButton(button.text);
+		if (folded.isEmpty()
+			|| ContainsAny(folded, {
+				u"下一页"_q,
+				u"下一頁"_q,
+				u"上一页"_q,
+				u"上一頁"_q,
+				u"广告"_q,
+				u"关闭"_q,
+			})) {
+			continue;
+		}
+		if (ContainsAny(folded, {
+			u"首页"_q,
+			u"首頁"_q,
+			u"返回首页"_q,
+			u"返回分类"_q,
+			u"返回"_q,
+			u"↩"_q,
+			u"🔙"_q,
+			u"🏠"_q,
+		})) {
+			return button;
+		}
+	}
+	return std::nullopt;
 }
 
 bool HasActiveCategoryMark(const std::vector<MarkupButton> &buttons) {
@@ -840,9 +923,20 @@ std::vector<ParsedRow> ParseResultMessage(
 }
 
 bool MessageHasResultLinks(not_null<HistoryItem*> item) {
-	const auto &text = item->originalText().text;
-	return text.contains(u"t.me/"_q, Qt::CaseInsensitive)
-		|| text.contains(u"telegram.me/"_q, Qt::CaseInsensitive);
+	const auto &text = item->originalText();
+	if (text.text.contains(u"t.me/"_q, Qt::CaseInsensitive)
+		|| text.text.contains(u"telegram.me/"_q, Qt::CaseInsensitive)) {
+		return true;
+	}
+	for (const auto &entity : text.entities) {
+		const auto link = EntityLink(text, entity);
+		if (!link.isEmpty()
+			&& IsTelegramLink(link)
+			&& !SkipTelegramPath(link)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 } // namespace Ayu::SearchCollect

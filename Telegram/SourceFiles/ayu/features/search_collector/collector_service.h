@@ -137,6 +137,8 @@ private:
 	void collectPage(bool fromCategory);
 	void finishCategory();
 	void finishBotKeyword();
+	void advanceCategory();
+	void resetHomeNav();
 	[[nodiscard]] bool searchReplyReady() const;
 	void finishRun(bool completed);
 	void enqueueAdmins(int fromIndex);
@@ -183,6 +185,8 @@ private:
 	bool _lockedResult = false;
 	bool _categoryChanged = false;
 	bool _plainCatalog = false;
+	bool _returningHome = false;
+	bool _triedHomeForCategory = false;
 	int _settleRetries = 0;
 	Phase _phase = Phase::Idle;
 	base::weak_ptr<Window::SessionController> _controller;
