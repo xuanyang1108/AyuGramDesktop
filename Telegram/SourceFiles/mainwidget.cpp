@@ -2854,9 +2854,7 @@ void MainWidget::resizeEvent(QResizeEvent *e) {
 				_mileColumnWidth = panelW;
 			}
 		}
-		if (auto *window = _controller->widget()) {
-			_mileLastWinX = window->x();
-		}
+		_mileLastWinX = _controller->widget()->x();
 		_mileLastWidth = width();
 		_mileLastHeight = height();
 	}
