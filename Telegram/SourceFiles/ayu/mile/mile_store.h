@@ -90,7 +90,7 @@ struct BackendGroup {
 
 struct BackendConfig {
 	bool linked = false;
-	QString baseUrl = u"https://192.255.143.109"_q;
+	QString baseUrl = u"https://app.mile2026.top"_q;
 	QString sessionCookie;
 	QString csrfToken;
 	QString adminName;
@@ -234,7 +234,10 @@ public:
 	void setBackend(const BackendConfig &backend);
 
 	[[nodiscard]] std::vector<SendAsBot> availableBotsForSendAs(uint64 peerKey) const;
-	void setSelectedSendAsBot(uint64 peerKey, const QString &token);
+	void addSavedBot(const SendAsBot &bot);
+	void removeSavedBot(const QString &token);
+	[[nodiscard]] QString boundGroupTitleForBot(const QString &token, uint64 excludePeerKey = 0) const;
+	void setSelectedSendAsBot(uint64 peerKey, const QString &token, const QString &groupTitle = {});
 	[[nodiscard]] QString selectedSendAsBotToken(uint64 peerKey) const;
 	[[nodiscard]] std::optional<SendAsBot> selectedSendAsBot(uint64 peerKey) const;
 	[[nodiscard]] rpl::producer<uint64> sendAsBotChanges() const;
@@ -249,7 +252,9 @@ private:
 	uint64 _accountId = 0;
 	std::vector<GroupConfig> _groups;
 	BackendConfig _backend;
+	std::vector<SendAsBot> _savedBots;
 	std::map<uint64, QString> _sendAsBots;
+	std::map<uint64, QString> _sendAsGroupTitles;
 	rpl::event_stream<uint64> _sendAsBotChanges;
 
 };

@@ -662,6 +662,18 @@ void MainWindow::updatePalette() {
 }
 
 int MainWindow::computeMinWidth() const {
+	if (id().primary() || id().hasChatsList()) {
+		auto result = st::windowDefaultWidth
+			+ (_rightColumn ? _rightColumn->width() : 0);
+		if (_milePanelOpen) {
+			result += _mileMinPanelWidth;
+		}
+		const auto desktop = ScreenAvailableGeometry(this);
+		if (!desktop.isEmpty() && desktop.width() > 0) {
+			result = std::min(result, desktop.width());
+		}
+		return result;
+	}
 	auto result = st::windowMinWidth;
 	if (_rightColumn) {
 		result += _rightColumn->width();
@@ -735,7 +747,30 @@ QString MainWindow::nativeTitleSuffix() const {
 }
 
 void MainWindow::updateMinimumSize() {
-	setMinimumSize(QSize(computeMinWidth(), computeMinHeight()));
+	const auto minW = computeMinWidth();
+	setMinimumSize(QSize(minW, computeMinHeight()));
+	if (id().primary() || id().hasChatsList()) {
+		const auto baseLeft = st::windowDefaultWidth
+			+ (_rightColumn ? _rightColumn->width() : 0);
+		auto maxW = _milePanelOpen
+			? (baseLeft + _mileMaxPanelWidth)
+			: baseLeft;
+		const auto desktop = ScreenAvailableGeometry(this);
+		if (!desktop.isEmpty() && desktop.width() > 0) {
+			maxW = std::min(maxW, desktop.width());
+		}
+		setMaximumWidth(std::max(minW, maxW));
+	}
+}
+
+void MainWindow::setMileWidthLock(
+		bool open,
+		int minPanelWidth,
+		int maxPanelWidth) {
+	_milePanelOpen = open;
+	_mileMinPanelWidth = std::max(minPanelWidth, 0);
+	_mileMaxPanelWidth = std::max(maxPanelWidth, _mileMinPanelWidth);
+	updateMinimumSize();
 }
 
 void MainWindow::recountGeometryConstraints() {
@@ -816,12 +851,19 @@ QRect MainWindow::countInitialGeometry(WindowPosition position) {
 		.w = initialWidth,
 		.h = initialHeight,
 	};
-	return CountInitialGeometry(
+	auto result = CountInitialGeometry(
 		this,
 		position,
 		initial,
 		{ st::windowMinWidth, st::windowMinHeight },
 		u"Window"_q);
+	if (id().primary() || id().hasChatsList()) {
+		const auto lockedW = std::min(
+			int(st::windowDefaultWidth),
+			std::max(primaryAvailable.width(), int(st::windowMinWidth)));
+		result.setWidth(lockedW);
+	}
+	return result;
 }
 
 void MainWindow::firstShow() {
@@ -1088,7 +1130,7 @@ void MainWindow::showRightColumn(object_ptr<Ui::RpWidget> widget) {
 	const auto wasMinimumWidth = minimumWidth();
 	const auto nowMinimumWidth = computeMinWidth();
 	const auto firstResize = (nowMinimumWidth < wasMinimumWidth);
-	if (firstResize) {
+	if (firstResize || (nowRightWidth > wasRightWidth)) {
 		updateMinimumSize();
 	}
 	if (!isMaximized()) {
@@ -1096,7 +1138,7 @@ void MainWindow::showRightColumn(object_ptr<Ui::RpWidget> widget) {
 	} else {
 		updateControlsGeometry();
 	}
-	if (!firstResize) {
+	if (!firstResize && !(nowRightWidth > wasRightWidth)) {
 		updateMinimumSize();
 	}
 }

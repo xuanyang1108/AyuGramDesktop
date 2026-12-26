@@ -110,6 +110,8 @@ public:
 	// Returns how much could the window get extended.
 	int tryToExtendWidthBy(int addToWidth);
 
+	void setMileWidthLock(bool open, int minPanelWidth, int maxPanelWidth);
+
 	virtual void fixOrder() {
 	}
 	virtual void setInnerFocus() {
@@ -225,6 +227,9 @@ private:
 	rpl::event_stream<> _imeCompositionStartReceived;
 
 	bool _maximizedBeforeHide = false;
+	bool _milePanelOpen = false;
+	int _mileMinPanelWidth = 0;
+	int _mileMaxPanelWidth = 0;
 
 	QPoint _lastMyChildCreatePosition;
 	int _lastChildIndex = 0;

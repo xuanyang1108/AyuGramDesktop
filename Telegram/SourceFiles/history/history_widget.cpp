@@ -4135,8 +4135,7 @@ void HistoryWidget::refreshSendAsToggle() {
 
 	const auto key = Main::SendAsKey{ _peer, Main::SendAsType::Message };
 	const auto hasMileBots = (_peer->isChat() || _peer->isMegagroup())
-		&& !Mile::Store::Get(&session()).availableBotsForSendAs(
-			Mile::PeerKey(_peer)).empty();
+		&& Data::CanSendAnything(_peer, false);
 	if (_editMsgId || (!session().sendAsPeers().shouldChoose(key) && !hasMileBots)) {
 		_sendAs.destroy();
 		return;

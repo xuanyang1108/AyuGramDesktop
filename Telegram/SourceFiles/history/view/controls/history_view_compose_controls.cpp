@@ -5615,8 +5615,7 @@ bool ComposeControls::updateSendAsButton(
 	const auto hasMileBots = !videoStream
 		&& peer
 		&& (peer->isChat() || peer->isMegagroup())
-		&& !Mile::Store::Get(&session()).availableBotsForSendAs(
-			Mile::PeerKey(peer)).empty();
+		&& Data::CanSendAnything(peer, false);
 	if (!_features.sendAs
 		|| !peer
 		|| isEditingMessage()
