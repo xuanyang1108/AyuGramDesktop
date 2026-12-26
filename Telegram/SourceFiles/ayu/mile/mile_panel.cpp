@@ -405,7 +405,7 @@ void Panel::ensureWebview() {
 			.opaqueBg = kPanelBg,
 			.storageId = Webview::StorageId{
 				.path = storageDir,
-				.token = u"mile_admin"_q,
+				.token = QByteArrayLiteral("mile_admin"),
 			},
 		});
 	if (!_webview || !_webview->widget()) {
