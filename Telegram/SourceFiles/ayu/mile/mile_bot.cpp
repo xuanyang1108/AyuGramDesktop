@@ -1560,6 +1560,94 @@ void Runtime::SendFile(
 	});
 }
 
+void Runtime::FetchBotAvatar(
+		const QString &token,
+		qint64 botUserId,
+		std::function<void(QImage)> done) {
+	const auto cleanToken = token.trimmed();
+	if (cleanToken.isEmpty() || botUserId <= 0) {
+		if (done) {
+			done(QImage());
+		}
+		return;
+	}
+	Call(
+		cleanToken,
+		u"getUserProfilePhotos"_q,
+		QJsonObject{
+			{ u"user_id"_q, double(botUserId) },
+			{ u"limit"_q, 1 },
+		},
+		[=](QJsonObject result, QString error) {
+			if (!error.isEmpty()) {
+				if (done) {
+					done(QImage());
+				}
+				return;
+			}
+			const auto photos = result.value(u"photos"_q).toArray();
+			if (photos.isEmpty()) {
+				if (done) {
+					done(QImage());
+				}
+				return;
+			}
+			const auto sizes = photos.first().toArray();
+			QString fileId;
+			int bestWidth = 0;
+			for (const auto &v : sizes) {
+				const auto o = v.toObject();
+				const auto fid = o.value(u"file_id"_q).toString().trimmed();
+				const auto w = o.value(u"width"_q).toInt();
+				if (fid.isEmpty()) {
+					continue;
+				}
+				if (fileId.isEmpty()
+					|| (bestWidth < 160 && w > bestWidth)
+					|| (w >= 160 && (bestWidth < 160 || w < bestWidth))) {
+					fileId = fid;
+					bestWidth = w;
+				}
+			}
+			if (fileId.isEmpty()) {
+				if (done) {
+					done(QImage());
+				}
+				return;
+			}
+			Call(
+				cleanToken,
+				u"getFile"_q,
+				QJsonObject{ { u"file_id"_q, fileId } },
+				[=](QJsonObject fileRes, QString fileErr) {
+					const auto filePath = fileRes.value(u"file_path"_q).toString().trimmed();
+					if (!fileErr.isEmpty() || filePath.isEmpty()) {
+						if (done) {
+							done(QImage());
+						}
+						return;
+					}
+					auto request = QNetworkRequest(QUrl(
+						u"https://api.telegram.org/file/bot%1/%2"_q.arg(cleanToken, filePath)));
+					request.setTransferTimeout(20000);
+					const auto reply = SharedNetwork()->get(request);
+					QObject::connect(reply, &QNetworkReply::finished, Anchor(), [=] {
+						const auto failed = (reply->error() != QNetworkReply::NoError);
+						const auto bytes = reply->readAll();
+						reply->deleteLater();
+						if (!done) {
+							return;
+						}
+						if (failed || bytes.isEmpty()) {
+							done(QImage());
+							return;
+						}
+						done(QImage::fromData(bytes));
+					});
+				});
+		});
+}
+
 namespace {
 
 QString NormalizeBaseUrl(QString baseUrl) {

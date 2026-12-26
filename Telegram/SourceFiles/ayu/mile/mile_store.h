@@ -9,6 +9,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <vector>
 #include "rpl/event_stream.h"
 
@@ -217,6 +218,7 @@ void SetMediaFile(MediaRef *ref, const QString &path, bool copyIntoLibrary);
 	std::vector<MediaRef> *files);
 [[nodiscard]] bool HasMedia(const std::vector<MediaRef> &files);
 [[nodiscard]] QString MediaLabel(const std::vector<MediaRef> &files);
+[[nodiscard]] qint64 ExtractBotUserId(const QString &token, qint64 knownId = 0);
 
 class Store {
 public:
@@ -242,11 +244,18 @@ public:
 	[[nodiscard]] std::optional<SendAsBot> selectedSendAsBot(uint64 peerKey) const;
 	[[nodiscard]] rpl::producer<uint64> sendAsBotChanges() const;
 
+	[[nodiscard]] bool isSavedBotUserId(uint64 bareUserId) const;
+	[[nodiscard]] QImage botAvatar(qint64 botUserId, int sizePx) const;
+	void ensureBotAvatar(const SendAsBot &bot);
+	[[nodiscard]] rpl::producer<qint64> botAvatarChanges() const;
+
 private:
 	explicit Store(uint64 accountId);
 
 	void load();
 	void save() const;
+	void rebuildSavedBotUserIds();
+	void onBotAvatarDownloaded(qint64 botUserId, QImage image);
 	[[nodiscard]] QString path() const;
 
 	uint64 _accountId = 0;
@@ -256,6 +265,11 @@ private:
 	std::map<uint64, QString> _sendAsBots;
 	std::map<uint64, QString> _sendAsGroupTitles;
 	rpl::event_stream<uint64> _sendAsBotChanges;
+	std::set<uint64> _savedBotUserIds;
+	mutable std::map<qint64, QImage> _botAvatars;
+	mutable std::set<qint64> _botAvatarFetching;
+	mutable std::set<qint64> _botAvatarChecked;
+	rpl::event_stream<qint64> _botAvatarChanges;
 
 };
 

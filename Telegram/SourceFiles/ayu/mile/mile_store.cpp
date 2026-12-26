@@ -1,5 +1,6 @@
 // This file is part of AyuGram Desktop.
 #include "ayu/mile/mile_store.h"
+#include "ayu/mile/mile_bot.h"
 
 #include "data/data_peer_id.h"
 #include "main/main_session.h"
@@ -20,6 +21,8 @@
 #include <QtCore/QUrl>
 #include <QtGui/QImage>
 #include <QtGui/QImageReader>
+#include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 
 namespace Mile {
 namespace {
@@ -987,6 +990,7 @@ void Store::load() {
 			_sendAsGroupTitles[k] = title;
 		}
 	}
+	rebuildSavedBotUserIds();
 }
 
 void Store::save() const {
@@ -1106,11 +1110,13 @@ void Store::write(uint64 peerKey, const GroupConfig &config) {
 	for (auto &group : _groups) {
 		if (group.peerKey == peerKey) {
 			group = std::move(stored);
+			rebuildSavedBotUserIds();
 			save();
 			return;
 		}
 	}
 	_groups.push_back(std::move(stored));
+	rebuildSavedBotUserIds();
 	save();
 }
 
@@ -1171,6 +1177,7 @@ BackendConfig Store::backend() const {
 
 void Store::setBackend(const BackendConfig &backend) {
 	_backend = backend;
+	rebuildSavedBotUserIds();
 	save();
 	_sendAsBotChanges.fire(0);
 }
@@ -1242,9 +1249,11 @@ void Store::addSavedBot(const SendAsBot &bot) {
 		}
 	}
 	if (!updated) {
-		_savedBots.push_back(std::move(item));
+		_savedBots.push_back(item);
 	}
+	rebuildSavedBotUserIds();
 	save();
+	ensureBotAvatar(item);
 	_sendAsBotChanges.fire(0);
 }
 
@@ -1282,6 +1291,7 @@ void Store::removeSavedBot(const QString &token) {
 			b.token.clear();
 		}
 	}
+	rebuildSavedBotUserIds();
 	save();
 	_sendAsBotChanges.fire(0);
 }
@@ -1337,6 +1347,141 @@ std::optional<SendAsBot> Store::selectedSendAsBot(uint64 peerKey) const {
 
 rpl::producer<uint64> Store::sendAsBotChanges() const {
 	return _sendAsBotChanges.events();
+}
+
+qint64 ExtractBotUserId(const QString &token, qint64 knownId) {
+	if (knownId > 0) {
+		return knownId;
+	}
+	const auto clean = token.trimmed();
+	const auto colon = clean.indexOf(QLatin1Char(':'));
+	if (colon > 0) {
+		auto ok = false;
+		const auto parsed = clean.left(colon).toLongLong(&ok);
+		if (ok && parsed > 0) {
+			return parsed;
+		}
+	}
+	return 0;
+}
+
+void Store::rebuildSavedBotUserIds() {
+	_savedBotUserIds.clear();
+	const auto addId = [&](const QString &token, qint64 knownId) {
+		if (const auto id = ExtractBotUserId(token, knownId); id > 0) {
+			_savedBotUserIds.insert(uint64(id));
+		}
+	};
+	for (const auto &b : _savedBots) {
+		addId(b.token, b.botUserId);
+	}
+	for (const auto &b : _backend.bots) {
+		addId(b.token, b.botUserId);
+	}
+	for (const auto &g : _groups) {
+		addId(g.token, g.botUserId);
+		for (int i = 0; i < 3; ++i) {
+			addId(g.roleToken[i], 0);
+		}
+	}
+}
+
+bool Store::isSavedBotUserId(uint64 bareUserId) const {
+	return (bareUserId > 0) && _savedBotUserIds.contains(bareUserId);
+}
+
+QImage Store::botAvatar(qint64 botUserId, int sizePx) const {
+	if (botUserId <= 0 || sizePx <= 0) {
+		return {};
+	}
+	QImage source;
+	if (const auto it = _botAvatars.find(botUserId); it != _botAvatars.end()) {
+		source = it->second;
+	} else {
+		const auto cachePath = cWorkingDir()
+			+ u"tdata/mile_bot_avatars/"_q
+			+ QString::number(botUserId)
+			+ u".jpg"_q;
+		if (QFile::exists(cachePath)) {
+			QImage loaded(cachePath);
+			if (!loaded.isNull()) {
+				_botAvatars[botUserId] = loaded;
+				source = loaded;
+			}
+		}
+	}
+	if (source.isNull()) {
+		return {};
+	}
+	const auto scaled = source.scaled(
+		sizePx,
+		sizePx,
+		Qt::KeepAspectRatioByExpanding,
+		Qt::SmoothTransformation);
+	const auto cropX = std::max(0, (scaled.width() - sizePx) / 2);
+	const auto cropY = std::max(0, (scaled.height() - sizePx) / 2);
+	const auto square = scaled.copy(cropX, cropY, sizePx, sizePx);
+	QImage out(sizePx, sizePx, QImage::Format_ARGB32_Premultiplied);
+	out.fill(Qt::transparent);
+	QPainter p(&out);
+	p.setRenderHint(QPainter::Antialiasing, true);
+	QPainterPath clip;
+	clip.addEllipse(0, 0, sizePx, sizePx);
+	p.setClipPath(clip);
+	p.drawImage(0, 0, square);
+	return out;
+}
+
+void Store::ensureBotAvatar(const SendAsBot &bot) {
+	const auto botId = ExtractBotUserId(bot.token, bot.botUserId);
+	const auto cleanToken = bot.token.trimmed();
+	if (botId <= 0 || cleanToken.isEmpty()) {
+		return;
+	}
+	if (_botAvatars.find(botId) != _botAvatars.end()) {
+		return;
+	}
+	const auto cachePath = cWorkingDir()
+		+ u"tdata/mile_bot_avatars/"_q
+		+ QString::number(botId)
+		+ u".jpg"_q;
+	if (QFile::exists(cachePath)) {
+		QImage loaded(cachePath);
+		if (!loaded.isNull()) {
+			_botAvatars[botId] = std::move(loaded);
+			return;
+		}
+	}
+	if (_botAvatarFetching.contains(botId) || _botAvatarChecked.contains(botId)) {
+		return;
+	}
+	_botAvatarFetching.insert(botId);
+	const auto accountId = _accountId;
+	Runtime::FetchBotAvatar(cleanToken, botId, [=](QImage image) {
+		Store::Get(accountId).onBotAvatarDownloaded(botId, std::move(image));
+	});
+}
+
+void Store::onBotAvatarDownloaded(qint64 botUserId, QImage image) {
+	_botAvatarFetching.erase(botUserId);
+	_botAvatarChecked.insert(botUserId);
+	if (image.isNull()) {
+		return;
+	}
+	const auto dirPath = cWorkingDir() + u"tdata/mile_bot_avatars"_q;
+	QDir().mkpath(dirPath);
+	const auto cachePath = dirPath
+		+ u"/"_q
+		+ QString::number(botUserId)
+		+ u".jpg"_q;
+	image.save(cachePath, "JPEG", 90);
+	_botAvatars[botUserId] = std::move(image);
+	_botAvatarChanges.fire_copy(botUserId);
+	_sendAsBotChanges.fire(0);
+}
+
+rpl::producer<qint64> Store::botAvatarChanges() const {
+	return _botAvatarChanges.events();
 }
 
 } // namespace Mile

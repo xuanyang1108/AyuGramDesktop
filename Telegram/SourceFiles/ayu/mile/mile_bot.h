@@ -44,6 +44,10 @@ public:
 		const QString &caption,
 		int replyToMessageId,
 		std::function<void(QString)> done);
+	static void FetchBotAvatar(
+		const QString &token,
+		qint64 botUserId,
+		std::function<void(QImage)> done);
 
 };
 

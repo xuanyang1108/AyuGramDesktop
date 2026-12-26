@@ -1,15 +1,18 @@
 // This file is part of AyuGram Desktop.
 #pragma once
 
-#include "ayu/mile/mile_store.h"
 #include "base/object_ptr.h"
-#include "base/unique_qptr.h"
 #include "ui/rp_widget.h"
-#include "ui/widgets/popup_menu.h"
-#include "ui/widgets/scroll_area.h"
-#include "ui/wrap/vertical_layout.h"
+
+#include <QtCore/QString>
+
+#include <memory>
 
 class PeerData;
+
+namespace Webview {
+class Window;
+} // namespace Webview
 
 namespace Window {
 class SessionController;
@@ -31,38 +34,36 @@ public:
 	void goBack();
 	void setWidthDrag(Fn<void(int globalX, int phase)> drag);
 
-	class MediaWell;
-
 protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
+	void showEvent(QShowEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
 
 private:
-	void rebuild();
-	void openPage(int page);
-	void refreshAuth();
-	void startOneClickLink();
-	void syncBackendNow();
+	void ensureWebview();
+	void updateLayout();
+	void reloadPage();
+	void openInBrowser();
+	void syncGroupInWebview(bool force);
+	void showFallback(const QString &message);
 
 	const not_null<Window::SessionController*> _controller;
 	PeerData *_peer = nullptr;
-	GroupConfig _config;
-	int _page = 0;
-	bool _sectionOpen[6] = {};
-	int _memberTab = 0;
-	bool _botKnown = false;
-	bool _botOk = false;
-	int _authEpoch = 0;
-	int _linkPollEpoch = 0;
+	QString _lastSyncedChatId;
+	QString _pendingRoute;
+	bool _webviewReady = false;
+	bool _fallbackShown = false;
 	Fn<void(int, int)> _widthDrag;
 
 	class Header;
 	class DragEdge;
+	class Fallback;
 	object_ptr<Header> _header;
-	object_ptr<Ui::ScrollArea> _scroll;
+	object_ptr<Ui::RpWidget> _container;
+	object_ptr<Fallback> _fallback;
 	object_ptr<DragEdge> _drag;
-	Ui::VerticalLayout *_inner = nullptr;
-	base::unique_qptr<Ui::PopupMenu> _menu;
+	std::unique_ptr<Webview::Window> _webview;
 
 };
 

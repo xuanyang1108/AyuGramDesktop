@@ -322,17 +322,25 @@ class BotSendAsRow final : public Ui::AbstractButton {
 public:
 	BotSendAsRow(
 		QWidget *parent,
+		not_null<Main::Session*> session,
 		const Mile::SendAsBot &bot,
 		bool selected,
 		const QString &otherGroupTitle,
 		Fn<void()> onDelete)
 	: AbstractButton(parent)
+	, _session(session)
 	, _bot(bot)
 	, _selected(selected)
 	, _otherGroupTitle(otherGroupTitle)
 	, _delete(this) {
 		resize(width(), 56);
 		_delete->setClickedCallback(std::move(onDelete));
+		auto &store = Mile::Store::Get(_session);
+		store.ensureBotAvatar(_bot);
+		store.botAvatarChanges(
+		) | rpl::on_next([=](qint64) {
+			update();
+		}, lifetime());
 	}
 
 protected:
@@ -356,13 +364,21 @@ protected:
 			p.setBrush(Qt::NoBrush);
 			p.drawEllipse(left - 3, top - 3, avatarSize + 6, avatarSize + 6);
 		}
-		p.setPen(Qt::NoPen);
-		p.setBrush(color);
-		p.drawEllipse(left, top, avatarSize, avatarSize);
-		p.setPen(Qt::white);
-		p.setFont(st::semiboldFont);
-		const auto ch = _bot.name.isEmpty() ? u"B"_q : _bot.name.left(1);
-		p.drawText(QRect(left, top, avatarSize, avatarSize), Qt::AlignCenter, ch);
+		const auto botId = Mile::ExtractBotUserId(_bot.token, _bot.botUserId);
+		const auto dpr = style::DevicePixelRatio();
+		auto avatarImg = Mile::Store::Get(_session).botAvatar(botId, avatarSize * dpr);
+		if (!avatarImg.isNull()) {
+			avatarImg.setDevicePixelRatio(dpr);
+			p.drawImage(left, top, avatarImg);
+		} else {
+			p.setPen(Qt::NoPen);
+			p.setBrush(color);
+			p.drawEllipse(left, top, avatarSize, avatarSize);
+			p.setPen(Qt::white);
+			p.setFont(st::semiboldFont);
+			const auto ch = _bot.name.isEmpty() ? u"B"_q : _bot.name.left(1);
+			p.drawText(QRect(left, top, avatarSize, avatarSize), Qt::AlignCenter, ch);
+		}
 
 		QString badgeText;
 		QColor badgeBg;
@@ -415,6 +431,7 @@ protected:
 	}
 
 private:
+	not_null<Main::Session*> _session;
 	Mile::SendAsBot _bot;
 	bool _selected = false;
 	QString _otherGroupTitle;
@@ -690,6 +707,7 @@ void SetupSendAsButton(
 					const auto row = box->addRow(
 						object_ptr<BotSendAsRow>(
 							box,
+							session,
 							bot,
 							bot.token == selectedTok,
 							otherGroup,
@@ -747,6 +765,8 @@ void SetupSendAsButton(
 				_1 == Main::SendAsKey(peer, Main::SendAsType::Message)
 			) | rpl::to_empty,
 			Mile::Store::Get(&peer->session()).sendAsBotChanges(
+			) | rpl::to_empty,
+			Mile::Store::Get(&peer->session()).botAvatarChanges(
 			) | rpl::to_empty));
 
 		auto rights = channel
@@ -758,6 +778,13 @@ void SetupSendAsButton(
 			std::move(rights)
 		) | rpl::map([=]() -> rpl::producer<QImage> {
 			if (const auto bot = Mile::Store::Get(&peer->session()).selectedSendAsBot(peerKey)) {
+				auto &store = Mile::Store::Get(&peer->session());
+				store.ensureBotAvatar(*bot);
+				const auto botId = Mile::ExtractBotUserId(bot->token, bot->botUserId);
+				auto img = store.botAvatar(botId, size * style::DevicePixelRatio());
+				if (!img.isNull()) {
+					return rpl::single(std::move(img));
+				}
 				return rpl::single(MakeBotSendAsAvatar(
 					bot->name,
 					size * style::DevicePixelRatio()));

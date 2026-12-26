@@ -3322,7 +3322,7 @@ int SessionController::filtersWidth() const {
 }
 
 bool SessionController::enoughSpaceForFilters() const {
-	return widget()->width() >= widget()->minimumWidth() + st::windowFiltersWidth;
+	return widget()->width() >= st::windowMinWidth + st::windowFiltersWidth;
 }
 
 rpl::producer<bool> SessionController::enoughSpaceForFiltersValue() const {
