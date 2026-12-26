@@ -2636,6 +2636,13 @@ auto SessionController::computeColumnLayout() const -> ColumnLayout {
 	auto bodyWidth = widget()->bodyWidget()->width() - filtersWidth();
 	auto dialogsWidth = 0, chatWidth = 0, thirdWidth = 0;
 
+	if (_hasDialogs && bodyWidth >= st::collectDialogsWidth) {
+		layout = Adaptive::WindowLayout::Normal;
+		dialogsWidth = st::collectDialogsWidth;
+		chatWidth = bodyWidth - dialogsWidth;
+		return { bodyWidth, dialogsWidth, chatWidth, thirdWidth, layout };
+	}
+
 	auto useOneColumnLayout = [&] {
 		auto minimalNormal = st::columnMinimalWidthLeft
 			+ st::columnMinimalWidthMain;
@@ -3317,7 +3324,7 @@ int SessionController::filtersWidth() const {
 }
 
 bool SessionController::enoughSpaceForFilters() const {
-	return widget()->width() >= widget()->minimumWidth() + st::windowFiltersWidth;
+	return widget()->bodyWidget()->width() >= st::collectMainWidth;
 }
 
 rpl::producer<bool> SessionController::enoughSpaceForFiltersValue() const {

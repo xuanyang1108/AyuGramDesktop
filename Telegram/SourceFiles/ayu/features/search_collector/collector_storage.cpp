@@ -121,6 +121,8 @@ Settings LoadSettings() {
 	result.dedupeByLink = json.value("dedupeByLink", result.dedupeByLink);
 	result.filterAds = json.value("filterAds", result.filterAds);
 	result.panelWidth = json.value("panelWidth", result.panelWidth);
+	result.exportDir = QString::fromStdString(
+		json.value("exportDir", std::string()));
 	if (json.contains("categories") && json["categories"].is_object()) {
 		const auto &categories = json["categories"];
 		for (auto i = 0; i < kCategoryCount; ++i) {
@@ -209,6 +211,7 @@ void SaveSettings(const Settings &settings) {
 		{ "dedupeByLink", settings.dedupeByLink },
 		{ "filterAds", settings.filterAds },
 		{ "panelWidth", settings.panelWidth },
+		{ "exportDir", settings.exportDir.toStdString() },
 		{ "categories", std::move(categories) },
 		{ "accounts", {
 			{ "workingUserId", settings.accounts.workingUserId },

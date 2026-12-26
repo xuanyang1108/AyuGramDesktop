@@ -27,6 +27,7 @@
 #include <QtCore/QTimer>
 #include <QtGui/QTextCursor>
 #include <QtGui/QWheelEvent>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QCheckBox>
@@ -168,6 +169,7 @@ public:
 
 	void showTab(int tab);
 	void requestClose();
+	void syncAccount();
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
@@ -184,7 +186,6 @@ private:
 	void refillAccounts();
 	void refillBotChecks();
 	[[nodiscard]] std::vector<CollectionRecord> filteredRecords() const;
-	[[nodiscard]] int selectedRunId() const;
 	void exportRows(const std::vector<ResultRow> &rows, bool asXlsx, const QString &keyword);
 	void showRecordMenu(const QPoint &pos);
 
@@ -204,6 +205,10 @@ private:
 	QLabel *_collected = nullptr;
 	QLabel *_kept = nullptr;
 	QLabel *_types = nullptr;
+	QLabel *_keptHint = nullptr;
+	QLabel *_typesHint = nullptr;
+	QLabel *_typesCaption = nullptr;
+	QLabel *_exportHint = nullptr;
 	QProgressBar *_bar = nullptr;
 	QPlainTextEdit *_log = nullptr;
 	QLabel *_botStates = nullptr;
@@ -265,7 +270,13 @@ Panel::Panel(
 , _tab(tab)
 , _wide(wide) {
 	Service::Instance().rememberWindow(controller);
-	Service::Instance().setKeepChatVisible(column == Window::Column::Third);
+	Service::Instance().setKeepChatVisible(true);
+	controller->window().sessionControllerChanges(
+	) | rpl::on_next([=](Window::SessionController *next) {
+		if (next) {
+			RebindPanel(next);
+		}
+	}, lifetime());
 	build();
 	ShownPanel = this;
 	Service::Instance().updates(
@@ -359,7 +370,8 @@ void Panel::build() {
 	_expand->connect(_expand, &QPushButton::clicked, this, [=](bool) {
 		SetPanelExpanded(!PanelExpanded());
 		_expand->setText(PanelExpanded() ? u"还原"_q : u"放大"_q);
-		controller()->updateColumnLayout();
+		setFixedWidth(PanelPreferredWidth());
+		controller()->window().widget()->recountGeometryConstraints();
 	});
 	header->addWidget(_expand);
 	const auto close = new QPushButton(u"关闭"_q, _root);
@@ -511,19 +523,31 @@ QWidget *Panel::buildProgress() {
 	layout->addWidget(status);
 
 	const auto counts = new QHBoxLayout();
-	const auto addCount = [&](QLabel **label, const QString &name) {
+	const auto addCount = [&](QLabel **label, QLabel **captionOut, const QString &name) {
 		const auto card = MakeCard(host);
 		const auto inner = new QVBoxLayout(card);
 		const auto caption = new QLabel(name, card);
 		caption->setObjectName(u"muted"_q);
+		if (captionOut) {
+			*captionOut = caption;
+		}
 		*label = new QLabel(u"0"_q, card);
 		inner->addWidget(caption);
 		inner->addWidget(*label);
 		counts->addWidget(card);
+		return inner;
 	};
-	addCount(&_collected, u"已采集 群/频道"_q);
-	addCount(&_kept, u"去重去除 群/频道"_q);
-	addCount(&_types, u"最终结果 群/频道"_q);
+	addCount(&_collected, nullptr, u"已采集 群/频道"_q);
+	const auto keptInner = addCount(&_kept, nullptr, u"去重去除 群/频道"_q);
+	_keptHint = new QLabel(keptInner->parentWidget());
+	_keptHint->setObjectName(u"muted"_q);
+	_keptHint->hide();
+	keptInner->addWidget(_keptHint);
+	const auto typesInner = addCount(&_types, &_typesCaption, u"最终结果 群/频道"_q);
+	_typesHint = new QLabel(typesInner->parentWidget());
+	_typesHint->setObjectName(u"muted"_q);
+	_typesHint->hide();
+	typesInner->addWidget(_typesHint);
 	layout->addLayout(counts);
 
 	const auto logCard = MakeCard(host);
@@ -583,9 +607,7 @@ std::vector<CollectionRecord> Panel::filteredRecords() const {
 	const auto text = _filterText
 		? _filterText->text().trimmed().toLower()
 		: QString();
-	const auto &all = Service::Instance().records();
-	for (auto i = int(all.size()) - 1; i >= 0; --i) {
-		const auto &record = all[i];
+	for (const auto &record : Service::Instance().keywordRecords()) {
 		if (!text.isEmpty()
 			&& !record.keywords.toLower().contains(text)
 			&& !record.bots.toLower().contains(text)) {
@@ -594,16 +616,6 @@ std::vector<CollectionRecord> Panel::filteredRecords() const {
 		records.push_back(record);
 	}
 	return records;
-}
-
-int Panel::selectedRunId() const {
-	if (_table && _table->currentRow() >= 0) {
-		if (const auto item = _table->item(_table->currentRow(), 0)) {
-			return item->data(Qt::UserRole).toInt();
-		}
-	}
-	const auto records = filteredRecords();
-	return records.empty() ? 0 : records.front().id;
 }
 
 void Panel::exportRows(
@@ -639,25 +651,26 @@ void Panel::showRecordMenu(const QPoint &pos) {
 		return;
 	}
 	_table->selectRow(row);
-	const auto runId = selectedRunId();
-	if (!runId) {
+	const auto item = _table->item(row, 0);
+	const auto keyword = item ? item->data(Qt::UserRole).toString() : QString();
+	if (keyword.isEmpty()) {
 		return;
 	}
 	auto menu = QMenu(this);
 	menu.addAction(u"导出 Excel"_q, this, [=] {
 		exportRows(
-			Service::Instance().resultsForRun(runId),
+			Service::Instance().resultsForKeyword(keyword),
 			true,
-			QString());
+			keyword);
 	});
 	menu.addAction(u"导出 CSV"_q, this, [=] {
 		exportRows(
-			Service::Instance().resultsForRun(runId),
+			Service::Instance().resultsForKeyword(keyword),
 			false,
-			QString());
+			keyword);
 	});
 	menu.addAction(u"删除该记录"_q, this, [=] {
-		Service::Instance().deleteRecord(runId);
+		Service::Instance().deleteKeyword(keyword);
 	});
 	menu.exec(_table->viewport()->mapToGlobal(pos));
 }
@@ -667,8 +680,8 @@ void Panel::refillTable() {
 		return;
 	}
 	const auto selected = (_table->currentRow() >= 0 && _table->item(_table->currentRow(), 0))
-		? _table->item(_table->currentRow(), 0)->data(Qt::UserRole).toInt()
-		: 0;
+		? _table->item(_table->currentRow(), 0)->data(Qt::UserRole).toString()
+		: QString();
 	const auto records = filteredRecords();
 	const auto pages = std::max(
 		1,
@@ -686,40 +699,46 @@ void Panel::refillTable() {
 			.toLocalTime()
 			.toString(u"MM-dd HH:mm"_q);
 		const auto time = new QTableWidgetItem(when);
-		time->setData(Qt::UserRole, record.id);
+		time->setData(Qt::UserRole, record.keywords);
 		time->setToolTip(record.status);
 		_table->setItem(index, 0, time);
+		const auto updated = (record.status == u"更新"_q);
+		const auto badge = new QLabel(record.status, _table);
+		badge->setAlignment(Qt::AlignCenter);
+		badge->setStyleSheet(updated
+			? u"background:#E8F5EE; color:#1A7A4A; border-radius:8px; padding:2px 6px;"_q
+			: u"background:#EBF2FC; color:#2663C4; border-radius:8px; padding:2px 6px;"_q);
+		_table->setCellWidget(index, 1, badge);
 		const auto keywords = new QTableWidgetItem(record.keywords);
 		keywords->setToolTip(record.keywords);
-		_table->setItem(index, 1, keywords);
+		_table->setItem(index, 2, keywords);
 		const auto bots = new QTableWidgetItem(record.bots);
 		bots->setToolTip(record.bots);
-		_table->setItem(index, 2, bots);
+		_table->setItem(index, 3, bots);
 		const auto groups = new QTableWidgetItem(
 			QString::number(record.groupCount));
 		groups->setTextAlignment(Qt::AlignCenter);
-		_table->setItem(index, 3, groups);
+		_table->setItem(index, 4, groups);
 		const auto channels = new QTableWidgetItem(
 			QString::number(record.channelCount));
 		channels->setTextAlignment(Qt::AlignCenter);
-		_table->setItem(index, 4, channels);
+		_table->setItem(index, 5, channels);
 		const auto host = new QWidget(_table);
 		const auto rowLayout = new QHBoxLayout(host);
 		rowLayout->setContentsMargins(4, 4, 4, 4);
 		const auto exportButton = new QPushButton(u"导出"_q, host);
 		exportButton->setObjectName(u"rowExport"_q);
 		exportButton->setFixedHeight(st::collectRecordExportHeight);
-		const auto runId = record.id;
-		const auto keyword = record.keywords.section(u'、', 0, 0);
+		const auto keyword = record.keywords;
 		exportButton->connect(exportButton, &QPushButton::clicked, this, [=](bool) {
 			exportRows(
-				Service::Instance().resultsForRun(runId),
+				Service::Instance().resultsForKeyword(keyword),
 				true,
 				keyword);
 		});
 		rowLayout->addWidget(exportButton);
-		_table->setCellWidget(index, 5, host);
-		if (record.id == selected) {
+		_table->setCellWidget(index, 6, host);
+		if (record.keywords == selected) {
 			_table->selectRow(index);
 		}
 	}
@@ -759,14 +778,33 @@ QWidget *Panel::buildResults() {
 	clear->connect(clear, &QPushButton::clicked, this, [=](bool) {
 		Service::Instance().clearResults();
 	});
+	const auto folder = new QPushButton(u"导出文件夹"_q, page);
+	folder->setObjectName(u"ghost"_q);
+	folder->connect(folder, &QPushButton::clicked, this, [=](bool) {
+		const auto path = QFileDialog::getExistingDirectory(
+			this,
+			u"选择自动保存目录"_q,
+			Service::Instance().settings().exportDir);
+		if (path.isEmpty()) {
+			return;
+		}
+		Service::Instance().setExportDir(path);
+		refresh();
+	});
 	actions->addWidget(excel, 1);
+	actions->addWidget(folder, 1);
 	actions->addWidget(clear, 1);
 	layout->addLayout(actions);
+	_exportHint = new QLabel(page);
+	_exportHint->setObjectName(u"hint"_q);
+	_exportHint->setWordWrap(true);
+	layout->addWidget(_exportHint);
 
 	_table = new QTableWidget(page);
-	_table->setColumnCount(6);
+	_table->setColumnCount(7);
 	_table->setHorizontalHeaderLabels({
 		u"时间"_q,
+		u"状态"_q,
 		u"关键词"_q,
 		u"来源"_q,
 		u"群"_q,
@@ -775,12 +813,13 @@ QWidget *Panel::buildResults() {
 	});
 	_table->horizontalHeader()->setStretchLastSection(false);
 	_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-	_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+	_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
 	_table->setColumnWidth(0, st::collectRecordTimeWidth);
-	_table->setColumnWidth(2, st::collectRecordSourceWidth);
-	_table->setColumnWidth(3, st::collectRecordGroupWidth);
-	_table->setColumnWidth(4, st::collectRecordChannelWidth);
-	_table->setColumnWidth(5, st::collectRecordExportWidth);
+	_table->setColumnWidth(1, st::collectRecordStatusWidth);
+	_table->setColumnWidth(3, st::collectRecordSourceWidth);
+	_table->setColumnWidth(4, st::collectRecordGroupWidth);
+	_table->setColumnWidth(5, st::collectRecordChannelWidth);
+	_table->setColumnWidth(6, st::collectRecordExportWidth);
 	_table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	_table->setContextMenuPolicy(Qt::CustomContextMenu);
 	_table->connect(
@@ -1232,14 +1271,23 @@ void Panel::refillBotChecks() {
 	}
 }
 
+void Panel::syncAccount() {
+	refresh();
+}
+
 void Panel::refresh() {
-	const auto user = controller()->session().user();
 	if (_accountChip) {
-		auto text = u"账号已登录 · "_q + user->name();
-		if (const auto username = user->username(); !username.isEmpty()) {
-			text += u" @"_q + username;
+		const auto session = controller()->window().maybeSession();
+		if (!session) {
+			_accountChip->setText(u"账号未登录"_q);
+		} else {
+			const auto user = session->user();
+			auto text = u"账号已登录 · "_q + user->name();
+			if (const auto username = user->username(); !username.isEmpty()) {
+				text += u" @"_q + username;
+			}
+			_accountChip->setText(text);
 		}
-		_accountChip->setText(text);
 	}
 	const auto &progress = Service::Instance().progress();
 	if (_headline) {
@@ -1279,10 +1327,40 @@ void Panel::refresh() {
 			.arg(progress.dedupedGroups)
 			.arg(progress.dedupedChannels));
 	}
+	if (_keptHint) {
+		const auto show = progress.historyDedupedGroups > 0
+			|| progress.historyDedupedChannels > 0;
+		_keptHint->setVisible(show);
+		_keptHint->setText(u"含历史对照 %1 / %2"_q
+			.arg(progress.historyDedupedGroups)
+			.arg(progress.historyDedupedChannels));
+		_keptHint->setStyleSheet(u"color: #b26a00;"_q);
+	}
+	if (_typesCaption) {
+		_typesCaption->setText(progress.hasHistoryContext
+			? u"去重后新增 群/频道"_q
+			: u"最终结果 群/频道"_q);
+	}
 	if (_types) {
 		_types->setText(u"%1 / %2"_q
 			.arg(progress.finalGroups)
 			.arg(progress.finalChannels));
+		_types->setStyleSheet(progress.hasHistoryContext
+			? u"color: #1a7a4a;"_q
+			: QString());
+	}
+	if (_typesHint) {
+		_typesHint->setVisible(progress.hasHistoryContext);
+		_typesHint->setText(u"与历史对照后新增"_q);
+		_typesHint->setStyleSheet(u"color: #1a7a4a;"_q);
+	}
+	if (_exportHint) {
+		const auto dir = Service::Instance().settings().exportDir.trimmed();
+		_exportHint->setText(dir.isEmpty()
+			? u"自动保存目录：未设置（点击「导出文件夹」选择后，每次采集完成将自动保存 Excel）"_q
+			: (u"自动保存目录："_q
+				+ dir
+				+ u"（采集完成后自动导出 Excel 到此目录）"_q));
 	}
 	if (_log && int(progress.log.size()) != _logCount) {
 		_logCount = int(progress.log.size());
@@ -1330,24 +1408,8 @@ void Panel::refresh() {
 
 namespace {
 
-bool ForcedThirdColumn = false;
-bool PreviousInfoEnabled = false;
-bool PreviousTabbedEnabled = false;
 bool ColumnRequested = false;
 bool Expanded = false;
-int PreviousThirdWidth = 0;
-
-void RestoreThirdColumnFlags(
-		not_null<Window::SessionController*> controller) {
-	if (!ForcedThirdColumn) {
-		return;
-	}
-	auto &settings = Core::App().settings();
-	settings.setThirdSectionInfoEnabled(PreviousInfoEnabled);
-	settings.setTabbedSelectorSectionEnabled(PreviousTabbedEnabled);
-	ForcedThirdColumn = false;
-	controller->updateColumnLayout();
-}
 
 } // namespace
 
@@ -1355,23 +1417,19 @@ void ClosePanel(not_null<Window::SessionController*> controller) {
 	if (!ShownPanel) {
 		return;
 	}
-	const auto panel = ShownPanel;
 	ShownPanel = nullptr;
 	Expanded = false;
 	ColumnRequested = false;
-	if (PreviousThirdWidth > 0) {
-		Core::App().settings().setThirdColumnWidth(PreviousThirdWidth);
-		PreviousThirdWidth = 0;
+	controller->window().widget()->showRightColumn(nullptr);
+}
+
+void RebindPanel(not_null<Window::SessionController*> controller) {
+	if (!ShownPanel) {
+		return;
 	}
-	if (ForcedThirdColumn) {
-		controller->closeThirdSection();
-		RestoreThirdColumnFlags(controller);
-	} else if (controller->adaptive().isThreeColumn() && panel) {
-		panel->requestClose();
-		controller->updateColumnLayout();
-	} else {
-		controller->showBackFromStack();
-	}
+	ShownPanel->setController(controller);
+	Service::Instance().rememberWindow(controller);
+	ShownPanel->syncAccount();
 }
 
 void ShowPanel(
@@ -1387,38 +1445,16 @@ void ShowPanel(
 		ShownPanel->showTab(tab);
 		return;
 	}
-	auto memento = std::make_shared<Memento>(tab, wide);
-	if (!wide && (controller->canShowThirdSection()
-		|| controller->adaptive().isThreeColumn())) {
-		auto &settings = Core::App().settings();
-		PreviousInfoEnabled = settings.thirdSectionInfoEnabled();
-		PreviousTabbedEnabled = settings.tabbedSelectorSectionEnabled();
-		PreviousThirdWidth = settings.thirdColumnWidth();
-		ColumnRequested = true;
-		Expanded = false;
-		const auto wanted = PanelPreferredWidth();
-		settings.setThirdColumnWidth(wanted);
-		if (!PreviousInfoEnabled && !PreviousTabbedEnabled) {
-			settings.setThirdSectionInfoEnabled(true);
-			ForcedThirdColumn = true;
-		}
-		if (!controller->adaptive().isThreeColumn()) {
-			controller->resizeForThirdSection();
-		} else {
-			const auto current = std::max(PreviousThirdWidth, 0);
-			if (wanted > current) {
-				controller->widget()->tryToExtendWidthBy(wanted - current);
-			}
-		}
-		controller->updateColumnLayout();
-		controller->showSection(
-			std::move(memento),
-			Window::SectionShow(
-				Window::SectionShow::Way::Forward,
-				anim::type::instant).withThirdColumn());
-		return;
-	}
-	controller->showSection(std::move(memento));
+	Expanded = wide;
+	ColumnRequested = true;
+	auto panel = object_ptr<Panel>(
+		controller->window().widget()->bodyWidget(),
+		controller,
+		tab,
+		wide,
+		Window::Column::Third);
+	panel->setFixedWidth(PanelPreferredWidth());
+	controller->window().widget()->showRightColumn(std::move(panel));
 }
 
 bool IsPanel(QWidget *widget) {
@@ -1430,7 +1466,7 @@ bool PanelShown() {
 }
 
 bool PanelColumnActive() {
-	return ColumnRequested || (ShownPanel != nullptr);
+	return false;
 }
 
 bool PanelExpanded() {
@@ -1438,9 +1474,9 @@ bool PanelExpanded() {
 }
 
 int PanelPreferredWidth() {
-	const auto saved = Service::Instance().settings().panelWidth;
-	const auto width = (saved > 0) ? saved : st::collectPanelWidth;
-	return std::max(width, st::collectPanelMinWidth);
+	return Expanded
+		? st::collectPanelExpandedWidth
+		: st::collectPanelWidth;
 }
 
 void RememberPanelWidth(int width) {
@@ -1452,9 +1488,6 @@ void RememberPanelWidth(int width) {
 
 void SetPanelExpanded(bool expanded) {
 	Expanded = expanded;
-	if (!expanded) {
-		Core::App().settings().setThirdColumnWidth(PanelPreferredWidth());
-	}
 }
 
 } // namespace Ayu::SearchCollect

@@ -126,8 +126,12 @@ ayuServiceTimeBadgeTrailingInset: 3px;
 ayuServiceTimeBadgeLastLineWidthAdd: 9px;
 
 collectSearchSkip: 6px;
-collectPanelWidth: 540px;
-collectPanelMinWidth: 420px;
+collectPanelWidth: 580px;
+collectPanelMinWidth: 580px;
+collectPanelExpandedWidth: 820px;
+collectMainWidth: 800px;
+collectDialogsWidth: 260px;
+collectRecordStatusWidth: 56px;
 collectTableIndexWidth: 36px;
 collectTableSourceWidth: 78px;
 collectTableKeywordWidth: 78px;

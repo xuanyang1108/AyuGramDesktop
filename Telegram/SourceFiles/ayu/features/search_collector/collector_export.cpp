@@ -8,10 +8,13 @@
 
 #include <QtCore/QDateTime>
 #include <QtCore/QFile>
+#include <QtCore/QHash>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QStringList>
 
 #include <zlib.h>
+
+#include <algorithm>
 
 namespace Ayu::SearchCollect {
 namespace {
@@ -270,7 +273,8 @@ QByteArray BuildCsv(const std::vector<ResultRow> &rows) {
 [[nodiscard]] QString SheetXml(
 		const QStringList &header,
 		const std::vector<QStringList> &body,
-		const std::vector<int> &widths) {
+		const std::vector<int> &widths,
+		const std::vector<bool> &fresh = {}) {
 	auto sheet = QString::fromLatin1(
 		"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
 		"<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">");
@@ -292,8 +296,9 @@ QByteArray BuildCsv(const std::vector<ResultRow> &rows) {
 	};
 	writeRow(1, header, 1);
 	auto index = 2;
-	for (const auto &cells : body) {
-		writeRow(index, cells, 2);
+	for (auto i = 0; i < int(body.size()); ++i) {
+		const auto highlight = (i < int(fresh.size())) && fresh[i];
+		writeRow(index, body[i], highlight ? 3 : 2);
 		++index;
 	}
 	sheet += u"</sheetData></worksheet>"_q;
@@ -329,11 +334,37 @@ QString ExportFileName(
 		+ extension;
 }
 
-QByteArray BuildXlsx(const std::vector<ResultRow> &rows) {
+QByteArray BuildXlsx(
+		const std::vector<ResultRow> &rows,
+		int,
+		bool) {
+	auto latestByKeyword = QHash<QString, int>();
+	auto firstByKeyword = QHash<QString, int>();
+	for (const auto &row : rows) {
+		const auto key = row.keyword.trimmed().toLower();
+		latestByKeyword[key] = std::max(latestByKeyword.value(key), row.runId);
+		if (!firstByKeyword.contains(key)) {
+			firstByKeyword[key] = row.runId;
+		} else if (firstByKeyword.value(key) != row.runId) {
+			firstByKeyword[key] = -1;
+		}
+	}
+	auto ordered = rows;
+	std::stable_partition(ordered.begin(), ordered.end(), [&](const ResultRow &row) {
+		const auto key = row.keyword.trimmed().toLower();
+		return firstByKeyword.value(key) < 0
+			&& row.runId == latestByKeyword.value(key);
+	});
 	auto groups = std::vector<QStringList>();
 	auto channels = std::vector<QStringList>();
 	auto others = std::vector<QStringList>();
-	for (const auto &row : rows) {
+	auto groupFresh = std::vector<bool>();
+	auto channelFresh = std::vector<bool>();
+	auto otherFresh = std::vector<bool>();
+	for (const auto &row : ordered) {
+		const auto key = row.keyword.trimmed().toLower();
+		const auto fresh = firstByKeyword.value(key) < 0
+			&& row.runId == latestByKeyword.value(key);
 		if (!IsAdRow(row) && row.type == Category::Group) {
 			groups.push_back({
 				QString::number(int(groups.size()) + 1),
@@ -347,6 +378,7 @@ QByteArray BuildXlsx(const std::vector<ResultRow> &rows) {
 				row.adminBots,
 				row.time,
 			});
+			groupFresh.push_back(fresh);
 		} else if (!IsAdRow(row) && row.type == Category::Channel) {
 			channels.push_back({
 				QString::number(int(channels.size()) + 1),
@@ -358,6 +390,7 @@ QByteArray BuildXlsx(const std::vector<ResultRow> &rows) {
 				row.remark,
 				row.time,
 			});
+			channelFresh.push_back(fresh);
 		} else {
 			others.push_back({
 				QString::number(int(others.size()) + 1),
@@ -370,6 +403,7 @@ QByteArray BuildXlsx(const std::vector<ResultRow> &rows) {
 				row.remark,
 				row.time,
 			});
+			otherFresh.push_back(fresh);
 		}
 	}
 	struct Sheet {
@@ -393,7 +427,8 @@ QByteArray BuildXlsx(const std::vector<ResultRow> &rows) {
 				u"采集时间"_q,
 			},
 			groups,
-			{ 8, 32, 38, 12, 16, 16, 12, 22, 22, 18 }),
+			{ 8, 32, 38, 12, 16, 16, 12, 22, 22, 18 },
+			groupFresh),
 	});
 	sheets.push_back({
 		u"频道"_q,
@@ -409,7 +444,8 @@ QByteArray BuildXlsx(const std::vector<ResultRow> &rows) {
 				u"采集时间"_q,
 			},
 			channels,
-			{ 8, 32, 38, 12, 16, 16, 12, 18 }),
+			{ 8, 32, 38, 12, 16, 16, 12, 18 },
+			channelFresh),
 	});
 	if (!others.empty()) {
 		sheets.push_back({
@@ -427,7 +463,8 @@ QByteArray BuildXlsx(const std::vector<ResultRow> &rows) {
 					u"采集时间"_q,
 				},
 				others,
-				{ 8, 10, 32, 38, 12, 16, 16, 12, 18 }),
+				{ 8, 10, 32, 38, 12, 16, 16, 12, 18 },
+				otherFresh),
 		});
 	}
 	if (sheets.empty()) {
@@ -510,10 +547,11 @@ QByteArray BuildXlsx(const std::vector<ResultRow> &rows) {
 			"<font><sz val=\"11\"/><name val=\"Calibri\"/></font>"
 			"<font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font>"
 			"</fonts>"
-			"<fills count=\"3\">"
+			"<fills count=\"4\">"
 			"<fill><patternFill patternType=\"none\"/></fill>"
 			"<fill><patternFill patternType=\"gray125\"/></fill>"
 			"<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFE8F3EC\"/><bgColor indexed=\"64\"/></patternFill></fill>"
+			"<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFE8F5EE\"/><bgColor indexed=\"64\"/></patternFill></fill>"
 			"</fills>"
 			"<borders count=\"2\">"
 			"<border/>"
@@ -522,10 +560,11 @@ QByteArray BuildXlsx(const std::vector<ResultRow> &rows) {
 			"</border>"
 			"</borders>"
 			"<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
-			"<cellXfs count=\"3\">"
+			"<cellXfs count=\"4\">"
 			"<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
 			"<xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\"/>"
 			"<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyBorder=\"1\"/>"
+			"<xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFill=\"1\" applyBorder=\"1\"/>"
 			"</cellXfs>"
 			"</styleSheet>"),
 	});

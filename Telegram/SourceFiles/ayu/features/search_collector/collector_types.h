@@ -79,6 +79,7 @@ struct Settings {
 	bool dedupeByLink = true;
 	bool filterAds = true;
 	int panelWidth = 0;
+	QString exportDir;
 	std::array<bool, kCategoryCount> categories{};
 	AccountPrefs accounts;
 	NotifySettings notify;
@@ -138,6 +139,9 @@ struct Progress {
 	int dedupedChannels = 0;
 	int finalGroups = 0;
 	int finalChannels = 0;
+	int historyDedupedGroups = 0;
+	int historyDedupedChannels = 0;
+	bool hasHistoryContext = false;
 	int backupsLeft = 0;
 	std::array<int, kCategoryCount> byType{};
 	std::vector<QString> log;

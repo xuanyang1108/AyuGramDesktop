@@ -20,6 +20,7 @@ void ShowPanel(
 	bool wide = false,
 	bool toggle = true);
 void ClosePanel(not_null<Window::SessionController*> controller);
+void RebindPanel(not_null<Window::SessionController*> controller);
 [[nodiscard]] bool IsPanel(QWidget *widget);
 [[nodiscard]] bool PanelShown();
 [[nodiscard]] bool PanelColumnActive();

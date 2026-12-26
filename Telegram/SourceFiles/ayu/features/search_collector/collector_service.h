@@ -46,8 +46,14 @@ public:
 		return _records;
 	}
 	[[nodiscard]] std::vector<ResultRow> resultsForRun(int runId) const;
+	[[nodiscard]] std::vector<ResultRow> resultsForKeyword(
+		const QString &keyword) const;
+	[[nodiscard]] std::vector<CollectionRecord> keywordRecords() const;
+	void setExportDir(const QString &path);
+	void exportFinishedKeywords();
 	void clearResults();
 	void deleteRecord(int runId);
+	void deleteKeyword(const QString &keyword);
 
 	[[nodiscard]] const Progress &progress() const {
 		return _progress;
@@ -173,6 +179,7 @@ private:
 	bool _searchStageLogged = false;
 	std::vector<QString> _finishedBots;
 	QSet<QString> _links;
+	QSet<QString> _historyLinks;
 	int _nextId = 0;
 	Progress _progress;
 	rpl::event_stream<> _updates;

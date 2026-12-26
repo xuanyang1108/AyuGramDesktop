@@ -31,9 +31,13 @@
 #include "window/window_session_controller.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QPointer>
 #include <QtCore/QStringList>
 #include <QtCore/QRandomGenerator>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QHash>
+#include <QtCore/QSet>
 
 #include <algorithm>
 
@@ -271,6 +275,132 @@ std::vector<ResultRow> Service::resultsForRun(int runId) const {
 	return rows;
 }
 
+std::vector<ResultRow> Service::resultsForKeyword(const QString &keyword) const {
+	auto rows = std::vector<ResultRow>();
+	const auto key = keyword.trimmed();
+	for (const auto &row : _results) {
+		if (row.keyword.trimmed().compare(key, Qt::CaseInsensitive) == 0) {
+			rows.push_back(row);
+		}
+	}
+	return rows;
+}
+
+std::vector<CollectionRecord> Service::keywordRecords() const {
+	struct Bucket {
+		CollectionRecord record;
+		QSet<int> runs;
+		QStringList bots;
+	};
+	auto order = QStringList();
+	auto buckets = QHash<QString, Bucket>();
+	for (const auto &row : _results) {
+		const auto key = row.keyword.trimmed().toLower();
+		if (key.isEmpty()) {
+			continue;
+		}
+		if (!buckets.contains(key)) {
+			order.push_back(key);
+			buckets[key].record.keywords = row.keyword.trimmed();
+		}
+		auto &bucket = buckets[key];
+		bucket.runs.insert(row.runId);
+		const auto bot = row.bot.trimmed();
+		if (!bot.isEmpty() && !bucket.bots.contains(bot, Qt::CaseInsensitive)) {
+			bucket.bots.push_back(bot);
+		}
+		if (row.type == Category::Group) {
+			++bucket.record.groupCount;
+		} else if (row.type == Category::Channel) {
+			++bucket.record.channelCount;
+		}
+		++bucket.record.totalCount;
+		bucket.record.id = std::max(bucket.record.id, row.runId);
+	}
+	for (const auto &record : _records) {
+		for (const auto &part : record.keywords.split(u'、', Qt::SkipEmptyParts)) {
+			const auto key = part.trimmed().toLower();
+			if (!buckets.contains(key)) {
+				continue;
+			}
+			auto &bucket = buckets[key];
+			if (record.startedAt >= bucket.record.startedAt) {
+				bucket.record.startedAt = record.startedAt;
+				bucket.record.finishedAt = record.finishedAt;
+				bucket.record.id = std::max(bucket.record.id, record.id);
+			}
+		}
+	}
+	auto result = std::vector<CollectionRecord>();
+	for (auto i = order.size() - 1; i >= 0; --i) {
+		auto &bucket = buckets[order[i]];
+		bucket.record.bots = bucket.bots.join(u", "_q);
+		bucket.record.status = (bucket.runs.size() > 1)
+			? u"更新"_q
+			: u"首采"_q;
+		result.push_back(bucket.record);
+	}
+	std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
+		return a.startedAt > b.startedAt;
+	});
+	return result;
+}
+
+void Service::setExportDir(const QString &path) {
+	_settings.exportDir = path.trimmed();
+	saveSettings();
+}
+
+void Service::exportFinishedKeywords() {
+	const auto dirPath = _settings.exportDir.trimmed();
+	if (dirPath.isEmpty()) {
+		return;
+	}
+	if (!QDir().mkpath(dirPath)) {
+		log(u"无法创建自动保存目录"_q);
+		return;
+	}
+	auto seen = QSet<QString>();
+	for (const auto &keyword : _keywords) {
+		const auto key = keyword.trimmed().toLower();
+		if (key.isEmpty() || seen.contains(key)) {
+			continue;
+		}
+		seen.insert(key);
+		const auto rows = resultsForKeyword(keyword);
+		if (rows.empty()) {
+			continue;
+		}
+		auto latest = 0;
+		auto runs = QSet<int>();
+		for (const auto &row : rows) {
+			runs.insert(row.runId);
+			latest = std::max(latest, row.runId);
+		}
+		const auto name = ExportFileName(rows, keyword);
+		const auto path = QDir(dirPath).filePath(name);
+		if (WriteExportFile(
+				path,
+				BuildXlsx(rows, latest, runs.size() > 1))) {
+			log(u"已自动保存 "_q + path);
+		} else {
+			log(u"自动保存失败："_q + path);
+		}
+	}
+}
+
+void Service::deleteKeyword(const QString &keyword) {
+	const auto key = keyword.trimmed();
+	_results.erase(
+		std::remove_if(_results.begin(), _results.end(), [&](const ResultRow &row) {
+			return row.keyword.trimmed().compare(key, Qt::CaseInsensitive) == 0;
+		}),
+		_results.end());
+	rebuildLinkIndex();
+	persist();
+	publish();
+}
+
 void Service::deleteRecord(int runId) {
 	_results.erase(
 		std::remove_if(_results.begin(), _results.end(), [&](const ResultRow &row) {
@@ -320,6 +450,9 @@ void Service::clearResults() {
 	_progress.dedupedChannels = 0;
 	_progress.finalGroups = 0;
 	_progress.finalChannels = 0;
+	_progress.historyDedupedGroups = 0;
+	_progress.historyDedupedChannels = 0;
+	_progress.hasHistoryContext = false;
 	_progress.byType = {};
 	_plainCatalog = false;
 	persist();
@@ -386,9 +519,13 @@ void Service::publish() {
 			auto channels = 0;
 			countRunItems(_bots[i].username, QString(), groups, channels);
 			status.state = u"✅"_q;
-			status.detail = u"已完成（群 %1 / 频道 %2）"_q
-				.arg(groups)
-				.arg(channels);
+			status.detail = _progress.hasHistoryContext
+				? u"已完成（去重后新增 群 %1 / 频道 %2）"_q
+					.arg(groups)
+					.arg(channels)
+				: u"已完成（群 %1 / 频道 %2）"_q
+					.arg(groups)
+					.arg(channels);
 		} else if (i == _botIndex && _running) {
 			status.state = _paused ? u"已暂停"_q : u"进行中"_q;
 			status.detail = _progress.keyword;
@@ -874,10 +1011,16 @@ void Service::switchTo(not_null<Main::Account*> account, Phase next) {
 	}) | rpl::take(1) | rpl::on_next([=](Window::SessionController *controller) {
 		_controller = controller;
 		bindSession(&controller->session());
-		ShowPanel(controller, 1, false, false);
+		RebindPanel(controller);
 		enter(next);
 	}, _switchLifetime);
-	window->showAccount(account);
+	const auto widget = QPointer<QWidget>(window->widget());
+	crl::on_main(window->widget(), [=] {
+		if (!widget) {
+			return;
+		}
+		window->showAccount(account);
+	});
 }
 
 void Service::enter(Phase phase) {
@@ -1372,6 +1515,7 @@ void Service::collectPage(bool fromCategory) {
 		_settings.filterAds,
 		_plainCatalog ? std::optional<Category>() : category);
 	auto added = 0;
+	auto pageHistoryDupes = 0;
 	for (const auto &row : rows) {
 		const auto rowCategory = row.category.value_or(category);
 		if (row.remark.isEmpty()
@@ -1399,6 +1543,14 @@ void Service::collectPage(bool fromCategory) {
 			}
 			++_progress.skippedDupes;
 			noteTypeCount(rowCategory, false, true);
+			if (_historyLinks.contains(key)) {
+				++pageHistoryDupes;
+				if (rowCategory == Category::Group) {
+					++_progress.historyDedupedGroups;
+				} else if (rowCategory == Category::Channel) {
+					++_progress.historyDedupedChannels;
+				}
+			}
 			continue;
 		}
 		_links.insert(key);
@@ -1421,10 +1573,18 @@ void Service::collectPage(bool fromCategory) {
 		++added;
 	}
 	persist();
-	log(u"第 %1 页解析 %2 条，新增 %3 条"_q
-		.arg(_page)
-		.arg(rows.size())
-		.arg(added));
+	if (pageHistoryDupes > 0) {
+		log(u"第 %1 页解析 %2 条（含历史对照去重 %3 条，新增 %4 条）"_q
+			.arg(_page)
+			.arg(rows.size())
+			.arg(pageHistoryDupes)
+			.arg(added));
+	} else {
+		log(u"第 %1 页解析 %2 条，新增 %3 条"_q
+			.arg(_page)
+			.arg(rows.size())
+			.arg(added));
+	}
 	enqueueAdmins(before);
 	const auto pageCap = std::max(0, _settings.maxPages);
 	const auto more = fromCategory
@@ -2087,6 +2247,8 @@ void Service::start(
 	_botsQueried = 0;
 	_startedAt = crl::now();
 	_progress = Progress();
+	_historyLinks = _links;
+	_progress.hasHistoryContext = !_historyLinks.isEmpty();
 	_progress.headline = u"开始搜索"_q;
 	log(u"任务开始，关键词 %1 个，机器人 %2 个，分类 %3 个"_q
 		.arg(_keywords.size())
@@ -2201,13 +2363,16 @@ void Service::finishRun(bool completed) {
 		notice(
 			_settings.notify.onFinished,
 			session,
-			u"【搜索采集】任务完成\n关键词：%1 个\n机器人：%2 个\n采集：%3 条，去重后 %4 条\n用时：%5"_q
+			(_progress.hasHistoryContext
+				? u"【搜索采集】任务完成\n关键词：%1 个\n机器人：%2 个\n采集：%3 条，与历史对照去重后新增 %4 条\n用时：%5"_q
+				: u"【搜索采集】任务完成\n关键词：%1 个\n机器人：%2 个\n采集：%3 条，去重后 %4 条\n用时：%5"_q)
 				.arg(_keywords.size())
 				.arg(_botsQueried)
 				.arg(_progress.collected)
 				.arg(_progress.kept)
 				.arg(elapsed));
 		sendFinishedExcel(session);
+		exportFinishedKeywords();
 	}
 	publish();
 }
@@ -2222,7 +2387,9 @@ void Service::sendFinishedExcel(Main::Session *session) {
 	}
 	const auto filename = ExportFileName(rows);
 	const auto bytes = BuildXlsx(rows);
-	const auto caption = u"【搜索采集】结果表格\n关键词：%1\n完成时间：%2\n群组：已采集 %3 / 去重 %4 / 最终 %5\n频道：已采集 %6 / 去重 %7 / 最终 %8\n工作号：%9\n剩余备用号：%10"_q
+	const auto caption = (_progress.hasHistoryContext
+		? u"【搜索采集】结果表格\n关键词：%1\n完成时间：%2\n群组：已采集 %3 / 去重 %4 / 去重后新增 %5\n频道：已采集 %6 / 去重 %7 / 去重后新增 %8\n与历史对照去重后新增\n工作号：%9\n剩余备用号：%10"_q
+		: u"【搜索采集】结果表格\n关键词：%1\n完成时间：%2\n群组：已采集 %3 / 去重 %4 / 最终 %5\n频道：已采集 %6 / 去重 %7 / 最终 %8\n工作号：%9\n剩余备用号：%10"_q)
 		.arg([&] {
 			auto list = QStringList();
 			for (const auto &keyword : _keywords) {
