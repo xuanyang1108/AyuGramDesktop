@@ -97,6 +97,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ayu_settings.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/filters/filters_controller.h"
+#include "ayu/features/observer/observer_controller.h"
 #include "ayu/features/private_forward/forward_controller.h"
 #include "ayu/utils/telegram_helpers.h"
 
@@ -3681,6 +3682,7 @@ HistoryItem *Session::addNewMessage(
 		CheckForSwitchInlineButton(result);
 		if (result) {
 			Ayu::PrivateForward::NotifyNewMessage(result);
+			Ayu::Observer::NotifyNewMessage(result);
 		}
 	}
 	return result;

@@ -1,0 +1,22 @@
+/*
+This file is the source code of AyuGram for Desktop.
+*/
+using "ui/basic.style";
+using "ui/widgets/widgets.style";
+using "window/window.style";
+
+observerCollapsedWidth: 800px;
+observerPanelWidth: 500px;
+observerExpandedWidth: 1300px;
+observerHeaderHeight: 42px;
+observerStatusHeight: 28px;
+observerRowHeight: 46px;
+observerTabHeight: 28px;
+observerPadding: 10px;
+observerSwitchWidth: 34px;
+observerSwitchHeight: 18px;
+observerButtonHeight: 28px;
+observerFieldHeight: 28px;
+observerPreviewHeight: 168px;
+observerFooterHeight: 78px;
+observerRailButton: 56px;

@@ -79,6 +79,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/admin_log/history_admin_log_section.h"
 #include "styles/style_ayu_styles.h"
 #include "styles/style_ayu_icons.h"
+#include "ayu/features/observer/observer_window.h"
 
 
 namespace HistoryView {
@@ -140,6 +141,7 @@ TopBarWidget::TopBarWidget(
 , _menuToggle(this, st::topBarMenuToggle)
 , _recentActions(this, st::topBarRecentActions)
 , _admins(this, st::topBarAdmins)
+, _observerToggle(this, st::topBarInfo)
 , _titlePeerText(st::windowMinWidth / 3)
 , _onlineUpdater([=] { updateOnlineDisplay(); }) {
 	setAttribute(Qt::WA_OpaquePaintEvent);
@@ -175,6 +177,10 @@ TopBarWidget::TopBarWidget(
 	_menuToggle->addClickHandler([=](auto) { showPeerMenu(); });
 	_menuToggle->setAcceptBoth(true, true);
 	_infoToggle->setClickedCallback([=] { toggleInfoSection(); });
+	_observerToggle->setClickedCallback([=] {
+		Ayu::Observer::TogglePanel(_controller);
+	});
+	_observerToggle->setAccessibleName(u"观察工具"_q);
 
 	_recentActions->setClickedCallback([=]
 	{
@@ -1337,6 +1343,8 @@ void TopBarWidget::updateControlsGeometry() {
 	if (!_admins->isHidden()) {
 		_rightTaken += _admins->width();
 	}
+	_observerToggle->moveToRight(_rightTaken, otherButtonsTop);
+	_rightTaken += _observerToggle->width();
 
 	_search->moveToRight(_rightTaken, otherButtonsTop);
 	if (!_search->isHidden()) {

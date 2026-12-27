@@ -257,6 +257,19 @@ set(ayugram_files
         ayu/features/filters/filters_cache_controller.h
         ayu/features/filters/filters_utils.cpp
         ayu/features/filters/filters_utils.h
+        ayu/features/observer/observer_logic.cpp
+        ayu/features/observer/observer_logic.h
+        ayu/features/observer/observer_store.cpp
+        ayu/features/observer/observer_store.h
+        ayu/features/observer/observer_controller.cpp
+        ayu/features/observer/observer_controller.h
+        ayu/features/observer/observer_env.cpp
+        ayu/features/observer/observer_env.h
+        ayu/features/observer/observer_panel.cpp
+        ayu/features/observer/observer_panel.h
+        ayu/features/observer/observer_window.cpp
+        ayu/features/observer/observer_window.h
+        ayu/features/observer/observer_types.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h

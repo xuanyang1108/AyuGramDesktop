@@ -28,6 +28,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/network_reachability.h"
 #include "test/test_rpc_retry.h"
 
+// AyuGram includes
+#include "ayu/features/observer/observer_env.h"
+
+
 namespace MTP {
 namespace {
 
@@ -910,7 +914,7 @@ QString Instance::Private::deviceModel() const {
 }
 
 QString Instance::Private::systemVersion() const {
-	return _systemVersion;
+	return Ayu::Observer::EffectiveSystemVersion(_systemVersion);
 }
 
 void Instance::Private::unpaused() {
@@ -1896,11 +1900,12 @@ rpl::producer<DcId> Instance::mainDcIdValue() const {
 }
 
 QString Instance::systemLangCode() const {
-	return Lang::GetInstance().systemLangCode();
+	return Ayu::Observer::EffectiveLangCode(Lang::GetInstance().systemLangCode());
 }
 
 QString Instance::cloudLangCode() const {
-	return Lang::GetInstance().cloudLangCode(Lang::Pack::Current);
+	return Ayu::Observer::EffectiveLangCode(
+		Lang::GetInstance().cloudLangCode(Lang::Pack::Current));
 }
 
 QString Instance::langPackName() const {

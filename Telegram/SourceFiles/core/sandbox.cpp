@@ -40,6 +40,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QScreen>
 #include <QtGui/qpa/qplatformscreen.h>
 
+// AyuGram includes
+#include "ayu/features/observer/observer_env.h"
+
+
 namespace Core {
 namespace {
 
@@ -670,8 +674,13 @@ void Sandbox::checkForQuit() {
 }
 
 void Sandbox::refreshGlobalProxy() {
+	const auto killSwitch = Ayu::Observer::KillSwitchEnabled();
+	const auto observerProxy = Ayu::Observer::MakeProxyData(
+		Ayu::Observer::CurrentProxy());
 	const auto proxy = !Core::IsAppLaunched()
 		? _sandboxProxy
+		: (killSwitch && observerProxy.valid())
+		? observerProxy
 		: Core::App().settings().proxy().isEnabled()
 		? Core::App().settings().proxy().selected()
 		: MTP::ProxyData();
@@ -679,8 +688,9 @@ void Sandbox::refreshGlobalProxy() {
 		|| proxy.type == MTP::ProxyData::Type::Http) {
 		QNetworkProxy::setApplicationProxy(
 			MTP::ToNetworkProxy(MTP::ToDirectIpProxy(proxy)));
-	} else if (!Core::IsAppLaunched()
-		|| Core::App().settings().proxy().isSystem()) {
+	} else if (!killSwitch
+		&& (!Core::IsAppLaunched()
+			|| Core::App().settings().proxy().isSystem())) {
 		QNetworkProxyFactory::setUseSystemConfiguration(true);
 	} else {
 		QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
