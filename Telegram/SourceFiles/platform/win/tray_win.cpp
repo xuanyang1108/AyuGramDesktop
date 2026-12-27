@@ -131,6 +131,10 @@ bool DarkTasbarValueValid/* = false*/;
 		args.count = 0;
 	}
 
+	AyuAssets::currentAppLogo();
+	if (AyuAssets::currentAppLogoName() == AyuAssets::DEFAULT_ICON) {
+		monochrome = false;
+	}
 	const auto darkMode = IsDarkTaskbar();
 	auto &scaled = (monochrome && darkMode)
 		? (*darkMode
