@@ -165,6 +165,8 @@ set(ayugram_files
         ayu/ui/settings/settings_other.h
         ayu/ui/settings/settings_user_relay.cpp
         ayu/ui/settings/settings_user_relay.h
+        ayu/ui/settings/settings_table_send.cpp
+        ayu/ui/settings/settings_table_send.h
         ayu/ui/settings/filters/settings_filters_list.cpp
         ayu/ui/settings/filters/settings_filters_list.h
         ayu/ui/settings/filters/per_dialog_filter.cpp
@@ -253,6 +255,10 @@ set(ayugram_files
         ayu/features/user_relay/relay_logic.h
         ayu/features/user_relay/relay_controller.cpp
         ayu/features/user_relay/relay_controller.h
+        ayu/features/user_relay/relay_errors.cpp
+        ayu/features/user_relay/relay_errors.h
+        ayu/features/user_relay/table_send.cpp
+        ayu/features/user_relay/table_send.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h

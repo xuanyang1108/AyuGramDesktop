@@ -7,6 +7,8 @@
 #include "ayu/ui/settings/settings_user_relay.h"
 
 #include "ayu/features/user_relay/relay_controller.h"
+#include "ayu/features/user_relay/table_send.h"
+#include "ayu/ui/settings/settings_table_send.h"
 #include "base/call_delayed.h"
 #include "base/unique_qptr.h"
 #include "ayu/ui/settings/settings_main.h"
@@ -1561,41 +1563,63 @@ public:
 	: RpWidget(parent)
 	, _all(Ui::CreateChild<SideAction>(this, u"全部账号"_q, false))
 	, _rules(Ui::CreateChild<SideAction>(this, u"规则设置"_q, false))
+	, _table(Ui::CreateChild<SideAction>(this, u"表格发送"_q, false))
 	, _enableAll(Ui::CreateChild<SideAction>(this, u"全部开启"_q, false))
 	, _pauseAll(Ui::CreateChild<SideAction>(this, u"全部暂停"_q, false))
-	, _back(Ui::CreateChild<SideAction>(this, u"← 返回全部"_q, false)) {
+	, _back(Ui::CreateChild<SideAction>(this, u"← 返回全部"_q, false))
+	, _template(Ui::CreateChild<SideAction>(this, u"下载表格模板"_q, false))
+	, _returnSetup(Ui::CreateChild<SideAction>(this, u"← 返回配号"_q, false)) {
 		resize(1, st::ayuRelayHeaderHeight);
 		_all->show();
 		_rules->show();
+		_table->show();
 		_enableAll->show();
 		_pauseAll->show();
 		_back->show();
+		_template->show();
+		_returnSetup->show();
 	}
 
-	void setRulesTab(bool rules) {
-		_rulesTab = rules;
-		_all->setActive(!rules);
-		_rules->setActive(rules);
-		_enableAll->setVisible(!rules);
-		_pauseAll->setVisible(!rules);
-		_back->setVisible(rules);
+	void setTab(int tab, bool live) {
+		_tab = tab;
+		_live = live;
+		_all->setActive(tab == 0);
+		_rules->setActive(tab == 1);
+		_table->setActive(tab == 2);
+		_enableAll->setVisible(tab == 0);
+		_pauseAll->setVisible(tab == 0);
+		_back->setVisible(tab == 1);
+		_template->setVisible(tab == 2 && !live);
+		_returnSetup->setVisible(tab == 2 && live);
 		resizeToWidth(width());
 		update();
 	}
 
+	void setRulesTab(bool rules) {
+		setTab(rules ? 1 : 0, false);
+	}
+
 	void onAll(Fn<void()> callback) { _all->setClickedCallback(std::move(callback)); }
 	void onRules(Fn<void()> callback) { _rules->setClickedCallback(std::move(callback)); }
+	void onTable(Fn<void()> callback) { _table->setClickedCallback(std::move(callback)); }
 	void onEnableAll(Fn<void()> callback) { _enableAll->setClickedCallback(std::move(callback)); }
 	void onPauseAll(Fn<void()> callback) { _pauseAll->setClickedCallback(std::move(callback)); }
 	void onBack(Fn<void()> callback) { _back->setClickedCallback(std::move(callback)); }
+	void onTemplate(Fn<void()> callback) { _template->setClickedCallback(std::move(callback)); }
+	void onReturnSetup(Fn<void()> callback) { _returnSetup->setClickedCallback(std::move(callback)); }
 
 protected:
 	int resizeGetHeight(int newWidth) override {
 		const auto top = (st::ayuRelayHeaderHeight - _all->height()) / 2;
 		_all->moveToLeft(12, top, newWidth);
 		_rules->moveToLeft(12 + _all->width() + 6, top, newWidth);
-		if (_rulesTab) {
+		_table->moveToLeft(12 + _all->width() + _rules->width() + 12, top, newWidth);
+		if (_tab == 1) {
 			_back->moveToRight(12, top, newWidth);
+		} else if (_tab == 2 && _live) {
+			_returnSetup->moveToRight(12, top, newWidth);
+		} else if (_tab == 2) {
+			_template->moveToRight(12, top, newWidth);
 		} else {
 			_pauseAll->moveToRight(12, top, newWidth);
 			_enableAll->moveToRight(12 + _pauseAll->width() + 6, top, newWidth);
@@ -1610,7 +1634,7 @@ protected:
 		const auto track = QRect(
 			8,
 			(height() - _all->height() - 8) / 2,
-			_all->width() + _rules->width() + 14,
+			_all->width() + _rules->width() + _table->width() + 20,
 			_all->height() + 8);
 		p.setPen(Qt::NoPen);
 		p.setBrush(QColor(194, 224, 200));
@@ -1621,9 +1645,14 @@ protected:
 private:
 	SideAction *_all = nullptr;
 	SideAction *_rules = nullptr;
+	SideAction *_table = nullptr;
 	SideAction *_enableAll = nullptr;
 	SideAction *_pauseAll = nullptr;
 	SideAction *_back = nullptr;
+	SideAction *_template = nullptr;
+	SideAction *_returnSetup = nullptr;
+	int _tab = 0;
+	bool _live = false;
 	bool _rulesTab = false;
 
 };
@@ -1768,9 +1797,29 @@ public:
 		_summary->show();
 		_header->onAll([=] { showOverview(); });
 		_header->onRules([=] { showRules(_editSession); });
+		_header->onTable([=] { showTable(false); });
 		_header->onBack([=] { showOverview(); });
 		_header->onEnableAll([=] { setAllEnabled(true); });
 		_header->onPauseAll([=] { setAllEnabled(false); });
+		_header->onReturnSetup([=] { showTable(false); });
+		_header->onTemplate([=] {
+			FileDialog::GetWritePath(
+				_window->widget(),
+				u"下载表格模板"_q,
+				u"CSV (*.csv)"_q,
+				u"聊天表格模板.csv"_q,
+				[=](QString &&path) {
+					TableSend::WriteTemplate(path);
+				});
+		});
+		TableSend::Engine::Instance().changes(
+		) | rpl::on_next([=] {
+			if (_tableTab) {
+				base::call_delayed(crl::time(0), this, [=] {
+					showTable(_tableLive);
+				});
+			}
+		}, lifetime());
 		_summary->paintRequest() | rpl::on_next([=] {
 			paintSummary();
 		}, _summary->lifetime());
@@ -1820,8 +1869,8 @@ protected:
 
 	void updateControls() {
 		_header->setGeometry(0, 0, width(), st::ayuRelayHeaderHeight);
-		const auto summaryHeight = _rulesTab ? 0 : st::ayuRelaySummaryHeight;
-		_summary->setVisible(!_rulesTab);
+		const auto summaryHeight = (_rulesTab || _tableTab) ? 0 : st::ayuRelaySummaryHeight;
+		_summary->setVisible(!_rulesTab && !_tableTab);
 		_summary->setGeometry(0, st::ayuRelayHeaderHeight, width(), summaryHeight);
 		const auto top = st::ayuRelayHeaderHeight + summaryHeight;
 		_scroll->setGeometry(0, top, width(), std::max(height() - top, 1));
@@ -1866,6 +1915,28 @@ private:
 			hint);
 	}
 
+	void showTable(bool live) {
+		_rulesTab = false;
+		_tableTab = true;
+		_tableLive = live;
+		_save = nullptr;
+		_header->setTab(2, live);
+		auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
+		const auto layout = owned.data();
+		if (live) {
+			FillTableSendLive(layout, _window, [=] { showTable(true); });
+		} else {
+			FillTableSendSetup(
+				layout,
+				_window,
+				[=] { showTable(true); },
+				[=] { showTable(false); });
+		}
+		_inner = _scroll->setOwnedWidget(std::move(owned));
+		_inner->resizeToWidth(std::max(width(), 1));
+		updateControls();
+	}
+
 	void setAllEnabled(bool enabled) {
 		for (const auto &account : Core::App().domain().orderedAccounts()) {
 			if (!account->sessionExists()) {
@@ -1882,8 +1953,9 @@ private:
 
 	void showOverview() {
 		_rulesTab = false;
+		_tableTab = false;
 		_save = nullptr;
-		_header->setRulesTab(false);
+		_header->setTab(0, false);
 		auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
 		const auto layout = owned.data();
 		AddSkip(layout, 8);
@@ -1931,8 +2003,9 @@ private:
 			return;
 		}
 		_rulesTab = true;
+		_tableTab = false;
 		_editSession = session;
-		_header->setRulesTab(true);
+		_header->setTab(1, false);
 		auto fields = RuleFields();
 		if (const auto relay = Controller::TryGet(session)) {
 			const auto rules = relay->rules();
@@ -1992,6 +2065,8 @@ private:
 	Main::Session *_editSession = nullptr;
 	Fn<void(bool quiet)> _save;
 	bool _rulesTab = false;
+	bool _tableTab = false;
+	bool _tableLive = false;
 	bool _enabled = false;
 
 };

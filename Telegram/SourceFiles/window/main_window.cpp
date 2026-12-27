@@ -663,15 +663,8 @@ void MainWindow::updatePalette() {
 }
 
 int MainWindow::computeMinWidth() const {
-	auto filters = 0;
-	if (const auto session = sessionController()) {
-		filters = session->filtersWidth();
-	}
 	const auto right = _rightColumn ? _rightColumn->width() : 0;
-	auto result = filters
-		+ st::ayuRelayLeftWidth
-		+ st::ayuRelayChatWidth
-		+ right;
+	auto result = st::ayuRelayWindowWidth + right;
 	if (const auto screen = this->screen()) {
 		result = std::min(result, screen->availableGeometry().width());
 	}

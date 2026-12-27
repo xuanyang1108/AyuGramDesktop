@@ -6,6 +6,8 @@
 // Copyright @Radolyn, 2026
 #include "ayu/features/user_relay/relay_controller.h"
 
+#include "ayu/features/user_relay/relay_errors.h"
+
 #include "api/api_common.h"
 #include "ayu/libs/json.hpp"
 #include "base/algorithm.h"
@@ -646,12 +648,23 @@ QString Controller::accountStatus() const {
 	if (!state.fields.enabled) {
 		return u"已暂停"_q;
 	}
+	const auto shown = [](const std::string &error) {
+		const auto text = QString::fromStdString(error);
+		auto code = !text.isEmpty();
+		for (const auto ch : text) {
+			if (!ch.isUpper() && !ch.isDigit() && ch != QLatin1Char('_')) {
+				code = false;
+				break;
+			}
+		}
+		return code ? TranslateRpcError(text) : text;
+	};
 	if (!state.lastError.empty()) {
-		return QString::fromStdString(state.lastError);
+		return shown(state.lastError);
 	}
 	for (const auto &target : state.targets) {
 		if (!target.lastError.empty()) {
-			return QString::fromStdString(target.lastError);
+			return shown(target.lastError);
 		}
 	}
 	auto forwarded = std::int64_t(0);
@@ -1069,10 +1082,13 @@ void Controller::pump() {
 			if (flood) {
 				CompleteFlood(*rule, targetIndex, std::max(seconds, 1), NowMs());
 			} else if (permanent) {
-				CompleteFailure(*rule, targetIndex, type.toStdString());
+				CompleteFailure(
+					*rule,
+					targetIndex,
+					TranslateRpcError(type).toStdString());
 				const auto status = (type == u"CHAT_FORWARDS_RESTRICTED"_q)
 					? u"跳过（禁止转发）"_q
-					: (u"失败（"_q + type + u"）"_q);
+					: TranslateRpcError(type);
 				for (const auto &item : sent) {
 					writeRecord(
 						*rule,

@@ -10,8 +10,9 @@
 using "ui/basic.style";
 using "ui/widgets/widgets.style";
 
-ayuRelayLeftWidth: 320px;
-ayuRelayChatWidth: 520px;
+ayuRelayLeftWidth: 260px;
+ayuRelayChatWidth: 540px;
+ayuRelayWindowWidth: 800px;
 ayuRelayPanelWidth: 500px;
 ayuRelayHeaderHeight: 52px;
 ayuRelaySummaryHeight: 36px;
