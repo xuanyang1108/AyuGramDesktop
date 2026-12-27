@@ -162,7 +162,7 @@ void Panel::setup() {
 
 	const auto followTitle = Ui::CreateChild<Ui::FlatLabel>(
 		_cleanupPage.data(),
-		rpl::single(Zh("关注咱们的频道与机器人")),
+		rpl::single(Zh("关注咱们的群、频道与机器人")),
 		st::accountCleanerSection);
 	followTitle->setObjectName(u"cleanerFollowTitle"_q);
 
@@ -182,31 +182,59 @@ void Panel::setup() {
 
 	const auto folderTitle = Ui::CreateChild<Ui::FlatLabel>(
 		_cleanupPage.data(),
-		rpl::single(Zh("归入统一分组文件夹")),
+		rpl::single(Zh("按群、频道、机器人分文件夹")),
 		st::accountCleanerSection);
 	folderTitle->setObjectName(u"cleanerFolderTitle"_q);
 
-	const auto folder = Ui::CreateChild<Ui::InputField>(
-		_cleanupPage.data(),
+	const auto folderRow = Ui::CreateChild<Ui::RpWidget>(_cleanupPage.data());
+	folderRow->setObjectName(u"cleanerFolderRow"_q);
+	const auto groupFolder = Ui::CreateChild<Ui::InputField>(
+		folderRow,
 		st::defaultInputField,
 		Ui::InputField::Mode::SingleLine,
-		rpl::single(Zh("咱们官方")));
-	folder->setObjectName(u"cleanerFolder"_q);
-	folder->setText(cfg.folderName);
+		rpl::single(Zh("群")));
+	groupFolder->setObjectName(u"cleanerGroupFolder"_q);
+	groupFolder->setText(cfg.groupFolderName);
+	const auto channelFolder = Ui::CreateChild<Ui::InputField>(
+		folderRow,
+		st::defaultInputField,
+		Ui::InputField::Mode::SingleLine,
+		rpl::single(Zh("频道")));
+	channelFolder->setObjectName(u"cleanerChannelFolder"_q);
+	channelFolder->setText(cfg.channelFolderName);
+	const auto botFolder = Ui::CreateChild<Ui::InputField>(
+		folderRow,
+		st::defaultInputField,
+		Ui::InputField::Mode::SingleLine,
+		rpl::single(Zh("机器人")));
+	botFolder->setObjectName(u"cleanerBotFolder"_q);
+	botFolder->setText(cfg.botFolderName);
 
 	const auto autoFolder = Ui::CreateChild<Ui::Checkbox>(
 		_cleanupPage.data(),
-		Zh("自动创建并归类"),
+		Zh("按 群/频道/机器人 自动分 3 个文件夹"),
 		cfg.autoFolder,
 		st::defaultCheckbox);
 	autoFolder->setObjectName(u"cleanerAutoFolder"_q);
+
+	const auto autoArchive = Ui::CreateChild<Ui::Checkbox>(
+		_cleanupPage.data(),
+		Zh("关注后自动归档"),
+		cfg.autoArchive,
+		st::defaultCheckbox);
+	autoArchive->setObjectName(u"cleanerAutoArchive"_q);
 
 	follow->changes() | rpl::on_next([=] {
 		persistFromUi();
 		rebuildParseHints();
 	}, _lifetime);
-	folder->changes() | rpl::on_next([=] { persistFromUi(); }, _lifetime);
+	groupFolder->changes() | rpl::on_next([=] { persistFromUi(); }, _lifetime);
+	channelFolder->changes() | rpl::on_next([=] { persistFromUi(); }, _lifetime);
+	botFolder->changes() | rpl::on_next([=] { persistFromUi(); }, _lifetime);
 	autoFolder->checkedChanges() | rpl::on_next([=](bool) {
+		persistFromUi();
+	}, _lifetime);
+	autoArchive->checkedChanges() | rpl::on_next([=](bool) {
 		persistFromUi();
 	}, _lifetime);
 
@@ -406,14 +434,21 @@ void Panel::persistFromUi() {
 	if (const auto follow = _cleanupPage->findChild<Ui::InputField*>(u"cleanerFollow"_q)) {
 		cfg.followTargets = follow->getLastText();
 	}
-	if (const auto folder = _cleanupPage->findChild<Ui::InputField*>(u"cleanerFolder"_q)) {
-		cfg.folderName = folder->getLastText().trimmed();
-		if (cfg.folderName.isEmpty()) {
-			cfg.folderName = Zh("咱们官方");
+	const auto readFolderName = [&](const QString &objectName, const QString &fallback) {
+		if (const auto field = _cleanupPage->findChild<Ui::InputField*>(objectName)) {
+			const auto value = field->getLastText().trimmed();
+			return value.isEmpty() ? fallback : value;
 		}
-	}
+		return fallback;
+	};
+	cfg.groupFolderName = readFolderName(u"cleanerGroupFolder"_q, Zh("群"));
+	cfg.channelFolderName = readFolderName(u"cleanerChannelFolder"_q, Zh("频道"));
+	cfg.botFolderName = readFolderName(u"cleanerBotFolder"_q, Zh("机器人"));
 	if (const auto autoFolder = _cleanupPage->findChild<Ui::Checkbox*>(u"cleanerAutoFolder"_q)) {
 		cfg.autoFolder = autoFolder->checked();
+	}
+	if (const auto autoArchive = _cleanupPage->findChild<Ui::Checkbox*>(u"cleanerAutoArchive"_q)) {
+		cfg.autoArchive = autoArchive->checked();
 	}
 	if (const auto keyword = _botPage->findChild<Ui::InputField*>(u"botKeyword"_q)) {
 		cfg.botKeyword = keyword->getLastText();
@@ -586,11 +621,30 @@ void Panel::updateGeometry() {
 			place(hints, std::max(36, hints->height()));
 		}
 		place(_cleanupPage->findChild<Ui::FlatLabel*>(u"cleanerFolderTitle"_q), 22);
-		if (const auto folder = _cleanupPage->findChild<Ui::InputField*>(u"cleanerFolder"_q)) {
-			place(folder, folder->height());
+		if (const auto row = _cleanupPage->findChild<Ui::RpWidget*>(u"cleanerFolderRow"_q)) {
+			const auto gap = st::accountCleanerFolderGap;
+			const auto rowW = innerW - 2 * pad;
+			const auto fieldW = (rowW - 2 * gap) / 3;
+			const auto group = row->findChild<Ui::InputField*>(u"cleanerGroupFolder"_q);
+			const auto fieldH = group
+				? group->height()
+				: st::accountCleanerFolderRowHeight;
+			place(row, fieldH);
+			if (group) {
+				group->setGeometry(0, 0, fieldW, fieldH);
+			}
+			if (const auto channel = row->findChild<Ui::InputField*>(u"cleanerChannelFolder"_q)) {
+				channel->setGeometry(fieldW + gap, 0, fieldW, fieldH);
+			}
+			if (const auto bot = row->findChild<Ui::InputField*>(u"cleanerBotFolder"_q)) {
+				bot->setGeometry(2 * (fieldW + gap), 0, fieldW, fieldH);
+			}
 		}
 		if (const auto autoFolder = _cleanupPage->findChild<Ui::Checkbox*>(u"cleanerAutoFolder"_q)) {
 			place(autoFolder, autoFolder->height());
+		}
+		if (const auto autoArchive = _cleanupPage->findChild<Ui::Checkbox*>(u"cleanerAutoArchive"_q)) {
+			place(autoArchive, autoArchive->height());
 		}
 		_cleanupPage->setGeometry(0, 0, innerW, y + 8);
 		if (const auto inner = _scroll->widget()) {

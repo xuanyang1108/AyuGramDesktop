@@ -133,6 +133,8 @@ accountCleanerTabHeight: 42px;
 accountCleanerFooterHeight: 124px;
 accountCleanerRowHeight: 36px;
 accountCleanerFollowHeight: 110px;
+accountCleanerFolderGap: 6px;
+accountCleanerFolderRowHeight: 36px;
 
 accountCleanerTitle: FlatLabel(defaultFlatLabel) {
 	textFg: windowBoldFg;

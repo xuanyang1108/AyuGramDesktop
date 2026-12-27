@@ -23,7 +23,9 @@ QString Zh(const char *utf8) {
 
 Config LoadConfig() {
 	auto result = Config{
-		.folderName = Zh("咱们官方"),
+		.groupFolderName = Zh("群"),
+		.channelFolderName = Zh("频道"),
+		.botFolderName = Zh("机器人"),
 		.botKeyword = Zh("测试"),
 	};
 	auto file = QFile(ConfigPath());
@@ -36,12 +38,20 @@ Config LoadConfig() {
 	}
 	const auto obj = doc.object();
 	result.followTargets = obj.value(u"followTargets"_q).toString();
-	const auto folder = obj.value(u"folderName"_q).toString();
-	if (!folder.isEmpty()) {
-		result.folderName = folder;
-	}
+	const auto readName = [&](const QString &key, const QString &fallback) {
+		const auto value = obj.value(key).toString().trimmed();
+		return value.isEmpty() ? fallback : value;
+	};
+	result.groupFolderName = readName(u"groupFolderName"_q, result.groupFolderName);
+	result.channelFolderName = readName(
+		u"channelFolderName"_q,
+		result.channelFolderName);
+	result.botFolderName = readName(u"botFolderName"_q, result.botFolderName);
 	if (obj.contains(u"autoFolder"_q)) {
 		result.autoFolder = obj.value(u"autoFolder"_q).toBool(true);
+	}
+	if (obj.contains(u"autoArchive"_q)) {
+		result.autoArchive = obj.value(u"autoArchive"_q).toBool(true);
 	}
 	const auto keyword = obj.value(u"botKeyword"_q).toString();
 	if (!keyword.isEmpty()) {
@@ -77,8 +87,11 @@ void SaveConfig(const Config &config) {
 		}
 	}
 	obj.insert(u"followTargets"_q, config.followTargets);
-	obj.insert(u"folderName"_q, config.folderName);
+	obj.insert(u"groupFolderName"_q, config.groupFolderName);
+	obj.insert(u"channelFolderName"_q, config.channelFolderName);
+	obj.insert(u"botFolderName"_q, config.botFolderName);
 	obj.insert(u"autoFolder"_q, config.autoFolder);
+	obj.insert(u"autoArchive"_q, config.autoArchive);
 	obj.insert(u"botKeyword"_q, config.botKeyword);
 	obj.insert(u"botTimeoutSec"_q, config.botTimeoutSec);
 	obj.insert(u"botIntervalSec"_q, config.botIntervalSec);

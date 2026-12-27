@@ -13,8 +13,11 @@ enum class BotScope {
 
 struct Config {
 	QString followTargets;
-	QString folderName;
+	QString groupFolderName;
+	QString channelFolderName;
+	QString botFolderName;
 	bool autoFolder = true;
+	bool autoArchive = true;
 	QString botKeyword;
 	int botTimeoutSec = 8;
 	double botIntervalSec = 1.5;

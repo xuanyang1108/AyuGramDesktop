@@ -3,7 +3,9 @@
 #include "ayu/features/account_cleaner/cleaner_config.h"
 #include "ayu/features/account_cleaner/cleaner_parse.h"
 #include "mtproto/sender.h"
+#include "base/flat_set.h"
 #include "base/timer.h"
+#include "data/data_types.h"
 
 #include <rpl/event_stream.h>
 #include <rpl/lifetime.h>
@@ -81,8 +83,14 @@ private:
 		Cleanup,
 		Follow,
 		Folder,
+		Archive,
 		BotCheck,
 		BotWait,
+	};
+
+	struct FolderJob {
+		QString name;
+		std::vector<not_null<PeerData*>> peers;
 	};
 
 	void snapshotRun();
@@ -105,7 +113,11 @@ private:
 	void importInvite(const QString &hash, Fn<void(PeerData*)> done);
 	void checkInvite(const QString &hash, Fn<void(PeerData*)> done);
 	void startBot(not_null<PeerData*> peer, const QString &startParam, Fn<void(PeerData*)> done);
-	void saveFolder();
+	void startFolderOrArchive();
+	void saveFolders();
+	void saveFolderNext();
+	void archiveFollowed();
+	void finishCleanup();
 	void collectBots(Fn<void()> done);
 	void runBotNext();
 	void sendBotKeyword(not_null<PeerData*> peer);
@@ -127,10 +139,13 @@ private:
 	std::vector<ScanItem> _scanItems;
 	std::vector<ParsedTarget> _followQueue;
 	std::vector<not_null<PeerData*>> _followedPeers;
+	std::vector<FolderJob> _folderJobs;
+	base::flat_set<FilterId> _reservedFilterIds;
 	std::vector<not_null<PeerData*>> _botQueue;
 	std::vector<BotResult> _botResults;
 	int _cleanupIndex = 0;
 	int _followIndex = 0;
+	int _folderIndex = 0;
 	int _botIndex = 0;
 	int _cleaned = 0;
 	int _followed = 0;

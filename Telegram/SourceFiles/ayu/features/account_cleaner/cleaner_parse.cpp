@@ -104,7 +104,7 @@ ParsedTarget ParseTargetLine(const QString &line) {
 		result.badge = Zh("带参启动");
 	} else {
 		result.kind = TargetKind::Username;
-		result.badge = Zh("公开频道");
+		result.badge = Zh("公开群/频道");
 	}
 	return result;
 }

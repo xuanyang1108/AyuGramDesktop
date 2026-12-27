@@ -23,6 +23,7 @@
 #include <algorithm>
 
 #include <QtCore/QRandomGenerator>
+#include <QtCore/QVector>
 
 namespace Ayu::AccountCleaner {
 namespace {
@@ -73,8 +74,11 @@ Config &Engine::config() {
 
 void Engine::applySharedConfig(const Config &config) {
 	_config.followTargets = config.followTargets;
-	_config.folderName = config.folderName;
+	_config.groupFolderName = config.groupFolderName;
+	_config.channelFolderName = config.channelFolderName;
+	_config.botFolderName = config.botFolderName;
 	_config.autoFolder = config.autoFolder;
+	_config.autoArchive = config.autoArchive;
 	_config.botKeyword = config.botKeyword;
 	_config.botTimeoutSec = config.botTimeoutSec;
 	_config.botIntervalSec = config.botIntervalSec;
@@ -485,18 +489,7 @@ void Engine::runFollowNext() {
 	}
 	if (_followIndex >= int(_followQueue.size())) {
 		persist();
-		if (_runConfig.autoFolder) {
-			_step = Step::Folder;
-			setStatus(Zh("正在归入统一分组文件夹…"));
-			schedule([=] { saveFolder(); });
-		} else {
-			_step = Step::Idle;
-			setStatus(Zh("就绪：预计清理 %1 项，跳过 %2 项，关注 %3 项并归入「%4」")
-				.arg(_cleaned)
-				.arg(protectedCount())
-				.arg(_followed)
-				.arg(_runConfig.folderName));
-		}
+		startFolderOrArchive();
 		return;
 	}
 	const auto target = _followQueue[_followIndex++];
@@ -706,7 +699,8 @@ FilterId Engine::chooseFilterId() const {
 	const auto &list = _session->data().chatsFilters().list();
 	auto id = FilterId(1);
 	const auto used = [&](FilterId value) {
-		return ranges::contains(list, value, &Data::ChatFilter::id);
+		return _reservedFilterIds.contains(value)
+			|| ranges::contains(list, value, &Data::ChatFilter::id);
 	};
 	do {
 		++id;
@@ -714,23 +708,80 @@ FilterId Engine::chooseFilterId() const {
 	return id;
 }
 
-void Engine::saveFolder() {
+void Engine::startFolderOrArchive() {
+	if (_runConfig.autoFolder) {
+		_step = Step::Folder;
+		setStatus(Zh("正在按群、频道、机器人归入文件夹…"));
+		schedule([=] { saveFolders(); });
+		return;
+	}
+	if (_runConfig.autoArchive) {
+		_step = Step::Archive;
+		setStatus(Zh("正在归档已关注的群、频道与机器人…"));
+		schedule([=] { archiveFollowed(); });
+		return;
+	}
+	finishCleanup();
+}
+
+void Engine::saveFolders() {
 	if (!_session->data().chatsFilters().loaded()) {
 		_session->data().chatsFilters().load();
-		scheduleMs(600, [=] { saveFolder(); });
+		scheduleMs(600, [=] { saveFolders(); });
 		return;
 	}
-	auto always = base::flat_set<not_null<History*>>();
+	_folderJobs.clear();
+	_reservedFilterIds.clear();
+	_folderIndex = 0;
+	auto groups = FolderJob{ _runConfig.groupFolderName };
+	auto channels = FolderJob{ _runConfig.channelFolderName };
+	auto bots = FolderJob{ _runConfig.botFolderName };
+	auto seen = base::flat_set<PeerId>();
 	for (const auto &peer : _followedPeers) {
-		always.insert(_session->data().history(peer));
+		if (!seen.emplace(peer->id).second) {
+			continue;
+		}
+		if (const auto user = peer->asUser(); user && user->isBot()) {
+			bots.peers.push_back(peer);
+		} else if (peer->isChat()
+			|| (peer->asChannel() && peer->asChannel()->isMegagroup())) {
+			groups.peers.push_back(peer);
+		} else if (peer->asChannel() && !peer->asChannel()->isMegagroup()) {
+			channels.peers.push_back(peer);
+		}
 	}
-	if (always.empty()) {
+	if (!groups.peers.empty() && !groups.name.isEmpty()) {
+		_folderJobs.push_back(std::move(groups));
+	}
+	if (!channels.peers.empty() && !channels.name.isEmpty()) {
+		_folderJobs.push_back(std::move(channels));
+	}
+	if (!bots.peers.empty() && !bots.name.isEmpty()) {
+		_folderJobs.push_back(std::move(bots));
+	}
+	saveFolderNext();
+}
+
+void Engine::saveFolderNext() {
+	if (_stop) {
 		_step = Step::Idle;
-		setStatus(Zh("整理完成：清理 %1 项，关注成功 %2 项，失败 %3 项")
-			.arg(_cleaned)
-			.arg(_followed)
-			.arg(_followFailed));
+		setStatus(Zh("已停止"));
 		return;
+	}
+	if (_folderIndex >= int(_folderJobs.size())) {
+		if (_runConfig.autoArchive) {
+			_step = Step::Archive;
+			setStatus(Zh("正在归档已关注的群、频道与机器人…"));
+			schedule([=] { archiveFollowed(); });
+			return;
+		}
+		finishCleanup();
+		return;
+	}
+	const auto &job = _folderJobs[_folderIndex];
+	auto always = base::flat_set<not_null<History*>>();
+	for (const auto &peer : job.peers) {
+		always.insert(_session->data().history(peer));
 	}
 	auto existingId = FilterId(0);
 	auto iconEmoji = QString();
@@ -739,7 +790,7 @@ void Engine::saveFolder() {
 	auto pinned = std::vector<not_null<History*>>();
 	auto never = base::flat_set<not_null<History*>>();
 	for (const auto &filter : _session->data().chatsFilters().list()) {
-		if (filter.id() && filter.titleText().text == _runConfig.folderName) {
+		if (filter.id() && filter.titleText().text == job.name) {
 			existingId = filter.id();
 			iconEmoji = filter.iconEmoji();
 			colorIndex = filter.colorIndex();
@@ -749,8 +800,10 @@ void Engine::saveFolder() {
 			break;
 		}
 	}
+	flags = flags & ~Data::ChatFilter::Flag::NoArchived;
 	const auto id = existingId ? existingId : chooseFilterId();
-	auto title = Data::ChatFilterTitle{ TextWithEntities{ _runConfig.folderName } };
+	_reservedFilterIds.emplace(id);
+	auto title = Data::ChatFilterTitle{ TextWithEntities{ job.name } };
 	auto filter = Data::ChatFilter(
 		id,
 		std::move(title),
@@ -762,21 +815,65 @@ void Engine::saveFolder() {
 		std::move(never));
 	const auto tl = filter.tl();
 	_session->data().chatsFilters().set(filter);
+	setStatus(Zh("正在保存文件夹「%1」…").arg(job.name));
 	_api.request(MTPmessages_UpdateDialogFilter(
 		MTP_flags(MTPmessages_UpdateDialogFilter::Flag::f_filter),
 		MTP_int(id),
 		tl
 	)).done([=] {
-		_step = Step::Idle;
-		setStatus(Zh("就绪：预计清理 %1 项，跳过 %2 项，关注 %3 项并归入「%4」")
-			.arg(_cleaned)
-			.arg(protectedCount())
-			.arg(_followed)
-			.arg(_runConfig.folderName));
+		++_folderIndex;
+		schedule([=] { saveFolderNext(); });
 	}).fail([=](const MTP::Error &) {
-		_step = Step::Idle;
-		setStatus(Zh("文件夹保存失败，清理与关注已完成"));
+		++_folderIndex;
+		schedule([=] { saveFolderNext(); });
 	}).handleFloodErrors().send();
+}
+
+void Engine::archiveFollowed() {
+	if (_stop) {
+		_step = Step::Idle;
+		setStatus(Zh("已停止"));
+		return;
+	}
+	auto peers = QVector<MTPInputFolderPeer>();
+	auto seen = base::flat_set<PeerId>();
+	peers.reserve(int(_followedPeers.size()));
+	for (const auto &peer : _followedPeers) {
+		if (!seen.emplace(peer->id).second) {
+			continue;
+		}
+		peers.push_back(MTP_inputFolderPeer(
+			peer->input(),
+			MTP_int(Data::Folder::kId)));
+	}
+	if (peers.isEmpty()) {
+		finishCleanup();
+		return;
+	}
+	_api.request(MTPfolders_EditPeerFolders(
+		MTP_vector<MTPInputFolderPeer>(peers)
+	)).done([=](const MTPUpdates &result) {
+		_session->api().applyUpdates(result);
+		auto archived = base::flat_set<PeerId>();
+		for (const auto &peer : _followedPeers) {
+			if (!archived.emplace(peer->id).second) {
+				continue;
+			}
+			_session->data().history(peer)->setFolder(
+				_session->data().folder(Data::Folder::kId));
+		}
+		finishCleanup();
+	}).fail([=](const MTP::Error &) {
+		finishCleanup();
+	}).handleFloodErrors().send();
+}
+
+void Engine::finishCleanup() {
+	_step = Step::Idle;
+	setStatus(Zh("整理完成：清理 %1 项，关注成功 %2 项，失败 %3 项")
+		.arg(_cleaned)
+		.arg(_followed)
+		.arg(_followFailed));
 }
 
 void Engine::startBotCheck() {
@@ -832,7 +929,7 @@ void Engine::collectBots(Fn<void()> done) {
 	}
 	if (_runConfig.botScope == BotScope::Folder) {
 		for (const auto &filter : _session->data().chatsFilters().list()) {
-			if (!filter.id() || filter.titleText().text != _runConfig.folderName) {
+			if (!filter.id() || filter.titleText().text != _runConfig.botFolderName) {
 				continue;
 			}
 			for (const auto &history : filter.always()) {
