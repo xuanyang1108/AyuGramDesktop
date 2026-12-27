@@ -284,11 +284,8 @@ void Engine::loadDialogsThen(Fn<void()> next) {
 		const auto mainLoaded = _session->data().chatsList()->loaded();
 		const auto archive = _session->data().folderLoaded(Data::Folder::kId);
 		const auto archiveLoaded = !archive || archive->chatsList()->loaded();
-		if (!mainLoaded) {
-			_session->api().requestMoreDialogs(nullptr);
-		}
-		if (archive && !archiveLoaded) {
-			_session->api().requestMoreDialogs(archive);
+		if (!mainLoaded || (archive && !archiveLoaded)) {
+			_session->api().requestMoreDialogsIfNeeded();
 		}
 		if (mainLoaded && archiveLoaded) {
 			next();

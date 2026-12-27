@@ -1,6 +1,8 @@
 #pragma once
 
+#include "base/object_ptr.h"
 #include "ui/rp_widget.h"
+#include "ui/widgets/scroll_area.h"
 
 namespace Main {
 class Session;

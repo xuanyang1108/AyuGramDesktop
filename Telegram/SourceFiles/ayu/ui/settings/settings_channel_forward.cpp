@@ -15,13 +15,17 @@
 #include "data/data_chat_participant_status.h"
 #include "data/data_forum.h"
 #include "data/data_forum_topic.h"
+#include "data/data_peer.h"
 #include "data/data_peer_id.h"
+#include "data/data_session.h"
 #include "history/history.h"
+#include "main/main_session.h"
 #include "lang_auto.h"
 #include "rpl/event_stream.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common.h"
 #include "styles/style_boxes.h"
+#include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 #include "ui/boxes/confirm_box.h"
@@ -203,10 +207,10 @@ void EditRule(
 						if (state->sourcePeerId == state->targetPeerId) {
 							state->targetPeerId = 0;
 							state->topicId = 0;
-							targetText->fire(tr::ayu_ChannelForwardUnset(tr::now));
-							topicText->fire(tr::ayu_ChannelForwardUnset(tr::now));
+							targetText->fire_copy(tr::ayu_ChannelForwardUnset(tr::now));
+							topicText->fire_copy(tr::ayu_ChannelForwardUnset(tr::now));
 						}
-						sourceText->fire(peer->name());
+						sourceText->fire_copy(peer->name());
 					}));
 		});
 		box->addRow(object_ptr<Ui::FlatLabel>(
@@ -226,8 +230,8 @@ void EditRule(
 					[=](not_null<PeerData*> peer) {
 						state->targetPeerId = std::int64_t(peer->id.value);
 						state->topicId = 0;
-						targetText->fire(peer->name());
-						topicText->fire(
+						targetText->fire_copy(peer->name());
+						topicText->fire_copy(
 							peer->isForum()
 								? tr::ayu_ChannelForwardTopicRequired(tr::now)
 								: tr::ayu_ChannelForwardNoTopicNeeded(tr::now));
@@ -278,7 +282,7 @@ void EditRule(
 						st::settingsButtonNoIcon
 					))->addClickHandler([=] {
 						state->topicId = id;
-						topicText->fire(title);
+						topicText->fire_copy(title);
 						topicBox->closeBox();
 					});
 				}
@@ -322,7 +326,7 @@ void EditRule(
 		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
 		if (state->id) {
 			box->addButton(tr::ayu_ChannelForwardDelete(), [=] {
-				window->show(MakeConfirmBox({
+				window->show(Ui::MakeConfirmBox({
 					.text = tr::ayu_ChannelForwardDeleteConfirm(),
 					.confirmed = [=](Fn<void()> close) {
 						forwarder->removeChannelRule(state->id);
@@ -458,7 +462,7 @@ void BuildPage(SectionBuilder &builder) {
 				forwarder->setChannelGlobal(false);
 				return;
 			}
-			window->show(MakeConfirmBox({
+			window->show(Ui::MakeConfirmBox({
 				.text = tr::ayu_ChannelForwardEnableWarn(),
 				.confirmed = [=](Fn<void()> close) {
 					forwarder->setChannelGlobal(true);

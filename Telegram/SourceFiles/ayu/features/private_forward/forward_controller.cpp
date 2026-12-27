@@ -21,6 +21,7 @@
 #include "data/data_document.h"
 #include "data/data_forum_topic.h"
 #include "data/data_peer.h"
+#include "data/data_photo.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "data/notify/data_notify_settings.h"
@@ -1481,10 +1482,10 @@ void Controller::sendText(
 	auto flags = Flag(0);
 	auto reply = MTPInputReplyTo();
 	if (inForum && topicId) {
-		flags |= Flag::f_reply_to;
+		flags = flags | Flag::f_reply_to;
 		reply = ForumReply(topicId);
 	} else if (replyTo) {
-		flags |= Flag::f_reply_to;
+		flags = flags | Flag::f_reply_to;
 		reply = PrivateReply(replyTo);
 	}
 	const auto session = _session;
@@ -1576,7 +1577,7 @@ void Controller::sendForward(PeerData *target, const Job &job) {
 void Controller::sendCopy(PeerData *forum, const Job &job) {
 	const auto destination = forum
 		? forum
-		: _session->data().peerLoaded(PeerFromKey(job.privatePeer)).get();
+		: _session->data().peerLoaded(PeerFromKey(job.privatePeer));
 	if (!destination) {
 		_private->busy = false;
 		onSendError(u"target_not_loaded"_q);
@@ -1639,10 +1640,10 @@ void Controller::sendCopy(PeerData *forum, const Job &job) {
 		auto flags = Flag(0);
 		auto reply = MTPInputReplyTo();
 		if (inForum) {
-			flags |= Flag::f_reply_to;
+			flags = flags | Flag::f_reply_to;
 			reply = ForumReply(job.topicId);
 		} else if (job.replyTo) {
-			flags |= Flag::f_reply_to;
+			flags = flags | Flag::f_reply_to;
 			reply = PrivateReply(job.replyTo);
 		}
 		const auto session = _session;
@@ -1716,10 +1717,10 @@ void Controller::sendCopy(PeerData *forum, const Job &job) {
 	auto flags = Flag(0);
 	auto reply = MTPInputReplyTo();
 	if (inForum) {
-		flags |= Flag::f_reply_to;
+		flags = flags | Flag::f_reply_to;
 		reply = ForumReply(job.topicId);
 	} else if (job.replyTo) {
-		flags |= Flag::f_reply_to;
+		flags = flags | Flag::f_reply_to;
 		reply = PrivateReply(job.replyTo);
 	}
 	const auto session = _session;
