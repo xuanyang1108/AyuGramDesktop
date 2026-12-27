@@ -267,6 +267,8 @@ set(ayugram_files
         ayu/features/account_cleaner/cleaner_panel.h
         ayu/features/account_cleaner/cleaner_layout.cpp
         ayu/features/account_cleaner/cleaner_layout.h
+        ayu/features/account_cleaner/cleaner_registry.cpp
+        ayu/features/account_cleaner/cleaner_registry.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h

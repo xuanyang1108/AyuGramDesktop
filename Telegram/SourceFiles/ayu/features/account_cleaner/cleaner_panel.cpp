@@ -4,7 +4,11 @@
 #include "ayu/features/account_cleaner/cleaner_engine.h"
 #include "ayu/features/account_cleaner/cleaner_layout.h"
 #include "ayu/features/account_cleaner/cleaner_parse.h"
+#include "ayu/features/account_cleaner/cleaner_registry.h"
 #include "data/data_user.h"
+#include "core/application.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "styles/style_ayu_styles.h"
 #include "styles/style_boxes.h"
@@ -40,8 +44,26 @@ namespace {
 Panel::Panel(QWidget *parent, not_null<Main::Session*> session)
 : RpWidget(parent)
 , _session(session)
-, _engine(std::make_unique<Engine>(session)) {
+, _engine(&Registry::Instance().engine(session)) {
 	setup();
+}
+
+Engine &Panel::engine() const {
+	return *_engine;
+}
+
+void Panel::setSession(not_null<Main::Session*> session) {
+	if (_session == session && _engine) {
+		refreshAccount();
+		refresh();
+		return;
+	}
+	persistFromUi();
+	_session = session;
+	_engine = &Registry::Instance().engine(session);
+	bindEngine();
+	refreshAccount();
+	refresh();
 }
 
 Panel::~Panel() = default;
@@ -70,14 +92,28 @@ void Panel::setup() {
 		st::accountCleanerTitle);
 	title->move(st::accountCleanerPad, st::accountCleanerPad);
 
-	const auto user = _session->user();
 	const auto account = Ui::CreateChild<Ui::FlatLabel>(
 		_header.data(),
-		rpl::single(Zh("当前号：@%1  ·  ID %2")
-			.arg(user->username().isEmpty() ? user->name() : user->username())
-			.arg(QString::number(user->id.value))),
+		rpl::single(QString()),
 		st::accountCleanerMeta);
+	account->setObjectName(u"accountLabel"_q);
 	account->move(st::accountCleanerPad, st::accountCleanerPad + title->height() + 4);
+
+	const auto summary = Ui::CreateChild<Ui::FlatLabel>(
+		_header.data(),
+		rpl::single(QString()),
+		st::accountCleanerMeta);
+	summary->setObjectName(u"runSummary"_q);
+	summary->move(st::accountCleanerPad, st::accountCleanerPad + title->height() + 24);
+
+	const auto stopAll = Ui::CreateChild<Ui::RoundButton>(
+		_header.data(),
+		rpl::single(Zh("全部停止")),
+		st::accountCleanerGhostButton);
+	stopAll->setObjectName(u"btnStopAll"_q);
+	stopAll->setClickedCallback([] {
+		Registry::Instance().stopAll();
+	});
 
 	const auto close = Ui::CreateChild<Ui::RoundButton>(
 		_header.data(),
@@ -105,7 +141,7 @@ void Panel::setup() {
 	_cleanupPage->show();
 	_botPage->hide();
 
-	const auto &cfg = _engine->config();
+	const auto &cfg = engine().config();
 
 	const auto scanTitle = Ui::CreateChild<Ui::FlatLabel>(
 		_cleanupPage.data(),
@@ -115,12 +151,7 @@ void Panel::setup() {
 
 	const auto stats = Ui::CreateChild<Ui::FlatLabel>(
 		_cleanupPage.data(),
-		_engine->changes() | rpl::map([=] {
-			return Zh("全部对话 %1    待清理 %2    受保护跳过 %3")
-				.arg(_engine->totalDialogs())
-				.arg(_engine->pendingCleanup())
-				.arg(_engine->protectedCount());
-		}) | rpl::start_with(Zh("全部对话 0    待清理 0    受保护跳过 0")),
+		rpl::single(Zh("全部对话 0    待清理 0    受保护跳过 0")),
 		st::accountCleanerMeta);
 	stats->setObjectName(u"cleanerStats"_q);
 
@@ -193,15 +224,15 @@ void Panel::setup() {
 	scopeTargets->setObjectName(u"scopeTargets"_q);
 	scopeFolder->setObjectName(u"scopeFolder"_q);
 	scopeAll->setClickedCallback([=] {
-		_engine->config().botScope = BotScope::AllBots;
+		engine().config().botScope = BotScope::AllBots;
 		persistFromUi();
 	});
 	scopeTargets->setClickedCallback([=] {
-		_engine->config().botScope = BotScope::TargetList;
+		engine().config().botScope = BotScope::TargetList;
 		persistFromUi();
 	});
 	scopeFolder->setClickedCallback([=] {
-		_engine->config().botScope = BotScope::Folder;
+		engine().config().botScope = BotScope::Folder;
 		persistFromUi();
 	});
 
@@ -235,12 +266,7 @@ void Panel::setup() {
 
 	const auto botStats = Ui::CreateChild<Ui::FlatLabel>(
 		_botPage.data(),
-		_engine->changes() | rpl::map([=] {
-			return Zh("已测机器人 %1    在线正常 %2    无回复或异常 %3")
-				.arg(_engine->botsTested())
-				.arg(_engine->botsOnline())
-				.arg(_engine->botsFailed());
-		}) | rpl::start_with(Zh("已测机器人 0    在线正常 0    无回复或异常 0")),
+		rpl::single(Zh("已测机器人 0    在线正常 0    无回复或异常 0")),
 		st::accountCleanerMeta);
 	botStats->setObjectName(u"botStats"_q);
 
@@ -249,11 +275,7 @@ void Panel::setup() {
 
 	const auto status = Ui::CreateChild<Ui::FlatLabel>(
 		_footer.data(),
-		_engine->changes() | rpl::map([=] {
-			return _engine->status().isEmpty()
-				? Zh("就绪：可先扫描预览，再一键开始整理")
-				: _engine->status();
-		}) | rpl::start_with(Zh("就绪：可先扫描预览，再一键开始整理")),
+		rpl::single(Zh("就绪：可先扫描预览，再一键开始整理")),
 		st::accountCleanerMeta);
 	status->setObjectName(u"cleanerStatus"_q);
 
@@ -264,29 +286,38 @@ void Panel::setup() {
 	preview->setObjectName(u"btnPreview"_q);
 	preview->setClickedCallback([=] {
 		persistFromUi();
-		_engine->scan(true);
+		engine().scan(true);
 	});
 
 	const auto start = Ui::CreateChild<Ui::RoundButton>(
 		_footer.data(),
-		_engine->changes() | rpl::map([=] {
-			if (_tab == 1) {
-				return _engine->running() ? Zh("停止") : Zh("一键发送测活");
-			}
-			return _engine->running() ? Zh("停止") : Zh("一键开始整理");
-		}) | rpl::start_with(Zh("一键开始整理")),
+		rpl::single(Zh("一键开始整理")),
 		st::accountCleanerPrimaryButton);
 	start->setObjectName(u"btnStart"_q);
 	start->setClickedCallback([=] {
 		persistFromUi();
-		if (_engine->running()) {
-			_engine->stop();
+		if (engine().running()) {
+			engine().stop();
 			return;
 		}
 		if (_tab == 1) {
-			_engine->startBotCheck();
+			engine().startBotCheck();
 		} else {
-			_engine->startCleanup();
+			engine().startCleanup();
+		}
+	});
+
+	const auto startAll = Ui::CreateChild<Ui::RoundButton>(
+		_footer.data(),
+		rpl::single(Zh("全部账号一起整理")),
+		st::accountCleanerGhostButton);
+	startAll->setObjectName(u"btnStartAll"_q);
+	startAll->setClickedCallback([=] {
+		persistFromUi();
+		if (_tab == 1) {
+			Registry::Instance().startAllBotCheck();
+		} else {
+			Registry::Instance().startAllCleanup();
 		}
 	});
 
@@ -297,26 +328,50 @@ void Panel::setup() {
 	copyFailed->setObjectName(u"btnCopy"_q);
 	copyFailed->setClickedCallback([=] {
 		QGuiApplication::clipboard()->setText(
-			_engine->failedBotHandles().join(QChar('\n')));
+			engine().failedBotHandles().join(QChar('\n')));
 	});
 
-	_engine->changes() | rpl::on_next([=] {
+	Registry::Instance().changes() | rpl::on_next([=] {
 		refresh();
 	}, _lifetime);
+	bindEngine();
 
 	_header->resize(PanelWidth(), st::accountCleanerHeaderHeight);
 	_tabs->resize(PanelWidth(), st::accountCleanerTabHeight);
 	close->moveToRight(st::accountCleanerPad, st::accountCleanerPad);
+	stopAll->moveToRight(st::accountCleanerPad, 52);
 	tabCleanup->move(st::accountCleanerPad, 6);
 	tabBots->move(st::accountCleanerPad + tabCleanup->width() + 8, 6);
 
 	rebuildParseHints();
 	showTab(0);
+	refreshAccount();
 	refresh();
 }
 
+void Panel::bindEngine() {
+	_engineLifetime.destroy();
+	engine().changes() | rpl::on_next([=] {
+		refresh();
+	}, _engineLifetime);
+}
+
+void Panel::refreshAccount() {
+	const auto user = _session->user();
+	if (const auto account = _header->findChild<Ui::FlatLabel*>(u"accountLabel"_q)) {
+		account->setText(Zh("当前号：@%1  ·  ID %2")
+			.arg(user->username().isEmpty() ? user->name() : user->username())
+			.arg(QString::number(user->id.value)));
+	}
+	if (const auto summary = _header->findChild<Ui::FlatLabel*>(u"runSummary"_q)) {
+		summary->setText(Zh("运行中账号: %1/%2")
+			.arg(Registry::Instance().runningCount())
+			.arg(Registry::Instance().loggedInCount()));
+	}
+}
+
 void Panel::persistFromUi() {
-	auto &cfg = _engine->config();
+	auto &cfg = engine().config();
 	if (const auto follow = _cleanupPage->findChild<Ui::InputField*>(u"cleanerFollow"_q)) {
 		cfg.followTargets = follow->getLastText();
 	}
@@ -338,7 +393,13 @@ void Panel::persistFromUi() {
 	if (const auto interval = _botPage->findChild<Ui::InputField*>(u"botInterval"_q)) {
 		cfg.botIntervalSec = std::max(0.3, interval->getLastText().toDouble());
 	}
-	_engine->persist();
+	engine().persist();
+	for (const auto &[index, account] : Core::App().domain().accounts()) {
+		if (!account->sessionExists()) {
+			continue;
+		}
+		Registry::Instance().engine(&account->session()).applySharedConfig(cfg);
+	}
 }
 
 void Panel::rebuildParseHints() {
@@ -362,7 +423,7 @@ void Panel::rebuildCleanupList() {
 		return;
 	}
 	list->clear();
-	for (const auto &item : _engine->scanItems()) {
+	for (const auto &item : engine().scanItems()) {
 		const auto row = list->add(object_ptr<Ui::RpWidget>(list));
 		row->resize(PanelWidth() - 2 * st::accountCleanerPad, st::accountCleanerRowHeight);
 		if (item.protect == ProtectReason::None) {
@@ -373,7 +434,7 @@ void Panel::rebuildCleanupList() {
 				st::defaultCheckbox);
 			check->move(0, 6);
 			check->checkedChanges() | rpl::on_next([=, id = item.peerId](bool checked) {
-				_engine->setItemChecked(id, checked);
+				engine().setItemChecked(id, checked);
 			}, row->lifetime());
 		} else {
 			const auto label = Ui::CreateChild<Ui::FlatLabel>(
@@ -392,7 +453,7 @@ void Panel::rebuildBotList() {
 		return;
 	}
 	list->clear();
-	for (const auto &item : _engine->botResults()) {
+	for (const auto &item : engine().botResults()) {
 		const auto row = list->add(object_ptr<Ui::RpWidget>(list));
 		row->resize(PanelWidth() - 2 * st::accountCleanerPad, st::accountCleanerRowHeight);
 		const auto label = Ui::CreateChild<Ui::FlatLabel>(
@@ -414,6 +475,36 @@ void Panel::showTab(int tab) {
 }
 
 void Panel::refresh() {
+	refreshAccount();
+	if (const auto stats = _cleanupPage->findChild<Ui::FlatLabel*>(u"cleanerStats"_q)) {
+		stats->setText(Zh("全部对话 %1    待清理 %2    受保护跳过 %3")
+			.arg(engine().totalDialogs())
+			.arg(engine().pendingCleanup())
+			.arg(engine().protectedCount()));
+	}
+	if (const auto botStats = _botPage->findChild<Ui::FlatLabel*>(u"botStats"_q)) {
+		botStats->setText(Zh("已测机器人 %1    在线正常 %2    无回复或异常 %3")
+			.arg(engine().botsTested())
+			.arg(engine().botsOnline())
+			.arg(engine().botsFailed()));
+	}
+	if (const auto status = _footer->findChild<Ui::FlatLabel*>(u"cleanerStatus"_q)) {
+		status->setText(engine().status().isEmpty()
+			? Zh("就绪：可先扫描预览，再一键开始整理")
+			: engine().status());
+	}
+	if (const auto start = _footer->findChild<Ui::RoundButton*>(u"btnStart"_q)) {
+		if (_tab == 1) {
+			start->setText(engine().running() ? Zh("停止") : Zh("一键发送测活"));
+		} else {
+			start->setText(engine().running() ? Zh("停止") : Zh("一键开始整理"));
+		}
+	}
+	if (const auto startAll = _footer->findChild<Ui::RoundButton*>(u"btnStartAll"_q)) {
+		startAll->setText((_tab == 1)
+			? Zh("全部账号一起测活")
+			: Zh("全部账号一起整理"));
+	}
 	if (_tab == 0) {
 		rebuildCleanupList();
 	} else {
@@ -504,7 +595,8 @@ void Panel::updateGeometry() {
 	const auto preview = _footer->findChild<Ui::RoundButton*>(u"btnPreview"_q);
 	const auto start = _footer->findChild<Ui::RoundButton*>(u"btnStart"_q);
 	const auto copy = _footer->findChild<Ui::RoundButton*>(u"btnCopy"_q);
-	if (preview && start && copy) {
+	const auto startAll = _footer->findChild<Ui::RoundButton*>(u"btnStartAll"_q);
+	if (preview && start && copy && startAll) {
 		preview->setVisible(_tab == 0);
 		copy->setVisible(_tab == 1);
 		const auto by = 40;
@@ -515,6 +607,11 @@ void Panel::updateGeometry() {
 			copy->move(pad, by);
 			start->move(w - pad - start->width(), by);
 		}
+		startAll->move(pad, 80);
+	}
+	if (const auto stopAll = _header->findChild<Ui::RoundButton*>(u"btnStopAll"_q)) {
+		stopAll->setVisible(Registry::Instance().runningCount() > 0);
+		stopAll->moveToRight(st::accountCleanerPad, 52);
 	}
 }
 

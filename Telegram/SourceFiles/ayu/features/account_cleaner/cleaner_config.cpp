@@ -61,15 +61,21 @@ Config LoadConfig() {
 	} else if (scope == u"folder"_q) {
 		result.botScope = BotScope::Folder;
 	}
-	for (const auto &value : obj.value(u"followedPeerIds"_q).toArray()) {
-		result.followedPeerIds.push_back(qint64(value.toDouble()));
-	}
 	return result;
 }
 
 void SaveConfig(const Config &config) {
 	QDir().mkpath(cWorkingDir() + u"tdata"_q);
 	auto obj = QJsonObject();
+	{
+		auto file = QFile(ConfigPath());
+		if (file.open(QIODevice::ReadOnly)) {
+			const auto doc = QJsonDocument::fromJson(file.readAll());
+			if (doc.isObject()) {
+				obj = doc.object();
+			}
+		}
+	}
 	obj.insert(u"followTargets"_q, config.followTargets);
 	obj.insert(u"folderName"_q, config.folderName);
 	obj.insert(u"autoFolder"_q, config.autoFolder);
@@ -83,11 +89,49 @@ void SaveConfig(const Config &config) {
 			: (config.botScope == BotScope::Folder)
 			? u"folder"_q
 			: u"all"_q);
-	auto ids = QJsonArray();
-	for (const auto id : config.followedPeerIds) {
-		ids.append(id);
+	auto file = QFile(ConfigPath());
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		return;
 	}
-	obj.insert(u"followedPeerIds"_q, ids);
+	file.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+}
+
+std::vector<qint64> LoadFollowedPeerIds(qint64 userId) {
+	auto result = std::vector<qint64>();
+	auto file = QFile(ConfigPath());
+	if (!file.open(QIODevice::ReadOnly)) {
+		return result;
+	}
+	const auto doc = QJsonDocument::fromJson(file.readAll());
+	if (!doc.isObject()) {
+		return result;
+	}
+	const auto map = doc.object().value(u"followedByAccount"_q).toObject();
+	for (const auto &value : map.value(QString::number(userId)).toArray()) {
+		result.push_back(qint64(value.toDouble()));
+	}
+	return result;
+}
+
+void SaveFollowedPeerIds(qint64 userId, const std::vector<qint64> &ids) {
+	QDir().mkpath(cWorkingDir() + u"tdata"_q);
+	auto obj = QJsonObject();
+	{
+		auto file = QFile(ConfigPath());
+		if (file.open(QIODevice::ReadOnly)) {
+			const auto doc = QJsonDocument::fromJson(file.readAll());
+			if (doc.isObject()) {
+				obj = doc.object();
+			}
+		}
+	}
+	auto map = obj.value(u"followedByAccount"_q).toObject();
+	auto array = QJsonArray();
+	for (const auto id : ids) {
+		array.append(id);
+	}
+	map.insert(QString::number(userId), array);
+	obj.insert(u"followedByAccount"_q, map);
 	auto file = QFile(ConfigPath());
 	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
 		return;

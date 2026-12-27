@@ -19,11 +19,12 @@ struct Config {
 	int botTimeoutSec = 8;
 	double botIntervalSec = 1.5;
 	BotScope botScope = BotScope::AllBots;
-	std::vector<qint64> followedPeerIds;
 };
 
 [[nodiscard]] QString Zh(const char *utf8);
 [[nodiscard]] Config LoadConfig();
 void SaveConfig(const Config &config);
+[[nodiscard]] std::vector<qint64> LoadFollowedPeerIds(qint64 userId);
+void SaveFollowedPeerIds(qint64 userId, const std::vector<qint64> &ids);
 
 } // namespace Ayu::AccountCleaner

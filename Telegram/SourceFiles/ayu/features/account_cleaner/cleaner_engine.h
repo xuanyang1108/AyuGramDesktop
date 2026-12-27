@@ -49,14 +49,18 @@ public:
 	~Engine();
 
 	[[nodiscard]] Config &config();
+	void applySharedConfig(const Config &config);
 	void persist();
 
 	void scan(bool previewOnly);
 	void startCleanup();
+	void startCleanupFresh();
 	void stop();
 	void startBotCheck();
 	void setItemChecked(PeerId peerId, bool checked);
 
+	[[nodiscard]] not_null<Main::Session*> session() const;
+	[[nodiscard]] rpl::lifetime &lifetime();
 	[[nodiscard]] bool running() const;
 	[[nodiscard]] const std::vector<ScanItem> &scanItems() const;
 	[[nodiscard]] const std::vector<BotResult> &botResults() const;
@@ -81,6 +85,7 @@ private:
 		BotWait,
 	};
 
+	void snapshotRun();
 	void setStatus(QString text);
 	void fire();
 	void schedule(Fn<void()> next);
@@ -113,6 +118,8 @@ private:
 	const not_null<Main::Session*> _session;
 	MTP::Sender _api;
 	Config _config;
+	Config _runConfig;
+	std::vector<qint64> _followedPeerIds;
 	base::Timer _timer;
 	Step _step = Step::Idle;
 	bool _previewOnly = false;

@@ -52,6 +52,8 @@ Engine::Engine(not_null<Main::Session*> session)
 : _session(session)
 , _api(&session->mtp())
 , _config(LoadConfig())
+, _runConfig(_config)
+, _followedPeerIds(LoadFollowedPeerIds(qint64(session->userId().bare)))
 , _timer([=] { fire(); }) {
 	_session->data().newItemAdded(
 	) | rpl::on_next([=](not_null<HistoryItem*> item) {
@@ -67,8 +69,32 @@ Config &Engine::config() {
 	return _config;
 }
 
+void Engine::applySharedConfig(const Config &config) {
+	_config.followTargets = config.followTargets;
+	_config.folderName = config.folderName;
+	_config.autoFolder = config.autoFolder;
+	_config.botKeyword = config.botKeyword;
+	_config.botTimeoutSec = config.botTimeoutSec;
+	_config.botIntervalSec = config.botIntervalSec;
+	_config.botScope = config.botScope;
+}
+
 void Engine::persist() {
 	SaveConfig(_config);
+	SaveFollowedPeerIds(qint64(_session->userId().bare), _followedPeerIds);
+}
+
+void Engine::snapshotRun() {
+	_runConfig = LoadConfig();
+	applySharedConfig(_runConfig);
+}
+
+not_null<Main::Session*> Engine::session() const {
+	return _session;
+}
+
+rpl::lifetime &Engine::lifetime() {
+	return _lifetime;
 }
 
 bool Engine::running() const {
@@ -217,7 +243,7 @@ ProtectReason Engine::protectReason(not_null<PeerData*> peer) const {
 	if (followListProtects(peer)) {
 		return ProtectReason::FollowTarget;
 	}
-	for (const auto id : _config.followedPeerIds) {
+	for (const auto id : _followedPeerIds) {
 		if (qint64(peer->id.value) == id) {
 			return ProtectReason::FollowTarget;
 		}
@@ -230,7 +256,7 @@ bool Engine::followListProtects(not_null<PeerData*> peer) const {
 	if (username.isEmpty()) {
 		return false;
 	}
-	for (const auto &target : ParseTargetList(_config.followTargets)) {
+	for (const auto &target : ParseTargetList(_runConfig.followTargets)) {
 		if (!target.username.isEmpty()
 			&& NormalizeUsername(target.username) == username) {
 			return true;
@@ -310,6 +336,7 @@ void Engine::scan(bool previewOnly) {
 	}
 	_stop = false;
 	_previewOnly = previewOnly;
+	snapshotRun();
 	persist();
 	loadDialogsThen([=] {
 		collectScanItems();
@@ -322,6 +349,14 @@ void Engine::scan(bool previewOnly) {
 			startCleanup();
 		}
 	});
+}
+
+void Engine::startCleanupFresh() {
+	if (running()) {
+		return;
+	}
+	_scanItems.clear();
+	scan(false);
 }
 
 void Engine::startCleanup() {
@@ -338,7 +373,9 @@ void Engine::startCleanup() {
 	_followed = 0;
 	_followFailed = 0;
 	_followedPeers.clear();
-	_followQueue = ParseTargetList(_config.followTargets);
+	_runConfig = LoadConfig();
+	applySharedConfig(_runConfig);
+	_followQueue = ParseTargetList(_runConfig.followTargets);
 	_followIndex = 0;
 	_step = Step::Cleanup;
 	setStatus(Zh("开始清理无用群/频道/对话…"));
@@ -449,7 +486,7 @@ void Engine::runFollowNext() {
 	}
 	if (_followIndex >= int(_followQueue.size())) {
 		persist();
-		if (_config.autoFolder) {
+		if (_runConfig.autoFolder) {
 			_step = Step::Folder;
 			setStatus(Zh("正在归入统一分组文件夹…"));
 			schedule([=] { saveFolder(); });
@@ -459,7 +496,7 @@ void Engine::runFollowNext() {
 				.arg(_cleaned)
 				.arg(protectedCount())
 				.arg(_followed)
-				.arg(_config.folderName));
+				.arg(_runConfig.folderName));
 		}
 		return;
 	}
@@ -471,10 +508,10 @@ void Engine::runFollowNext() {
 			_followedPeers.push_back(not_null<PeerData*>(peer));
 			const auto id = qint64(peer->id.value);
 			if (std::find(
-					_config.followedPeerIds.begin(),
-					_config.followedPeerIds.end(),
-					id) == _config.followedPeerIds.end()) {
-				_config.followedPeerIds.push_back(id);
+					_followedPeerIds.begin(),
+					_followedPeerIds.end(),
+					id) == _followedPeerIds.end()) {
+				_followedPeerIds.push_back(id);
 			}
 		} else {
 			++_followFailed;
@@ -703,7 +740,7 @@ void Engine::saveFolder() {
 	auto pinned = std::vector<not_null<History*>>();
 	auto never = base::flat_set<not_null<History*>>();
 	for (const auto &filter : _session->data().chatsFilters().list()) {
-		if (filter.id() && filter.titleText().text == _config.folderName) {
+		if (filter.id() && filter.titleText().text == _runConfig.folderName) {
 			existingId = filter.id();
 			iconEmoji = filter.iconEmoji();
 			colorIndex = filter.colorIndex();
@@ -714,7 +751,7 @@ void Engine::saveFolder() {
 		}
 	}
 	const auto id = existingId ? existingId : chooseFilterId();
-	auto title = Data::ChatFilterTitle{ TextWithEntities{ _config.folderName } };
+	auto title = Data::ChatFilterTitle{ TextWithEntities{ _runConfig.folderName } };
 	auto filter = Data::ChatFilter(
 		id,
 		std::move(title),
@@ -736,7 +773,7 @@ void Engine::saveFolder() {
 			.arg(_cleaned)
 			.arg(protectedCount())
 			.arg(_followed)
-			.arg(_config.folderName));
+			.arg(_runConfig.folderName));
 	}).fail([=](const MTP::Error &) {
 		_step = Step::Idle;
 		setStatus(Zh("文件夹保存失败，清理与关注已完成"));
@@ -748,6 +785,7 @@ void Engine::startBotCheck() {
 		return;
 	}
 	_stop = false;
+	snapshotRun();
 	persist();
 	if (!_session->data().chatsFilters().loaded()) {
 		_session->data().chatsFilters().load();
@@ -778,7 +816,7 @@ void Engine::collectBots(Fn<void()> done) {
 		}
 		_botQueue.push_back(not_null<PeerData*>(peer));
 	};
-	if (_config.botScope == BotScope::AllBots) {
+	if (_runConfig.botScope == BotScope::AllBots) {
 		const auto collect = [&](not_null<Dialogs::MainList*> list) {
 			for (const auto &row : list->indexed()->all()) {
 				if (const auto history = row->history()) {
@@ -793,9 +831,9 @@ void Engine::collectBots(Fn<void()> done) {
 		done();
 		return;
 	}
-	if (_config.botScope == BotScope::Folder) {
+	if (_runConfig.botScope == BotScope::Folder) {
 		for (const auto &filter : _session->data().chatsFilters().list()) {
-			if (!filter.id() || filter.titleText().text != _config.folderName) {
+			if (!filter.id() || filter.titleText().text != _runConfig.folderName) {
 				continue;
 			}
 			for (const auto &history : filter.always()) {
@@ -814,7 +852,7 @@ void Engine::collectBots(Fn<void()> done) {
 			done();
 		}
 	};
-	for (const auto &target : ParseTargetList(_config.followTargets)) {
+	for (const auto &target : ParseTargetList(_runConfig.followTargets)) {
 		if (target.username.isEmpty()) {
 			continue;
 		}
@@ -840,7 +878,7 @@ void Engine::runBotNext() {
 		setStatus(Zh("测活完成：%1 个在线，%2 个无回复或异常（耗时 %3 秒）")
 			.arg(botsOnline())
 			.arg(botsFailed())
-			.arg(int(_botResults.size() * _config.botIntervalSec)));
+			.arg(int(_botResults.size() * _runConfig.botIntervalSec)));
 		return;
 	}
 	const auto peer = _botQueue[_botIndex++];
@@ -857,7 +895,7 @@ void Engine::sendBotKeyword(not_null<PeerData*> peer) {
 		MTP_flags(Flag(0)),
 		peer->input(),
 		MTPInputReplyTo(),
-		MTP_string(_config.botKeyword),
+		MTP_string(_runConfig.botKeyword),
 		MTP_long(base::RandomValue<uint64>()),
 		MTPReplyMarkup(),
 		MTPVector<MTPMessageEntity>(),
@@ -871,7 +909,7 @@ void Engine::sendBotKeyword(not_null<PeerData*> peer) {
 		MTPInputRichMessage()
 	)).done([=](const MTPUpdates &result) {
 		_session->api().applyUpdates(result);
-		const auto timeout = crl::time(_config.botTimeoutSec * 1000);
+		const auto timeout = crl::time(_runConfig.botTimeoutSec * 1000);
 		scheduleMs(timeout, [=] {
 			if (_waitingBot == peer->id) {
 				finishBotWait(false);
@@ -887,7 +925,7 @@ void Engine::sendBotKeyword(not_null<PeerData*> peer) {
 		});
 		_waitingBot = PeerId(0);
 		_changes.fire({});
-		scheduleMs(crl::time(_config.botIntervalSec * 1000), [=] {
+		scheduleMs(crl::time(_runConfig.botIntervalSec * 1000), [=] {
 			runBotNext();
 		});
 	}).handleFloodErrors().send();
@@ -927,7 +965,7 @@ void Engine::finishBotWait(bool replied) {
 	}
 	_botResults.push_back(std::move(result));
 	_changes.fire({});
-	scheduleMs(crl::time(_config.botIntervalSec * 1000), [=] {
+	scheduleMs(crl::time(_runConfig.botIntervalSec * 1000), [=] {
 		_step = Step::BotCheck;
 		runBotNext();
 	});

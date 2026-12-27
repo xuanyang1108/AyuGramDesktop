@@ -2,6 +2,9 @@
 
 #include "ayu/features/account_cleaner/cleaner_config.h"
 #include "ayu/features/account_cleaner/cleaner_panel.h"
+#include "ayu/features/account_cleaner/cleaner_registry.h"
+#include "core/application.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "styles/style_ayu_styles.h"
 #include "window/main_window.h"
@@ -78,13 +81,21 @@ void TogglePanel(Window::SessionController *controller) {
 }
 
 void BindSession(Main::Session *session) {
-	if (BoundSession == session && BoundPanel) {
+	Registry::Instance().start();
+	BoundSession = session;
+	const auto window = PrimaryWindow.get();
+	if (!window) {
 		return;
 	}
-	BoundSession = session;
-	BoundPanel.destroy();
-	const auto window = PrimaryWindow.get();
-	if (!window || !session) {
+	if (!session) {
+		BoundPanel.destroy();
+		window->updateControlsGeometry();
+		return;
+	}
+	if (BoundPanel) {
+		BoundPanel->setSession(session);
+		BoundPanel->setVisible(PanelOpen());
+		window->updateControlsGeometry();
 		return;
 	}
 	const auto body = window->bodyWidget();
@@ -102,6 +113,11 @@ void SetupPrimaryWindow(not_null<Window::MainWindow*> window) {
 		return;
 	}
 	PrimaryWindow = window;
+	Registry::Instance().start();
+	Core::App().domain().activeSessionChanges(
+	) | rpl::on_next([=](Main::Session *session) {
+		BindSession(session);
+	}, window->lifetime());
 	ApplyWindowLock(window);
 	window->sizeValue(
 	) | rpl::on_next([=](QSize size) {

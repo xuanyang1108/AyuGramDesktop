@@ -15,12 +15,16 @@ public:
 	Panel(QWidget *parent, not_null<Main::Session*> session);
 	~Panel();
 
+	void setSession(not_null<Main::Session*> session);
+
 protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 
 private:
 	void setup();
+	void bindEngine();
+	void refreshAccount();
 	void refresh();
 	void rebuildCleanupList();
 	void rebuildBotList();
@@ -28,9 +32,10 @@ private:
 	void showTab(int tab);
 	void persistFromUi();
 	void updateGeometry();
+	[[nodiscard]] Engine &engine() const;
 
-	const not_null<Main::Session*> _session;
-	const std::unique_ptr<Engine> _engine;
+	not_null<Main::Session*> _session;
+	Engine *_engine = nullptr;
 
 	object_ptr<Ui::RpWidget> _header = { nullptr };
 	object_ptr<Ui::RpWidget> _tabs = { nullptr };
@@ -41,6 +46,7 @@ private:
 
 	int _tab = 0;
 	rpl::lifetime _lifetime;
+	rpl::lifetime _engineLifetime;
 
 };
 
