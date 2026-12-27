@@ -34,8 +34,10 @@ private:
 	Registry() = default;
 
 	void dropMissing();
+	void watchSessions();
 
 	base::flat_map<not_null<Main::Session*>, std::unique_ptr<Engine>> _engines;
+	base::flat_map<int, rpl::lifetime> _sessionWatches;
 	rpl::event_stream<> _changes;
 	rpl::lifetime _lifetime;
 	bool _started = false;

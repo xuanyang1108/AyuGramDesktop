@@ -172,3 +172,13 @@ accountCleanerTabActive: RoundButton(defaultActiveButton) {
 	height: 30px;
 	padding: margins(12px, 0px, 12px, 0px);
 }
+
+accountRemarkGap: 1px;
+accountRemarkBottom: 2px;
+accountRemarkLabel: FlatLabel(defaultFlatLabel) {
+	align: align(left);
+	textFg: windowSubTextFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(11px);
+	}
+}

@@ -58,7 +58,9 @@ void Panel::setSession(not_null<Main::Session*> session) {
 		refresh();
 		return;
 	}
-	persistFromUi();
+	if (_engine && Registry::Instance().find(_session) == _engine) {
+		persistFromUi();
+	}
 	_session = session;
 	_engine = &Registry::Instance().engine(session);
 	bindEngine();
@@ -224,14 +226,23 @@ void Panel::setup() {
 	scopeTargets->setObjectName(u"scopeTargets"_q);
 	scopeFolder->setObjectName(u"scopeFolder"_q);
 	scopeAll->setClickedCallback([=] {
+		if (!_engine || Registry::Instance().find(_session) != _engine) {
+			return;
+		}
 		engine().config().botScope = BotScope::AllBots;
 		persistFromUi();
 	});
 	scopeTargets->setClickedCallback([=] {
+		if (!_engine || Registry::Instance().find(_session) != _engine) {
+			return;
+		}
 		engine().config().botScope = BotScope::TargetList;
 		persistFromUi();
 	});
 	scopeFolder->setClickedCallback([=] {
+		if (!_engine || Registry::Instance().find(_session) != _engine) {
+			return;
+		}
 		engine().config().botScope = BotScope::Folder;
 		persistFromUi();
 	});
@@ -285,6 +296,9 @@ void Panel::setup() {
 		st::accountCleanerGhostButton);
 	preview->setObjectName(u"btnPreview"_q);
 	preview->setClickedCallback([=] {
+		if (!_engine || Registry::Instance().find(_session) != _engine) {
+			return;
+		}
 		persistFromUi();
 		engine().scan(true);
 	});
@@ -295,6 +309,9 @@ void Panel::setup() {
 		st::accountCleanerPrimaryButton);
 	start->setObjectName(u"btnStart"_q);
 	start->setClickedCallback([=] {
+		if (!_engine || Registry::Instance().find(_session) != _engine) {
+			return;
+		}
 		persistFromUi();
 		if (engine().running()) {
 			engine().stop();
@@ -327,11 +344,19 @@ void Panel::setup() {
 		st::accountCleanerGhostButton);
 	copyFailed->setObjectName(u"btnCopy"_q);
 	copyFailed->setClickedCallback([=] {
+		if (!_engine || Registry::Instance().find(_session) != _engine) {
+			return;
+		}
 		QGuiApplication::clipboard()->setText(
 			engine().failedBotHandles().join(QChar('\n')));
 	});
 
 	Registry::Instance().changes() | rpl::on_next([=] {
+		if (_engine && Registry::Instance().find(_session) != _engine) {
+			_engineLifetime.destroy();
+			_engine = nullptr;
+			return;
+		}
 		refresh();
 	}, _lifetime);
 	bindEngine();
@@ -351,6 +376,9 @@ void Panel::setup() {
 
 void Panel::bindEngine() {
 	_engineLifetime.destroy();
+	if (!_engine) {
+		return;
+	}
 	engine().changes() | rpl::on_next([=] {
 		refresh();
 	}, _engineLifetime);
@@ -371,6 +399,9 @@ void Panel::refreshAccount() {
 }
 
 void Panel::persistFromUi() {
+	if (!_engine || Registry::Instance().find(_session) != _engine) {
+		return;
+	}
 	auto &cfg = engine().config();
 	if (const auto follow = _cleanupPage->findChild<Ui::InputField*>(u"cleanerFollow"_q)) {
 		cfg.followTargets = follow->getLastText();
@@ -475,6 +506,9 @@ void Panel::showTab(int tab) {
 }
 
 void Panel::refresh() {
+	if (!_engine || Registry::Instance().find(_session) != _engine) {
+		return;
+	}
 	refreshAccount();
 	if (const auto stats = _cleanupPage->findChild<Ui::FlatLabel*>(u"cleanerStats"_q)) {
 		stats->setText(Zh("全部对话 %1    待清理 %2    受保护跳过 %3")

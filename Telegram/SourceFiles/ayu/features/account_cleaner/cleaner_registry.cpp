@@ -8,6 +8,8 @@
 
 #include "base/flat_set.h"
 
+#include <rpl/filter.h>
+
 namespace Ayu::AccountCleaner {
 
 Registry &Registry::Instance() {
@@ -20,11 +22,26 @@ void Registry::start() {
 		return;
 	}
 	_started = true;
+	watchSessions();
 	Core::App().domain().accountsChanges(
 	) | rpl::on_next([=] {
+		watchSessions();
 		dropMissing();
 		notify();
 	}, _lifetime);
+}
+
+void Registry::watchSessions() {
+	_sessionWatches.clear();
+	for (const auto &[index, account] : Core::App().domain().accounts()) {
+		account->sessionChanges(
+		) | rpl::filter([](Main::Session *session) {
+			return session == nullptr;
+		}) | rpl::on_next([=](Main::Session *) {
+			dropMissing();
+			notify();
+		}, _sessionWatches[index]);
+	}
 }
 
 Engine &Registry::engine(not_null<Main::Session*> session) {
@@ -63,6 +80,7 @@ void Registry::dropMissing() {
 	}
 	for (auto i = begin(_engines); i != end(_engines);) {
 		if (!alive.contains(i->first)) {
+			i->second->stop();
 			i = _engines.erase(i);
 		} else {
 			++i;

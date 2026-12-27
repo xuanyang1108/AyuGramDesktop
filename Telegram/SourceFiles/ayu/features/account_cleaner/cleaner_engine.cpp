@@ -62,6 +62,8 @@ Engine::Engine(not_null<Main::Session*> session)
 }
 
 Engine::~Engine() {
+	_stop = true;
+	_timer.cancel();
 	persist();
 }
 
