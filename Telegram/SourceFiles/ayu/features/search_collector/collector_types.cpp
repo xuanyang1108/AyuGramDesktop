@@ -73,12 +73,12 @@ Settings DefaultSettings() {
 	auto result = Settings();
 	result.categories.fill(true);
 	result.bots = {
-		{ u"kuai"_q, u"快搜"_q, true },
-		{ u"haisou"_q, u"海搜"_q, false },
-		{ QString(), u"SOSO搜搜"_q, false },
-		{ QString(), u"超级索引"_q, false },
-		{ QString(), u"神马搜索"_q, false },
-		{ QString(), u"极搜"_q, false },
+		{ u"kuai"_q, u"快搜"_q, QString(), true },
+		{ u"haisou"_q, u"海搜"_q, QString(), false },
+		{ QString(), u"SOSO搜搜"_q, QString(), false },
+		{ QString(), u"超级索引"_q, QString(), false },
+		{ QString(), u"神马搜索"_q, QString(), false },
+		{ QString(), u"极搜"_q, QString(), false },
 	};
 	return result;
 }

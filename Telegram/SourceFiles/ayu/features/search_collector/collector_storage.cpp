@@ -87,6 +87,8 @@ Settings LoadSettings() {
 			bot.title = QString::fromStdString(
 				item.value("title", std::string()));
 			bot.enabled = item.value("enabled", false);
+			bot.startParam = QString::fromStdString(
+				item.value("startParam", std::string()));
 			bots.push_back(std::move(bot));
 		}
 		if (!bots.empty()) {
@@ -179,6 +181,7 @@ void SaveSettings(const Settings &settings) {
 			{ "username", bot.username.toStdString() },
 			{ "title", bot.title.toStdString() },
 			{ "enabled", bot.enabled },
+			{ "startParam", bot.startParam.toStdString() },
 		});
 	}
 	auto categories = Json::object();
@@ -252,9 +255,36 @@ void RecountRecord(
 	}
 }
 
-SavedCollector LoadCollector() {
+[[nodiscard]] QString AccountDir(uint64 userId) {
+	return StorageDir()
+		+ u"/accounts/"_q
+		+ QString::number(userId);
+}
+
+[[nodiscard]] QString AccountResultsPath(uint64 userId) {
+	return AccountDir(userId) + u"/results.json"_q;
+}
+
+[[nodiscard]] QString StartedPath(uint64 userId) {
+	return AccountDir(userId) + u"/started.json"_q;
+}
+
+void MigrateLegacyCollector(uint64 fallbackUserId) {
+	const auto legacy = ResultsPath();
+	if (!QFile::exists(legacy) || !fallbackUserId) {
+		return;
+	}
+	const auto target = AccountResultsPath(fallbackUserId);
+	if (!QFile::exists(target)) {
+		QDir().mkpath(AccountDir(fallbackUserId));
+		QFile::copy(legacy, target);
+	}
+	QFile::rename(legacy, legacy + u".migrated"_q);
+}
+
+SavedCollector LoadCollector(uint64 userId) {
 	auto result = SavedCollector();
-	const auto json = ReadJson(ResultsPath());
+	const auto json = ReadJson(AccountResultsPath(userId));
 	if (json.contains("records") && json["records"].is_array()) {
 		for (const auto &item : json["records"]) {
 			if (!item.is_object()) {
@@ -346,12 +376,12 @@ SavedCollector LoadCollector() {
 		RecountRecord(record, result.items);
 	}
 	if (legacy) {
-		SaveCollector(result);
+		SaveCollector(userId, result);
 	}
 	return result;
 }
 
-void SaveCollector(const SavedCollector &saved) {
+void SaveCollector(uint64 userId, const SavedCollector &saved) {
 	auto records = Json::array();
 	for (const auto &record : saved.records) {
 		records.push_back({
@@ -384,10 +414,54 @@ void SaveCollector(const SavedCollector &saved) {
 			{ "accountId", row.accountId },
 		});
 	}
-	WriteJson(ResultsPath(), Json{
+	QDir().mkpath(AccountDir(userId));
+	WriteJson(AccountResultsPath(userId), Json{
 		{ "records", std::move(records) },
 		{ "items", std::move(items) },
 	});
+}
+
+[[nodiscard]] QString StartedKey(
+		const QString &username,
+		const QString &startParam) {
+	return username.trimmed().toLower() + u"|"_q + startParam;
+}
+
+bool BotStarted(
+		uint64 userId,
+		const QString &username,
+		const QString &startParam) {
+	const auto json = ReadJson(StartedPath(userId));
+	if (!json.contains("bots") || !json["bots"].is_array()) {
+		return false;
+	}
+	const auto key = StartedKey(username, startParam).toStdString();
+	for (const auto &item : json["bots"]) {
+		if (item.is_string() && item.get<std::string>() == key) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void MarkBotStarted(
+		uint64 userId,
+		const QString &username,
+		const QString &startParam) {
+	auto json = ReadJson(StartedPath(userId));
+	auto bots = Json::array();
+	if (json.contains("bots") && json["bots"].is_array()) {
+		bots = json["bots"];
+	}
+	const auto key = StartedKey(username, startParam).toStdString();
+	for (const auto &item : bots) {
+		if (item.is_string() && item.get<std::string>() == key) {
+			return;
+		}
+	}
+	bots.push_back(key);
+	QDir().mkpath(AccountDir(userId));
+	WriteJson(StartedPath(userId), Json{ { "bots", std::move(bots) } });
 }
 
 } // namespace Ayu::SearchCollect

@@ -198,19 +198,23 @@ struct LinkTarget {
 
 } // namespace
 
-Service::Bind::Bind(not_null<Main::Session*> session)
+AccountJob::Bind::Bind(not_null<Main::Session*> session)
 : session(session)
 , api(&session->mtp()) {
 }
 
-Service &Service::Instance() {
-	static auto service = Service();
-	return service;
+Settings &AccountJob::settings() {
+	return _owner->settings();
 }
 
-Service::Service()
-: _settings(LoadSettings()) {
-	const auto saved = LoadCollector();
+const Settings &AccountJob::settings() const {
+	return _owner->settings();
+}
+
+AccountJob::AccountJob(uint64 userId, not_null<Service*> owner)
+: _owner(owner)
+, _ownerUserId(userId) {
+	const auto saved = LoadCollector(userId);
 	_records = saved.records;
 	_results = saved.items;
 	_timer.setCallback([=] { onTimer(); });
@@ -224,12 +228,23 @@ Service::Service()
 	}
 }
 
-void Service::persist() {
+void AccountJob::persist() {
 	recountRecords();
-	SaveCollector({ _records, _results });
+	SaveCollector(_ownerUserId, { _records, _results });
 }
 
-void Service::recountRecords() {
+QString AccountJob::statusLabel() const {
+	if (_running && _paused) {
+		return u"已暂停"_q;
+	} else if (_running) {
+		return u"采集中"_q;
+	} else if (_progress.completed) {
+		return u"已完成"_q;
+	}
+	return u"空闲"_q;
+}
+
+void AccountJob::recountRecords() {
 	for (auto &record : _records) {
 		record.groupCount = 0;
 		record.channelCount = 0;
@@ -248,7 +263,7 @@ void Service::recountRecords() {
 	}
 }
 
-CollectionRecord *Service::currentRecord() {
+CollectionRecord *AccountJob::currentRecord() {
 	for (auto &record : _records) {
 		if (record.id == _currentRunId) {
 			return &record;
@@ -257,7 +272,7 @@ CollectionRecord *Service::currentRecord() {
 	return nullptr;
 }
 
-void Service::finishCurrentRecord(const QString &status) {
+void AccountJob::finishCurrentRecord(const QString &status) {
 	if (const auto record = currentRecord()) {
 		record->status = status;
 		record->finishedAt = QDateTime::currentSecsSinceEpoch();
@@ -265,7 +280,7 @@ void Service::finishCurrentRecord(const QString &status) {
 	_currentRunId = 0;
 }
 
-std::vector<ResultRow> Service::resultsForRun(int runId) const {
+std::vector<ResultRow> AccountJob::resultsForRun(int runId) const {
 	auto rows = std::vector<ResultRow>();
 	for (const auto &row : _results) {
 		if (row.runId == runId) {
@@ -275,7 +290,7 @@ std::vector<ResultRow> Service::resultsForRun(int runId) const {
 	return rows;
 }
 
-std::vector<ResultRow> Service::resultsForKeyword(const QString &keyword) const {
+std::vector<ResultRow> AccountJob::resultsForKeyword(const QString &keyword) const {
 	auto rows = std::vector<ResultRow>();
 	const auto key = keyword.trimmed();
 	for (const auto &row : _results) {
@@ -286,7 +301,7 @@ std::vector<ResultRow> Service::resultsForKeyword(const QString &keyword) const 
 	return rows;
 }
 
-std::vector<CollectionRecord> Service::keywordRecords() const {
+std::vector<CollectionRecord> AccountJob::keywordRecords() const {
 	struct Bucket {
 		CollectionRecord record;
 		QSet<int> runs;
@@ -346,13 +361,13 @@ std::vector<CollectionRecord> Service::keywordRecords() const {
 	return result;
 }
 
-void Service::setExportDir(const QString &path) {
-	_settings.exportDir = path.trimmed();
+void AccountJob::setExportDir(const QString &path) {
+	settings().exportDir = path.trimmed();
 	saveSettings();
 }
 
-void Service::exportFinishedKeywords() {
-	const auto dirPath = _settings.exportDir.trimmed();
+void AccountJob::exportFinishedKeywords() {
+	const auto dirPath = settings().exportDir.trimmed();
 	if (dirPath.isEmpty()) {
 		return;
 	}
@@ -377,7 +392,11 @@ void Service::exportFinishedKeywords() {
 			runs.insert(row.runId);
 			latest = std::max(latest, row.runId);
 		}
-		const auto name = ExportFileName(rows, keyword);
+		const auto name = ExportFileName(
+			rows,
+			keyword,
+			u".xlsx"_q,
+			accountLabel(_ownerUserId));
 		const auto path = QDir(dirPath).filePath(name);
 		if (WriteExportFile(
 				path,
@@ -389,7 +408,7 @@ void Service::exportFinishedKeywords() {
 	}
 }
 
-void Service::deleteKeyword(const QString &keyword) {
+void AccountJob::deleteKeyword(const QString &keyword) {
 	const auto key = keyword.trimmed();
 	_results.erase(
 		std::remove_if(_results.begin(), _results.end(), [&](const ResultRow &row) {
@@ -401,7 +420,7 @@ void Service::deleteKeyword(const QString &keyword) {
 	publish();
 }
 
-void Service::deleteRecord(int runId) {
+void AccountJob::deleteRecord(int runId) {
 	_results.erase(
 		std::remove_if(_results.begin(), _results.end(), [&](const ResultRow &row) {
 			return row.runId == runId;
@@ -420,21 +439,21 @@ void Service::deleteRecord(int runId) {
 	publish();
 }
 
-void Service::saveSettings() {
-	SaveSettings(_settings);
+void AccountJob::saveSettings() {
+	SaveSettings(settings());
 	publish();
 }
 
-void Service::resetSettings() {
-	const auto accounts = _settings.accounts;
-	const auto notify = _settings.notify;
-	_settings = DefaultSettings();
-	_settings.accounts = accounts;
-	_settings.notify = notify;
+void AccountJob::resetSettings() {
+	const auto accounts = settings().accounts;
+	const auto notify = settings().notify;
+	settings() = DefaultSettings();
+	settings().accounts = accounts;
+	settings().notify = notify;
 	saveSettings();
 }
 
-void Service::clearResults() {
+void AccountJob::clearResults() {
 	_results.clear();
 	_records.clear();
 	_links.clear();
@@ -459,22 +478,22 @@ void Service::clearResults() {
 	publish();
 }
 
-void Service::rebuildLinkIndex() {
+void AccountJob::rebuildLinkIndex() {
 	_links.clear();
 	for (const auto &row : _results) {
 		_links.insert(NormalizeLink(row.link));
 	}
 }
 
-void Service::setKeepChatVisible(bool keep) {
+void AccountJob::setKeepChatVisible(bool keep) {
 	_keepChat = keep;
 }
 
-void Service::rememberWindow(not_null<Window::SessionController*> controller) {
+void AccountJob::rememberWindow(not_null<Window::SessionController*> controller) {
 	_controller = controller;
 }
 
-void Service::log(const QString &line) {
+void AccountJob::log(const QString &line) {
 	const auto stamp = QDateTime::currentDateTime().toString(u"HH:mm:ss"_q);
 	_progress.log.push_back(stamp + u"  "_q + line);
 	if (_progress.log.size() > 400) {
@@ -484,14 +503,15 @@ void Service::log(const QString &line) {
 	}
 }
 
-void Service::publish() {
+void AccountJob::publish() {
+	_owner->noteJobUpdate();
 	_progress.running = _running;
 	_progress.paused = _paused;
-	_progress.maxPages = std::max(0, _settings.maxPages);
+	_progress.maxPages = std::max(0, settings().maxPages);
 	_progress.page = _page;
 	_progress.backupsLeft = healthyBackups();
 	_progress.accountLine = _activeUserId
-		? u"当前工作号：%1 · 备用号剩余 %2 个"_q
+		? u"当前工作号：%1 · 空闲备用号 %2 个"_q
 			.arg(accountLabel(_activeUserId))
 			.arg(_progress.backupsLeft)
 		: u"当前工作号：未选择"_q;
@@ -537,7 +557,7 @@ void Service::publish() {
 	_updates.fire({});
 }
 
-void Service::arm(crl::time delay, Fn<void()> action) {
+void AccountJob::arm(crl::time delay, Fn<void()> action) {
 	if (!_running || _paused) {
 		_onTimer = std::move(action);
 		return;
@@ -558,7 +578,7 @@ void Service::arm(crl::time delay, Fn<void()> action) {
 	_timer.callOnce(delay);
 }
 
-void Service::onTimer() {
+void AccountJob::onTimer() {
 	if (!_running || _paused) {
 		return;
 	}
@@ -569,7 +589,7 @@ void Service::onTimer() {
 	}
 }
 
-void Service::onQuiet() {
+void AccountJob::onQuiet() {
 	if (!_running || _paused) {
 		return;
 	}
@@ -585,7 +605,7 @@ void Service::onQuiet() {
 	}
 }
 
-bool Service::searchReplyReady() const {
+bool AccountJob::searchReplyReady() const {
 	if (!_bind || !_resultId || !_peerId) {
 		return false;
 	}
@@ -628,7 +648,7 @@ bool Service::searchReplyReady() const {
 	return false;
 }
 
-int Service::randomDelay(int minSeconds, int maxSeconds) const {
+int AccountJob::randomDelay(int minSeconds, int maxSeconds) const {
 	auto minValue = minSeconds;
 	auto maxValue = maxSeconds;
 	if (maxValue < minValue) {
@@ -647,7 +667,7 @@ int Service::randomDelay(int minSeconds, int maxSeconds) const {
 		maxValue - minValue + 1));
 }
 
-Main::Account *Service::accountFor(uint64 userId) const {
+Main::Account *AccountJob::accountFor(uint64 userId) const {
 	if (!Core::App().domain().started()) {
 		return nullptr;
 	}
@@ -660,8 +680,8 @@ Main::Account *Service::accountFor(uint64 userId) const {
 	return nullptr;
 }
 
-bool Service::failed(uint64 userId) const {
-	for (const auto &item : _settings.accounts.failed) {
+bool AccountJob::failed(uint64 userId) const {
+	for (const auto &item : settings().accounts.failed) {
 		if (item.userId == userId) {
 			return true;
 		}
@@ -669,11 +689,11 @@ bool Service::failed(uint64 userId) const {
 	return false;
 }
 
-bool Service::disabled(uint64 userId) const {
-	return ranges::contains(_settings.accounts.disabled, userId);
+bool AccountJob::disabled(uint64 userId) const {
+	return ranges::contains(settings().accounts.disabled, userId);
 }
 
-std::vector<not_null<Main::Account*>> Service::healthyAccounts() const {
+std::vector<not_null<Main::Account*>> AccountJob::healthyAccounts() const {
 	auto result = std::vector<not_null<Main::Account*>>();
 	const auto push = [&](uint64 userId) {
 		if (!userId || failed(userId) || disabled(userId)) {
@@ -693,8 +713,8 @@ std::vector<not_null<Main::Account*>> Service::healthyAccounts() const {
 		}
 		result.push_back(account);
 	};
-	push(_settings.accounts.workingUserId);
-	for (const auto id : _settings.accounts.backupOrder) {
+	push(settings().accounts.workingUserId);
+	for (const auto id : settings().accounts.backupOrder) {
 		push(id);
 	}
 	if (Core::App().domain().started()) {
@@ -707,17 +727,18 @@ std::vector<not_null<Main::Account*>> Service::healthyAccounts() const {
 	return result;
 }
 
-int Service::healthyBackups() const {
+int AccountJob::healthyBackups() const {
 	auto count = 0;
 	for (const auto account : healthyAccounts()) {
-		if (account->session().userId().bare != _activeUserId) {
+		const auto id = account->session().userId().bare;
+		if (id != _activeUserId && _owner->accountIdle(id)) {
 			++count;
 		}
 	}
 	return count;
 }
 
-QString Service::accountLabel(uint64 userId) const {
+QString AccountJob::accountLabel(uint64 userId) const {
 	if (const auto account = accountFor(userId)) {
 		const auto user = account->session().user();
 		auto text = user->name();
@@ -729,7 +750,7 @@ QString Service::accountLabel(uint64 userId) const {
 	return QString::number(userId);
 }
 
-QString Service::checkpointText() const {
+QString AccountJob::checkpointText() const {
 	const auto keyword = _progress.keyword.isEmpty()
 		? u"-"_q
 		: _progress.keyword;
@@ -746,19 +767,19 @@ QString Service::checkpointText() const {
 		.arg(std::max(1, _page));
 }
 
-void Service::rememberFailure(uint64 userId, const QString &reason) {
-	for (auto &item : _settings.accounts.failed) {
+void AccountJob::rememberFailure(uint64 userId, const QString &reason) {
+	for (auto &item : settings().accounts.failed) {
 		if (item.userId == userId) {
 			item.reason = reason;
 			saveSettings();
 			return;
 		}
 	}
-	_settings.accounts.failed.push_back({ userId, reason });
+	settings().accounts.failed.push_back({ userId, reason });
 	saveSettings();
 }
 
-std::vector<AccountRow> Service::accountRows() const {
+std::vector<AccountRow> AccountJob::accountRows() const {
 	auto rows = std::vector<AccountRow>();
 	auto seen = QSet<uint64>();
 	const auto pushAccount = [&](not_null<Main::Account*> account) {
@@ -777,11 +798,11 @@ std::vector<AccountRow> Service::accountRows() const {
 		row.username = user->username();
 		row.phone = user->phone();
 		row.loggedIn = true;
-		row.working = (userId == _settings.accounts.workingUserId);
+		row.working = (userId == settings().accounts.workingUserId);
 		row.backup = !row.working && !disabled(userId);
 		if (failed(userId)) {
 			row.badge = AccountBadge::Failed;
-			for (const auto &item : _settings.accounts.failed) {
+			for (const auto &item : settings().accounts.failed) {
 				if (item.userId == userId) {
 					row.reason = item.reason;
 				}
@@ -805,23 +826,23 @@ std::vector<AccountRow> Service::accountRows() const {
 	return rows;
 }
 
-void Service::setWorkingAccount(uint64 userId) {
-	_settings.accounts.workingUserId = userId;
-	_settings.accounts.disabled.erase(
-		ranges::remove(_settings.accounts.disabled, userId),
-		_settings.accounts.disabled.end());
-	_settings.accounts.backupOrder.erase(
-		ranges::remove(_settings.accounts.backupOrder, userId),
-		_settings.accounts.backupOrder.end());
+void AccountJob::setWorkingAccount(uint64 userId) {
+	settings().accounts.workingUserId = userId;
+	settings().accounts.disabled.erase(
+		ranges::remove(settings().accounts.disabled, userId),
+		settings().accounts.disabled.end());
+	settings().accounts.backupOrder.erase(
+		ranges::remove(settings().accounts.backupOrder, userId),
+		settings().accounts.backupOrder.end());
 	saveSettings();
 }
 
-void Service::setBackupEnabled(uint64 userId, bool enabled) {
-	if (userId == _settings.accounts.workingUserId) {
+void AccountJob::setBackupEnabled(uint64 userId, bool enabled) {
+	if (userId == settings().accounts.workingUserId) {
 		return;
 	}
-	auto &disabled = _settings.accounts.disabled;
-	auto &order = _settings.accounts.backupOrder;
+	auto &disabled = settings().accounts.disabled;
+	auto &order = settings().accounts.backupOrder;
 	disabled.erase(ranges::remove(disabled, userId), disabled.end());
 	if (!enabled) {
 		disabled.push_back(userId);
@@ -832,8 +853,8 @@ void Service::setBackupEnabled(uint64 userId, bool enabled) {
 	saveSettings();
 }
 
-void Service::moveBackup(uint64 userId, int delta) {
-	auto &order = _settings.accounts.backupOrder;
+void AccountJob::moveBackup(uint64 userId, int delta) {
+	auto &order = settings().accounts.backupOrder;
 	const auto it = ranges::find(order, userId);
 	if (it == order.end()) {
 		return;
@@ -847,8 +868,8 @@ void Service::moveBackup(uint64 userId, int delta) {
 	saveSettings();
 }
 
-void Service::clearAccountFailure(uint64 userId) {
-	auto &failed = _settings.accounts.failed;
+void AccountJob::clearAccountFailure(uint64 userId) {
+	auto &failed = settings().accounts.failed;
 	failed.erase(
 		ranges::remove(
 			failed,
@@ -858,25 +879,29 @@ void Service::clearAccountFailure(uint64 userId) {
 	saveSettings();
 }
 
-void Service::clearAllFailures() {
-	_settings.accounts.failed.clear();
+void AccountJob::clearAllFailures() {
+	settings().accounts.failed.clear();
 	saveSettings();
 }
 
-void Service::notice(
+void AccountJob::notice(
 		bool enabled,
 		Main::Session *session,
 		const QString &text) {
-	if (!_settings.notify.enabled || !enabled) {
+	if (!settings().notify.enabled || !enabled) {
 		return;
 	}
-	_notifier.send(_settings, session, text, [=](bool ok, const QString &detail) {
+	_notifier.send(
+		settings(),
+		session,
+		u"账号：%1\n"_q.arg(accountLabel(_ownerUserId)) + text,
+		[=](bool ok, const QString &detail) {
 		log(ok ? u"通知已发送"_q : detail);
 		publish();
 	});
 }
 
-void Service::bindSession(not_null<Main::Session*> session) {
+void AccountJob::bindSession(not_null<Main::Session*> session) {
 	_bind = std::make_unique<Bind>(session);
 	_activeUserId = session->userId().bare;
 	session->changes().messageUpdates(
@@ -894,7 +919,7 @@ void Service::bindSession(not_null<Main::Session*> session) {
 	}, _bind->lifetime);
 }
 
-void Service::dropPeer() {
+void AccountJob::dropPeer() {
 	if (_bind && _requestId) {
 		_bind->api.request(base::take(_requestId)).cancel();
 	}
@@ -905,7 +930,7 @@ void Service::dropPeer() {
 	_fingerprint.clear();
 }
 
-void Service::failover(const QString &reason, const QString &code) {
+void AccountJob::failover(const QString &reason, const QString &code) {
 	if (_failoverQueued || !_running) {
 		return;
 	}
@@ -918,7 +943,7 @@ void Service::failover(const QString &reason, const QString &code) {
 	});
 }
 
-void Service::failoverNow(const QString &reason, const QString &code) {
+void AccountJob::failoverNow(const QString &reason, const QString &code) {
 	_failoverQueued = false;
 	if (!_running) {
 		return;
@@ -931,7 +956,8 @@ void Service::failoverNow(const QString &reason, const QString &code) {
 	_bind = nullptr;
 	const auto next = [&]() -> Main::Account* {
 		for (const auto account : healthyAccounts()) {
-			if (account->session().userId().bare != failedId) {
+			const auto id = account->session().userId().bare;
+			if (id != failedId && _owner->accountIdle(id)) {
 				return account.get();
 			}
 		}
@@ -944,7 +970,7 @@ void Service::failoverNow(const QString &reason, const QString &code) {
 		_progress.headline = u"备用号已用尽，任务已暂停"_q;
 		log(u"没有健康的备用号，已暂停。补充账号后点继续"_q);
 		notice(
-			_settings.notify.onExhausted,
+			settings().notify.onExhausted,
 			nullptr,
 			u"【搜索采集】备用号已用尽，任务已暂停\n已安全保存 %1 条结果（去重后 %2）\n请补充或更换账号后点击继续\n进度：%3"_q
 				.arg(_progress.collected)
@@ -965,7 +991,7 @@ void Service::failoverNow(const QString &reason, const QString &code) {
 	}();
 	log(u"切换到备用号 %1"_q.arg(accountLabel(next->session().userId().bare)));
 	notice(
-		_settings.notify.onFailover,
+		settings().notify.onFailover,
 		&next->session(),
 		u"【搜索采集】工作号已切换\n失败账号：%1\n原因：%2\n已切换到：%3\n剩余备用号：%4\n进度：%5"_q
 			.arg(accountLabel(failedId))
@@ -981,8 +1007,7 @@ void Service::failoverNow(const QString &reason, const QString &code) {
 		: Phase::ResolveBot);
 }
 
-void Service::switchTo(not_null<Main::Account*> account, Phase next) {
-	auto *window = Core::App().activePrimaryWindow();
+void AccountJob::switchTo(not_null<Main::Account*> account, Phase next) {
 	const auto target = account->sessionExists()
 		? account->session().userId().bare
 		: 0;
@@ -990,40 +1015,11 @@ void Service::switchTo(not_null<Main::Account*> account, Phase next) {
 		failover(u"掉线"_q, u"NO_SESSION"_q);
 		return;
 	}
-	const auto same = window
-		&& window->maybeSession()
-		&& window->maybeSession()->userId().bare == target;
-	if (!window || same) {
-		if (const auto controller = window
-			? window->sessionController()
-			: _controller.get()) {
-			_controller = controller;
-		}
-		bindSession(&account->session());
-		enter(next);
-		return;
-	}
-	_switchLifetime.destroy();
-	window->sessionControllerChanges(
-	) | rpl::filter([=](Window::SessionController *controller) {
-		return controller
-			&& controller->session().userId().bare == target;
-	}) | rpl::take(1) | rpl::on_next([=](Window::SessionController *controller) {
-		_controller = controller;
-		bindSession(&controller->session());
-		RebindPanel(controller);
-		enter(next);
-	}, _switchLifetime);
-	const auto widget = QPointer<QWidget>(window->widget());
-	crl::on_main(window->widget(), [=] {
-		if (!widget) {
-			return;
-		}
-		window->showAccount(account);
-	});
+	bindSession(&account->session());
+	enter(next);
 }
 
-void Service::enter(Phase phase) {
+void AccountJob::enter(Phase phase) {
 	if (!_running) {
 		return;
 	}
@@ -1076,7 +1072,7 @@ void Service::enter(Phase phase) {
 	publish();
 }
 
-void Service::checkSentFailed() {
+void AccountJob::checkSentFailed() {
 	if (!_bind || !_sentId || !_peerId) {
 		return;
 	}
@@ -1087,15 +1083,19 @@ void Service::checkSentFailed() {
 	}
 }
 
-void Service::revealPeer() {
-	if (!_keepChat || !_controller || !_peerId || !_bind) {
+void AccountJob::revealPeer() {
+	if (!_keepChat || !_peerId || !_bind) {
 		return;
 	}
-	if (_controller->session().userId().bare != _activeUserId) {
+	auto *window = Core::App().activePrimaryWindow();
+	const auto controller = window ? window->sessionController() : nullptr;
+	if (!controller
+		|| controller->session().userId().bare
+			!= _bind->session->userId().bare) {
 		return;
 	}
 	if (const auto peer = _bind->session->data().peerLoaded(_peerId)) {
-		_controller->showPeerHistory(
+		controller->showPeerHistory(
 			peer,
 			Window::SectionShow(
 				Window::SectionShow::Way::ClearStack,
@@ -1104,7 +1104,7 @@ void Service::revealPeer() {
 	}
 }
 
-void Service::onMessage(not_null<HistoryItem*> item) {
+void AccountJob::onMessage(not_null<HistoryItem*> item) {
 	if (!_running || !_peerId || item->history()->peer->id != _peerId) {
 		return;
 	}
@@ -1151,7 +1151,7 @@ void Service::onMessage(not_null<HistoryItem*> item) {
 	_quiet.callOnce(kSettle);
 }
 
-void Service::resolveBot() {
+void AccountJob::resolveBot() {
 	if (_keywordIndex >= int(_keywords.size())) {
 		enter(Phase::Finished);
 		return;
@@ -1179,7 +1179,7 @@ void Service::resolveBot() {
 		_peerId = peer->id;
 		++_botsQueried;
 		revealPeer();
-		enter(Phase::SendKeyword);
+		beginBotSearch();
 	};
 	if (const auto peer = session->data().peerByUsername(username)) {
 		crl::on_main([=] { adopt(peer); });
@@ -1209,7 +1209,56 @@ void Service::resolveBot() {
 	}).send();
 }
 
-void Service::sendKeyword() {
+void AccountJob::beginBotSearch() {
+	if (!_bind || !_peerId || _botIndex >= int(_bots.size())) {
+		enter(Phase::SendKeyword);
+		return;
+	}
+	const auto &bot = _bots[_botIndex];
+	const auto username = CleanUsername(bot.username);
+	if (BotStarted(_ownerUserId, username, bot.startParam)) {
+		enter(Phase::SendKeyword);
+		return;
+	}
+	const auto peer = _bind->session->data().peerLoaded(_peerId);
+	const auto user = peer ? peer->asUser() : nullptr;
+	if (!user) {
+		enter(Phase::SendKeyword);
+		return;
+	}
+	const auto history = _bind->session->data().history(peer);
+	const auto needsStart = !bot.startParam.isEmpty()
+		|| history->isEmpty();
+	MarkBotStarted(_ownerUserId, username, bot.startParam);
+	if (!needsStart) {
+		enter(Phase::SendKeyword);
+		return;
+	}
+	if (!bot.startParam.isEmpty()) {
+		log(u"首次使用 @%1，发送推广启动参数"_q.arg(username));
+		const auto randomId = QRandomGenerator::global()->generate64();
+		_bind->api.request(MTPmessages_StartBot(
+			user->inputUser(),
+			MTP_inputPeerEmpty(),
+			MTP_long(randomId),
+			MTP_string(bot.startParam)
+		)).done([=](const MTPUpdates &result) {
+			_bind->session->api().applyUpdates(result);
+		}).send();
+	} else {
+		log(u"首次使用 @%1，发送 /start"_q.arg(username));
+		auto action = Api::SendAction(history);
+		action.clearDraft = false;
+		auto message = Api::MessageToSend(std::move(action));
+		message.textWithTags = { u"/start"_q };
+		_bind->session->api().sendMessage(std::move(message));
+	}
+	arm(crl::time(1800), [=] {
+		enter(Phase::SendKeyword);
+	});
+}
+
+void AccountJob::sendKeyword() {
 	if (_keywordIndex >= int(_keywords.size())) {
 		enter(Phase::Finished);
 		return;
@@ -1257,7 +1306,7 @@ void Service::sendKeyword() {
 	enter(Phase::WaitReply);
 }
 
-void Service::clickCategory() {
+void AccountJob::clickCategory() {
 	if (!_bind || !_resultId) {
 		log(u"没有可翻页的回复，换下一个机器人"_q);
 		finishBotKeyword();
@@ -1356,7 +1405,7 @@ void Service::clickCategory() {
 	enter(Phase::WaitCategory);
 }
 
-void Service::afterCategorySettle() {
+void AccountJob::afterCategorySettle() {
 	if (!_bind) {
 		return;
 	}
@@ -1400,8 +1449,8 @@ void Service::afterCategorySettle() {
 			log(u"分类没有刷新，跳过"_q);
 			advanceCategory();
 			const auto seconds = randomDelay(
-				_settings.switchDelayMin,
-				_settings.switchDelayMax);
+				settings().switchDelayMin,
+				settings().switchDelayMax);
 			arm(crl::time(seconds) * 1000, [=] { enter(Phase::ClickCategory); });
 			return;
 		}
@@ -1413,7 +1462,7 @@ void Service::afterCategorySettle() {
 	collectPage(true);
 }
 
-void Service::clickNext() {
+void AccountJob::clickNext() {
 	if (!_bind || !_resultId) {
 		finishCategory();
 		return;
@@ -1428,7 +1477,7 @@ void Service::clickNext() {
 		ReadButtons(item),
 		_page,
 		item->originalText().text);
-	if (!next || !_settings.autoPage || !_settings.clickNext) {
+	if (!next || !settings().autoPage || !settings().clickNext) {
 		log(_plainCatalog
 			? u"没有下一页，结束当前机器人"_q
 			: u"没有下一页，换下一个分类"_q);
@@ -1438,12 +1487,12 @@ void Service::clickNext() {
 		}
 		advanceCategory();
 		const auto seconds = randomDelay(
-			_settings.switchDelayMin,
-			_settings.switchDelayMax);
+			settings().switchDelayMin,
+			settings().switchDelayMax);
 		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ClickCategory); });
 		return;
 	}
-	if (_settings.stopWhenNoNext && next->data.isEmpty()) {
+	if (settings().stopWhenNoNext && next->data.isEmpty()) {
 		advanceCategory();
 		enter(Phase::ClickCategory);
 		return;
@@ -1466,7 +1515,7 @@ void Service::clickNext() {
 	enter(Phase::WaitPage);
 }
 
-void Service::afterPageSettle() {
+void AccountJob::afterPageSettle() {
 	if (!_bind) {
 		return;
 	}
@@ -1487,8 +1536,8 @@ void Service::afterPageSettle() {
 		log(u"内容没有变化，停止该分类"_q);
 		advanceCategory();
 		const auto seconds = randomDelay(
-			_settings.switchDelayMin,
-			_settings.switchDelayMax);
+			settings().switchDelayMin,
+			settings().switchDelayMax);
 		arm(crl::time(seconds) * 1000, [=] { enter(Phase::ClickCategory); });
 		return;
 	}
@@ -1498,7 +1547,7 @@ void Service::afterPageSettle() {
 	collectPage(false);
 }
 
-void Service::collectPage(bool fromCategory) {
+void AccountJob::collectPage(bool fromCategory) {
 	if (!_bind || !_resultId) {
 		return;
 	}
@@ -1512,15 +1561,16 @@ void Service::collectPage(bool fromCategory) {
 	const auto rows = ParseResultMessage(
 		item,
 		_bots[_botIndex].username,
-		_settings.filterAds,
+		settings().filterAds,
 		_plainCatalog ? std::optional<Category>() : category);
 	auto added = 0;
+	auto pageDupes = 0;
 	auto pageHistoryDupes = 0;
 	for (const auto &row : rows) {
 		const auto rowCategory = row.category.value_or(category);
 		if (row.remark.isEmpty()
 			&& row.category
-			&& !_settings.categories[int(*row.category)]) {
+			&& !settings().categories[int(*row.category)]) {
 			continue;
 		}
 		if (!_plainCatalog
@@ -1532,7 +1582,7 @@ void Service::collectPage(bool fromCategory) {
 		++_progress.collected;
 		noteTypeCount(rowCategory, false, false);
 		const auto key = NormalizeLink(row.link);
-		if (_settings.dedupeByLink && _links.contains(key)) {
+		if (settings().dedupeByLink && _links.contains(key)) {
 			if (!row.remark.isEmpty()) {
 				for (auto &stored : _results) {
 					if (NormalizeLink(stored.link) == key
@@ -1542,6 +1592,7 @@ void Service::collectPage(bool fromCategory) {
 				}
 			}
 			++_progress.skippedDupes;
+			++pageDupes;
 			noteTypeCount(rowCategory, false, true);
 			if (_historyLinks.contains(key)) {
 				++pageHistoryDupes;
@@ -1574,37 +1625,39 @@ void Service::collectPage(bool fromCategory) {
 	}
 	persist();
 	if (pageHistoryDupes > 0) {
-		log(u"第 %1 页解析 %2 条（含历史对照去重 %3 条，新增 %4 条）"_q
+		log(u"第 %1 页解析 %2 条，去重 %3 条（含历史对照 %4 条），新增 %5 条"_q
 			.arg(_page)
 			.arg(rows.size())
+			.arg(pageDupes)
 			.arg(pageHistoryDupes)
 			.arg(added));
 	} else {
-		log(u"第 %1 页解析 %2 条，新增 %3 条"_q
+		log(u"第 %1 页解析 %2 条，去重 %3 条，新增 %4 条"_q
 			.arg(_page)
 			.arg(rows.size())
+			.arg(pageDupes)
 			.arg(added));
 	}
 	enqueueAdmins(before);
-	const auto pageCap = std::max(0, _settings.maxPages);
+	const auto pageCap = std::max(0, settings().maxPages);
 	const auto more = fromCategory
 		|| (_page < pageCap);
 	auto next = Phase::ClickCategory;
 	auto delaySeconds = randomDelay(
-		_settings.switchDelayMin,
-		_settings.switchDelayMax);
+		settings().switchDelayMin,
+		settings().switchDelayMax);
 	if (more
-		&& _settings.autoPage
-		&& _settings.clickNext
+		&& settings().autoPage
+		&& settings().clickNext
 		&& _page < pageCap) {
 		next = Phase::ClickNext;
 		delaySeconds = randomDelay(
-			_settings.pageDelayMin,
-			_settings.pageDelayMax);
+			settings().pageDelayMin,
+			settings().pageDelayMax);
 		_progress.detail = u"下一页将在 %1 秒后（间隔 %2–%3 秒）"_q
 			.arg(delaySeconds)
-			.arg(_settings.pageDelayMin)
-			.arg(_settings.pageDelayMax);
+			.arg(settings().pageDelayMin)
+			.arg(settings().pageDelayMax);
 	} else if (_plainCatalog) {
 		_categoryIndex = int(_categories.size());
 		_progress.detail = u"无分类页采集完成"_q;
@@ -1615,8 +1668,8 @@ void Service::collectPage(bool fromCategory) {
 	if (!_adminQueue.empty()) {
 		_afterAdmins = next;
 		_progress.detail = u"先补采管理员，间隔 %1–%2 秒"_q
-			.arg(_settings.adminDelayMin)
-			.arg(_settings.adminDelayMax);
+			.arg(settings().adminDelayMin)
+			.arg(settings().adminDelayMax);
 		publish();
 		enter(Phase::FetchAdmin);
 		return;
@@ -1632,7 +1685,7 @@ void Service::collectPage(bool fromCategory) {
 	});
 }
 
-void Service::finishCategory() {
+void AccountJob::finishCategory() {
 	_resultId = 0;
 	_lockedResult = false;
 	if (_categoryIndex >= int(_categories.size())) {
@@ -1642,7 +1695,7 @@ void Service::finishCategory() {
 	enter(Phase::ClickCategory);
 }
 
-void Service::noteTypeCount(Category type, bool kept, bool duplicate) {
+void AccountJob::noteTypeCount(Category type, bool kept, bool duplicate) {
 	if (type == Category::Group) {
 		if (duplicate) {
 			++_progress.dedupedGroups;
@@ -1662,7 +1715,7 @@ void Service::noteTypeCount(Category type, bool kept, bool duplicate) {
 	}
 }
 
-void Service::countRunItems(
+void AccountJob::countRunItems(
 		const QString &bot,
 		const QString &keyword,
 		int &groups,
@@ -1688,7 +1741,7 @@ void Service::countRunItems(
 	}
 }
 
-void Service::noteBotKeywordDone() {
+void AccountJob::noteBotKeywordDone() {
 	if (_botIndex < 0
 		|| _botIndex >= int(_bots.size())
 		|| _keywordIndex < 0
@@ -1713,7 +1766,7 @@ void Service::noteBotKeywordDone() {
 	}
 }
 
-void Service::noteSearchStageDone() {
+void AccountJob::noteSearchStageDone() {
 	if (_searchStageLogged) {
 		return;
 	}
@@ -1726,17 +1779,17 @@ void Service::noteSearchStageDone() {
 		.arg(channels));
 }
 
-void Service::resetHomeNav() {
+void AccountJob::resetHomeNav() {
 	_returningHome = false;
 	_triedHomeForCategory = false;
 }
 
-void Service::advanceCategory() {
+void AccountJob::advanceCategory() {
 	++_categoryIndex;
 	resetHomeNav();
 }
 
-void Service::finishBotKeyword() {
+void AccountJob::finishBotKeyword() {
 	noteBotKeywordDone();
 	dropPeer();
 	_categoryIndex = 0;
@@ -1745,8 +1798,8 @@ void Service::finishBotKeyword() {
 	++_botIndex;
 	if (_botIndex < int(_bots.size())) {
 		const auto seconds = randomDelay(
-			_settings.switchDelayMin,
-			_settings.switchDelayMax);
+			settings().switchDelayMin,
+			settings().switchDelayMax);
 		_progress.detail = u"切换机器人将在 %1 秒后"_q.arg(seconds);
 		log(_progress.detail);
 		publish();
@@ -1763,13 +1816,13 @@ void Service::finishBotKeyword() {
 	log(u"关键词「%1」已完成，开始下一个关键词"_q.arg(
 		_keywords[_keywordIndex - 1]));
 	const auto seconds = randomDelay(
-		_settings.switchDelayMin,
-		_settings.switchDelayMax);
+		settings().switchDelayMin,
+		settings().switchDelayMax);
 	arm(crl::time(seconds) * 1000, [=] { enter(Phase::ResolveBot); });
 }
 
-void Service::enqueueAdmins(int fromIndex) {
-	if (!_settings.collectAdmins && !_adminOnly) {
+void AccountJob::enqueueAdmins(int fromIndex) {
+	if (!settings().collectAdmins && !_adminOnly) {
 		return;
 	}
 	for (auto i = std::max(0, fromIndex); i < int(_results.size()); ++i) {
@@ -1783,7 +1836,7 @@ void Service::enqueueAdmins(int fromIndex) {
 	}
 }
 
-void Service::applyAdmins(
+void AccountJob::applyAdmins(
 		int index,
 		const QString &humans,
 		const QString &bots) {
@@ -1798,14 +1851,14 @@ void Service::applyAdmins(
 	}
 	log(u"已写入群管理员：%1"_q.arg(_results[index].name));
 	const auto seconds = randomDelay(
-		_settings.adminDelayMin,
-		_settings.adminDelayMax);
+		settings().adminDelayMin,
+		settings().adminDelayMax);
 	_progress.detail = u"下一条管理员将在 %1 秒后"_q.arg(seconds);
 	publish();
 	arm(crl::time(seconds) * 1000, [=] { enter(Phase::FetchAdmin); });
 }
 
-void Service::noteHiddenAdmins(
+void AccountJob::noteHiddenAdmins(
 		int index,
 		not_null<PeerData*> peer,
 		const QString &status) {
@@ -1822,7 +1875,7 @@ void Service::noteHiddenAdmins(
 	applyAdmins(index, text, QString());
 }
 
-void Service::loadAdmins(int index, not_null<PeerData*> peer) {
+void AccountJob::loadAdmins(int index, not_null<PeerData*> peer) {
 	if (!_bind) {
 		return;
 	}
@@ -1960,7 +2013,7 @@ void Service::loadAdmins(int index, not_null<PeerData*> peer) {
 	applyAdmins(index, u"不是群组"_q, QString());
 }
 
-void Service::fetchNextAdmin() {
+void AccountJob::fetchNextAdmin() {
 	if (!_running) {
 		return;
 	}
@@ -2057,7 +2110,7 @@ void Service::fetchNextAdmin() {
 	}).send();
 }
 
-void Service::continueAfterAdmins() {
+void AccountJob::continueAfterAdmins() {
 	if (_adminOnly) {
 		_adminOnly = false;
 		finishRun(true);
@@ -2077,16 +2130,16 @@ void Service::continueAfterAdmins() {
 	enter(next);
 }
 
-void Service::handleApiFail(const QString &type, Phase retry) {
+void AccountJob::handleApiFail(const QString &type, Phase retry) {
 	const auto failure = Classify(
 		type,
-		_settings.accounts.floodFailoverSeconds);
+		settings().accounts.floodFailoverSeconds);
 	if (failure.fatal) {
 		failover(failure.reason, type);
 		return;
 	}
 	if (failure.floodSeconds > 0) {
-		if (_settings.respectFloodWait) {
+		if (settings().respectFloodWait) {
 			log(u"FLOOD_WAIT %1 秒，等待后继续"_q.arg(failure.floodSeconds));
 			_progress.detail = u"频控等待 %1 秒"_q.arg(failure.floodSeconds);
 			publish();
@@ -2117,7 +2170,7 @@ void Service::handleApiFail(const QString &type, Phase retry) {
 	}
 }
 
-void Service::backfillAdmins(int runId) {
+void AccountJob::backfillAdmins(int runId) {
 	_adminQueue.clear();
 	for (auto i = 0; i < int(_results.size()); ++i) {
 		if (runId > 0 && _results[i].runId != runId) {
@@ -2151,14 +2204,16 @@ void Service::backfillAdmins(int runId) {
 	_progress = Progress();
 	_progress.headline = u"补采管理员/机器人"_q;
 	log(u"开始补采 %1 个群"_q.arg(_adminQueue.size()));
-	auto *account = accountFor(_settings.accounts.workingUserId);
-	if (!account || failed(account->session().userId().bare)) {
-		account = healthy.front().get();
+	auto *account = accountFor(_ownerUserId);
+	if (!account || !account->sessionExists()) {
+		log(u"当前账号未登录，无法补采"_q);
+		publish();
+		return;
 	}
 	switchTo(account, Phase::FetchAdmin);
 }
 
-void Service::start(
+void AccountJob::start(
 		not_null<Window::SessionController*> controller,
 		const QString &keywords) {
 	if (_running) {
@@ -2169,7 +2224,7 @@ void Service::start(
 	_controller = controller;
 	_keywords = KeywordsFrom(keywords);
 	_bots.clear();
-	for (const auto &bot : _settings.bots) {
+	for (const auto &bot : settings().bots) {
 		if (bot.enabled && !CleanUsername(bot.username).isEmpty()) {
 			auto copy = bot;
 			copy.username = CleanUsername(bot.username);
@@ -2178,7 +2233,7 @@ void Service::start(
 	}
 	_categories.clear();
 	for (const auto category : AllCategories()) {
-		if (_settings.categories[int(category)]) {
+		if (settings().categories[int(category)]) {
 			_categories.push_back(category);
 		}
 	}
@@ -2197,21 +2252,17 @@ void Service::start(
 		publish();
 		return;
 	}
-	if (!_settings.accounts.workingUserId) {
-		_settings.accounts.workingUserId = controller->session().userId().bare;
-		SaveSettings(_settings);
+	auto *account = accountFor(_ownerUserId);
+	if (!account
+		|| !account->sessionExists()
+		|| account->session().frozen()
+		|| failed(_ownerUserId)) {
+		log(u"当前账号不可用，无法开始搜索"_q);
+		publish();
+		return;
 	}
-	const auto healthy = healthyAccounts();
-	if (healthy.empty()) {
-		_paused = true;
-		_running = true;
-		_progress.waitingAccounts = true;
-		_progress.headline = u"没有可用的工作号或备用号"_q;
-		log(_progress.headline);
-		notice(
-			_settings.notify.onExhausted,
-			nullptr,
-			u"【搜索采集】没有可用账号，任务未开始"_q);
+	if (!_owner->accountIdle(_ownerUserId)) {
+		log(u"当前账号正在执行其他采集任务"_q);
 		publish();
 		return;
 	}
@@ -2254,17 +2305,10 @@ void Service::start(
 		.arg(_keywords.size())
 		.arg(_bots.size())
 		.arg(_categories.size()));
-	auto *account = accountFor(_settings.accounts.workingUserId);
-	if (!account
-		|| !account->sessionExists()
-		|| account->session().frozen()
-		|| failed(account->session().userId().bare)) {
-		account = healthy.front().get();
-	}
 	switchTo(account, Phase::ResolveBot);
 }
 
-void Service::pause() {
+void AccountJob::pause() {
 	if (!_running || _paused) {
 		return;
 	}
@@ -2277,7 +2321,7 @@ void Service::pause() {
 	publish();
 }
 
-void Service::resume() {
+void AccountJob::resume() {
 	if (!_running) {
 		return;
 	}
@@ -2286,15 +2330,28 @@ void Service::resume() {
 	_progress.waitingAccounts = false;
 	log(u"继续任务"_q);
 	if (!_bind) {
-		const auto healthy = healthyAccounts();
-		if (healthy.empty()) {
+		auto *account = accountFor(_ownerUserId);
+		if (!account
+			|| !account->sessionExists()
+			|| account->session().frozen()
+			|| failed(_ownerUserId)) {
+			account = nullptr;
+			for (const auto candidate : healthyAccounts()) {
+				const auto id = candidate->session().userId().bare;
+				if (_owner->accountIdle(id)) {
+					account = candidate.get();
+					break;
+				}
+			}
+		}
+		if (!account) {
 			_paused = true;
 			_progress.waitingAccounts = true;
 			log(u"仍然没有可用账号"_q);
 			publish();
 			return;
 		}
-		switchTo(healthy.front(), _adminOnly
+		switchTo(account, _adminOnly
 			? Phase::FetchAdmin
 			: Phase::ResolveBot);
 		return;
@@ -2302,7 +2359,7 @@ void Service::resume() {
 	enter(_phase == Phase::Idle ? Phase::ResolveBot : _phase);
 }
 
-void Service::stop() {
+void AccountJob::stop() {
 	_running = false;
 	_paused = false;
 	_adminOnly = false;
@@ -2322,7 +2379,7 @@ void Service::stop() {
 	publish();
 }
 
-void Service::finishRun(bool completed) {
+void AccountJob::finishRun(bool completed) {
 	_running = false;
 	_paused = false;
 	_adminOnly = false;
@@ -2334,7 +2391,7 @@ void Service::finishRun(bool completed) {
 		: QString();
 	if (completed) {
 		noteSearchStageDone();
-		if (_settings.collectAdmins) {
+		if (settings().collectAdmins) {
 			auto written = 0;
 			for (const auto &row : _results) {
 				if (row.runId == _countRunId
@@ -2361,7 +2418,7 @@ void Service::finishRun(bool completed) {
 			? static_cast<Main::Session*>(_bind->session)
 			: nullptr;
 		notice(
-			_settings.notify.onFinished,
+			settings().notify.onFinished,
 			session,
 			(_progress.hasHistoryContext
 				? u"【搜索采集】任务完成\n关键词：%1 个\n机器人：%2 个\n采集：%3 条，与历史对照去重后新增 %4 条\n用时：%5"_q
@@ -2377,15 +2434,19 @@ void Service::finishRun(bool completed) {
 	publish();
 }
 
-void Service::sendFinishedExcel(Main::Session *session) {
-	if (!_settings.notify.enabled || !_settings.notify.sendExcel) {
+void AccountJob::sendFinishedExcel(Main::Session *session) {
+	if (!settings().notify.enabled || !settings().notify.sendExcel) {
 		return;
 	}
 	auto rows = resultsForRun(_countRunId);
 	if (rows.empty()) {
 		return;
 	}
-	const auto filename = ExportFileName(rows);
+	const auto filename = ExportFileName(
+		rows,
+		QString(),
+		u".xlsx"_q,
+		accountLabel(_ownerUserId));
 	const auto bytes = BuildXlsx(rows);
 	const auto caption = (_progress.hasHistoryContext
 		? u"【搜索采集】结果表格\n关键词：%1\n完成时间：%2\n群组：已采集 %3 / 去重 %4 / 去重后新增 %5\n频道：已采集 %6 / 去重 %7 / 去重后新增 %8\n与历史对照去重后新增\n工作号：%9\n剩余备用号：%10"_q
@@ -2407,7 +2468,7 @@ void Service::sendFinishedExcel(Main::Session *session) {
 		.arg(_activeUserId ? accountLabel(_activeUserId) : u"未选择"_q)
 		.arg(healthyBackups());
 	_notifier.sendDocument(
-		_settings,
+		settings(),
 		session,
 		bytes,
 		filename,
@@ -2418,7 +2479,7 @@ void Service::sendFinishedExcel(Main::Session *session) {
 		});
 }
 
-void Service::sendTest(Fn<void(bool, const QString &)> done) {
+void AccountJob::sendTest(Fn<void(bool, const QString &)> done) {
 	Main::Session *session = nullptr;
 	if (const auto healthy = healthyAccounts(); !healthy.empty()) {
 		session = &healthy.front()->session();
@@ -2426,10 +2487,299 @@ void Service::sendTest(Fn<void(bool, const QString &)> done) {
 		session = &_controller->session();
 	}
 	_notifier.send(
-		_settings,
+		settings(),
 		session,
 		u"【搜索采集】测试通知\n通知频道已接通。冻结切号、备用号用尽和任务完成提醒会发到这里。"_q,
 		std::move(done));
+}
+
+Service &Service::Instance() {
+	static auto service = Service();
+	return service;
+}
+
+Service::Service()
+: _settings(LoadSettings()) {
+	MigrateLegacyCollector(_settings.accounts.workingUserId);
+}
+
+void Service::saveSettings() {
+	SaveSettings(_settings);
+	noteJobUpdate();
+}
+
+void Service::resetSettings() {
+	const auto accounts = _settings.accounts;
+	const auto notify = _settings.notify;
+	const auto exportDir = _settings.exportDir;
+	_settings = DefaultSettings();
+	_settings.accounts = accounts;
+	_settings.notify = notify;
+	_settings.exportDir = exportDir;
+	saveSettings();
+}
+
+void Service::selectAccount(uint64 userId) {
+	if (!userId) {
+		return;
+	}
+	if (!_settings.accounts.workingUserId) {
+		MigrateLegacyCollector(userId);
+	}
+	_selectedUserId = userId;
+	job(userId);
+	noteJobUpdate();
+}
+
+AccountJob &Service::job(uint64 userId) {
+	for (const auto &item : _jobs) {
+		if (item->userId() == userId) {
+			return *item;
+		}
+	}
+	_jobs.push_back(std::make_unique<AccountJob>(userId, this));
+	return *_jobs.back();
+}
+
+AccountJob &Service::selectedJob() {
+	if (!_selectedUserId) {
+		if (const auto window = Core::App().activePrimaryWindow()) {
+			if (const auto session = window->maybeSession()) {
+				_selectedUserId = session->userId().bare;
+			}
+		}
+	}
+	if (!_selectedUserId) {
+		_selectedUserId = _settings.accounts.workingUserId;
+	}
+	return job(_selectedUserId ? _selectedUserId : 1);
+}
+
+bool Service::accountIdle(uint64 userId) const {
+	for (const auto &item : _jobs) {
+		if (!item->busy()) {
+			continue;
+		}
+		if (item->userId() == userId || item->workerId() == userId) {
+			return false;
+		}
+	}
+	return true;
+}
+
+QString Service::accountStatus(uint64 userId) const {
+	for (const auto &item : _jobs) {
+		if (item->userId() == userId) {
+			return item->statusLabel();
+		}
+	}
+	return u"空闲"_q;
+}
+
+const std::vector<ResultRow> &Service::results() const {
+	if (!_selectedUserId) {
+		return _emptyResults;
+	}
+	return const_cast<Service*>(this)->job(_selectedUserId).results();
+}
+
+const std::vector<CollectionRecord> &Service::records() const {
+	if (!_selectedUserId) {
+		return _emptyRecords;
+	}
+	return const_cast<Service*>(this)->job(_selectedUserId).records();
+}
+
+std::vector<ResultRow> Service::resultsForKeyword(const QString &keyword) const {
+	return const_cast<Service*>(this)->selectedJob().resultsForKeyword(keyword);
+}
+
+std::vector<CollectionRecord> Service::keywordRecords() const {
+	return const_cast<Service*>(this)->selectedJob().keywordRecords();
+}
+
+void Service::setExportDir(const QString &path) {
+	_settings.exportDir = path.trimmed();
+	saveSettings();
+}
+
+void Service::clearResults() {
+	selectedJob().clearResults();
+}
+
+void Service::deleteKeyword(const QString &keyword) {
+	selectedJob().deleteKeyword(keyword);
+}
+
+const Progress &Service::progress() const {
+	if (!_selectedUserId) {
+		return _emptyProgress;
+	}
+	return const_cast<Service*>(this)->job(_selectedUserId).progress();
+}
+
+void Service::noteJobUpdate() {
+	_updates.fire({});
+}
+
+bool Service::running() const {
+	return const_cast<Service*>(this)->selectedJob().running();
+}
+
+std::vector<AccountRow> Service::accountRows() const {
+	auto rows = std::vector<AccountRow>();
+	if (!Core::App().domain().started()) {
+		return rows;
+	}
+	for (const auto account : Core::App().domain().orderedAccounts()) {
+		if (!account->sessionExists()) {
+			continue;
+		}
+		const auto user = account->session().user();
+		auto row = AccountRow();
+		row.userId = peerToUser(user->id).bare;
+		row.name = user->name();
+		row.username = user->username();
+		row.phone = user->phone();
+		row.loggedIn = true;
+		row.working = (row.userId == _settings.accounts.workingUserId);
+		row.backup = !row.working
+			&& !ranges::contains(_settings.accounts.disabled, row.userId);
+		row.badge = accountIdle(row.userId)
+			? AccountBadge::Standby
+			: AccountBadge::Working;
+		rows.push_back(std::move(row));
+	}
+	return rows;
+}
+
+void Service::setWorkingAccount(uint64 userId) {
+	_settings.accounts.workingUserId = userId;
+	_settings.accounts.disabled.erase(
+		ranges::remove(_settings.accounts.disabled, userId),
+		_settings.accounts.disabled.end());
+	_settings.accounts.backupOrder.erase(
+		ranges::remove(_settings.accounts.backupOrder, userId),
+		_settings.accounts.backupOrder.end());
+	saveSettings();
+}
+
+void Service::setBackupEnabled(uint64 userId, bool enabled) {
+	if (userId == _settings.accounts.workingUserId) {
+		return;
+	}
+	auto &disabled = _settings.accounts.disabled;
+	auto &order = _settings.accounts.backupOrder;
+	disabled.erase(ranges::remove(disabled, userId), disabled.end());
+	if (!enabled) {
+		disabled.push_back(userId);
+		order.erase(ranges::remove(order, userId), order.end());
+	} else if (!ranges::contains(order, userId)) {
+		order.push_back(userId);
+	}
+	saveSettings();
+}
+
+void Service::moveBackup(uint64 userId, int delta) {
+	auto &order = _settings.accounts.backupOrder;
+	const auto it = ranges::find(order, userId);
+	if (it == order.end()) {
+		return;
+	}
+	const auto index = int(it - order.begin());
+	const auto next = index + delta;
+	if (next < 0 || next >= int(order.size())) {
+		return;
+	}
+	std::swap(order[index], order[next]);
+	saveSettings();
+}
+
+void Service::clearAccountFailure(uint64 userId) {
+	auto &failed = _settings.accounts.failed;
+	failed.erase(
+		ranges::remove(failed, userId, &FailedAccount::userId),
+		failed.end());
+	saveSettings();
+}
+
+void Service::clearAllFailures() {
+	_settings.accounts.failed.clear();
+	saveSettings();
+}
+
+void Service::setKeepChatVisible(bool keep) {
+	for (const auto &item : _jobs) {
+		item->setKeepChatVisible(keep);
+	}
+}
+
+void Service::rememberWindow(not_null<Window::SessionController*> controller) {
+	selectAccount(controller->session().userId().bare);
+	selectedJob().rememberWindow(controller);
+}
+
+void Service::start(
+		not_null<Window::SessionController*> controller,
+		const QString &keywords) {
+	if (!_selectedUserId) {
+		selectAccount(controller->session().userId().bare);
+	}
+	selectedJob().start(controller, keywords);
+}
+
+void Service::pause() {
+	selectedJob().pause();
+}
+
+void Service::resume() {
+	selectedJob().resume();
+}
+
+void Service::stop() {
+	selectedJob().stop();
+}
+
+void Service::sendTest(Fn<void(bool ok, const QString &detail)> done) {
+	selectedJob().sendTest(std::move(done));
+}
+
+Main::Account *Service::accountFor(uint64 userId) const {
+	if (!Core::App().domain().started()) {
+		return nullptr;
+	}
+	for (const auto account : Core::App().domain().orderedAccounts()) {
+		if (account->sessionExists()
+			&& account->session().userId().bare == userId) {
+			return account;
+		}
+	}
+	return nullptr;
+}
+
+QString Service::accountLabel(uint64 userId) const {
+	if (const auto account = accountFor(userId)) {
+		const auto user = account->session().user();
+		auto text = user->name();
+		if (const auto username = user->username(); !username.isEmpty()) {
+			text += u" (@"_q + username + u")"_q;
+		}
+		return text;
+	}
+	return QString::number(userId);
+}
+
+QString Service::exportAccountName() const {
+	if (const auto account = accountFor(_selectedUserId)) {
+		const auto user = account->session().user();
+		if (!user->username().isEmpty()) {
+			return user->username();
+		}
+		if (!user->name().isEmpty()) {
+			return user->name();
+		}
+	}
+	return QString::number(_selectedUserId);
 }
 
 } // namespace Ayu::SearchCollect

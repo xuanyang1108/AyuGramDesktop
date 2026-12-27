@@ -36,6 +36,7 @@ enum class Category : uchar {
 struct BotEntry {
 	QString username;
 	QString title;
+	QString startParam;
 	bool enabled = false;
 };
 

@@ -26,16 +26,17 @@ class SessionController;
 
 namespace Ayu::SearchCollect {
 
-class Service final : public base::has_weak_ptr {
-public:
-	static Service &Instance();
+class Service;
 
-	[[nodiscard]] Settings &settings() {
-		return _settings;
+class AccountJob final : public base::has_weak_ptr {
+public:
+	AccountJob(uint64 userId, not_null<Service*> owner);
+
+	[[nodiscard]] uint64 userId() const {
+		return _ownerUserId;
 	}
-	[[nodiscard]] const Settings &settings() const {
-		return _settings;
-	}
+	[[nodiscard]] Settings &settings();
+	[[nodiscard]] const Settings &settings() const;
 	void saveSettings();
 	void resetSettings();
 
@@ -64,6 +65,16 @@ public:
 	[[nodiscard]] bool running() const {
 		return _running;
 	}
+	[[nodiscard]] bool paused() const {
+		return _paused;
+	}
+	[[nodiscard]] bool busy() const {
+		return _running || _paused;
+	}
+	[[nodiscard]] uint64 workerId() const {
+		return _activeUserId;
+	}
+	[[nodiscard]] QString statusLabel() const;
 
 	[[nodiscard]] std::vector<AccountRow> accountRows() const;
 	void setWorkingAccount(uint64 userId);
@@ -105,8 +116,6 @@ private:
 
 	};
 
-	Service();
-
 	void log(const QString &line);
 	void publish();
 	void arm(crl::time delay, Fn<void()> action);
@@ -135,6 +144,7 @@ private:
 	void onMessage(not_null<HistoryItem*> item);
 	void adoptReply(not_null<HistoryItem*> item);
 	void resolveBot();
+	void beginBotSearch();
 	void sendKeyword();
 	void clickCategory();
 	void afterCategorySettle();
@@ -170,7 +180,8 @@ private:
 		int &groups,
 		int &channels) const;
 
-	Settings _settings;
+	not_null<Service*> _owner;
+	uint64 _ownerUserId = 0;
 	std::vector<CollectionRecord> _records;
 	std::vector<ResultRow> _results;
 	int _nextRunId = 0;
@@ -224,6 +235,77 @@ private:
 	Phase _afterAdmins = Phase::Idle;
 	std::vector<int> _adminQueue;
 
+};
+
+class Service final : public base::has_weak_ptr {
+public:
+	static Service &Instance();
+
+	[[nodiscard]] Settings &settings() {
+		return _settings;
+	}
+	[[nodiscard]] const Settings &settings() const {
+		return _settings;
+	}
+	void saveSettings();
+	void resetSettings();
+
+	void selectAccount(uint64 userId);
+	[[nodiscard]] uint64 selectedAccount() const {
+		return _selectedUserId;
+	}
+	[[nodiscard]] AccountJob &job(uint64 userId);
+	[[nodiscard]] AccountJob &selectedJob();
+	[[nodiscard]] bool accountIdle(uint64 userId) const;
+	[[nodiscard]] QString accountStatus(uint64 userId) const;
+
+	[[nodiscard]] const std::vector<ResultRow> &results() const;
+	[[nodiscard]] const std::vector<CollectionRecord> &records() const;
+	[[nodiscard]] std::vector<ResultRow> resultsForKeyword(
+		const QString &keyword) const;
+	[[nodiscard]] std::vector<CollectionRecord> keywordRecords() const;
+	void setExportDir(const QString &path);
+	void clearResults();
+	void deleteKeyword(const QString &keyword);
+
+	[[nodiscard]] const Progress &progress() const;
+	[[nodiscard]] rpl::producer<> updates() const {
+		return _updates.events();
+	}
+	void noteJobUpdate();
+	[[nodiscard]] bool running() const;
+
+	[[nodiscard]] std::vector<AccountRow> accountRows() const;
+	void setWorkingAccount(uint64 userId);
+	void setBackupEnabled(uint64 userId, bool enabled);
+	void moveBackup(uint64 userId, int delta);
+	void clearAccountFailure(uint64 userId);
+	void clearAllFailures();
+
+	void setKeepChatVisible(bool keep);
+	void rememberWindow(not_null<Window::SessionController*> controller);
+	void start(
+		not_null<Window::SessionController*> controller,
+		const QString &keywords);
+	void pause();
+	void resume();
+	void stop();
+	void sendTest(Fn<void(bool ok, const QString &detail)> done);
+
+	[[nodiscard]] Main::Account *accountFor(uint64 userId) const;
+	[[nodiscard]] QString accountLabel(uint64 userId) const;
+	[[nodiscard]] QString exportAccountName() const;
+
+private:
+	Service();
+
+	Settings _settings;
+	uint64 _selectedUserId = 0;
+	std::vector<std::unique_ptr<AccountJob>> _jobs;
+	rpl::event_stream<> _updates;
+	Progress _emptyProgress;
+	std::vector<ResultRow> _emptyResults;
+	std::vector<CollectionRecord> _emptyRecords;
 };
 
 } // namespace Ayu::SearchCollect

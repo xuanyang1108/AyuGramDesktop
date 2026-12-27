@@ -308,7 +308,8 @@ QByteArray BuildCsv(const std::vector<ResultRow> &rows) {
 QString ExportFileName(
 		const std::vector<ResultRow> &rows,
 		const QString &keywordHint,
-		const QString &extension) {
+		const QString &extension,
+		const QString &accountName) {
 	auto groups = 0;
 	auto channels = 0;
 	for (const auto &row : rows) {
@@ -322,8 +323,11 @@ QString ExportFileName(
 		}
 	}
 	const auto stamp = QDateTime::currentDateTime().toString(u"MMdd_HHmm"_q);
-	auto name = KeywordPart(rows, keywordHint)
-		+ u"_"_q
+	auto name = KeywordPart(rows, keywordHint);
+	if (!accountName.trimmed().isEmpty()) {
+		name += u"_"_q + SanitizeFilePart(accountName.trimmed());
+	}
+	name += u"_"_q
 		+ stamp
 		+ u"_群"_q
 		+ QString::number(groups)

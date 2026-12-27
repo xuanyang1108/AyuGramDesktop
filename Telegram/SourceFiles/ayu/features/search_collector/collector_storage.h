@@ -18,7 +18,16 @@ struct SavedCollector {
 	std::vector<ResultRow> items;
 };
 
-[[nodiscard]] SavedCollector LoadCollector();
-void SaveCollector(const SavedCollector &saved);
+void MigrateLegacyCollector(uint64 fallbackUserId);
+[[nodiscard]] SavedCollector LoadCollector(uint64 userId);
+void SaveCollector(uint64 userId, const SavedCollector &saved);
+[[nodiscard]] bool BotStarted(
+	uint64 userId,
+	const QString &username,
+	const QString &startParam);
+void MarkBotStarted(
+	uint64 userId,
+	const QString &username,
+	const QString &startParam);
 
 } // namespace Ayu::SearchCollect

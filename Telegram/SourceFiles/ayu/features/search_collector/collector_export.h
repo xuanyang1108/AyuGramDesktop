@@ -18,7 +18,8 @@ namespace Ayu::SearchCollect {
 [[nodiscard]] QString ExportFileName(
 	const std::vector<ResultRow> &rows,
 	const QString &keywordHint = QString(),
-	const QString &extension = u".xlsx"_q);
+	const QString &extension = u".xlsx"_q,
+	const QString &accountName = QString());
 [[nodiscard]] bool WriteExportFile(
 	const QString &path,
 	const QByteArray &bytes);

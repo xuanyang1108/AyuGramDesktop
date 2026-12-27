@@ -23,6 +23,9 @@
 #include "window/window_session_controller.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QRegularExpression>
+
+#include <optional>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QTextCursor>
@@ -99,6 +102,46 @@ QFrame *MakeCard(QWidget *parent) {
 	const auto card = new QFrame(parent);
 	card->setObjectName(u"card"_q);
 	return card;
+}
+
+struct ParsedBotInput {
+	QString username;
+	QString startParam;
+};
+
+[[nodiscard]] std::optional<ParsedBotInput> ParseBotInput(QString text) {
+	text = text.trimmed();
+	if (text.isEmpty()) {
+		return std::nullopt;
+	}
+	auto startParam = QString();
+	const auto marker = text.indexOf(u"?start="_q, 0, Qt::CaseInsensitive);
+	if (marker >= 0) {
+		startParam = text.mid(marker + 7);
+		const auto amp = startParam.indexOf(u'&');
+		if (amp >= 0) {
+			startParam = startParam.left(amp);
+		}
+		text = text.left(marker);
+	}
+	while (text.endsWith(u'/')) {
+		text.chop(1);
+	}
+	auto username = text;
+	const auto slash = username.lastIndexOf(u'/');
+	if (slash >= 0) {
+		username = username.mid(slash + 1);
+	}
+	if (username.startsWith(u'@')) {
+		username.remove(0, 1);
+	}
+	username = username.trimmed();
+	if (username.isEmpty()
+		|| username.contains(u' ')
+		|| username.contains(u'.')) {
+		return std::nullopt;
+	}
+	return ParsedBotInput{ username, startParam.trimmed() };
 }
 
 QLabel *MakeHint(QWidget *parent, const QString &text) {
@@ -185,6 +228,7 @@ private:
 	void refillTable();
 	void refillAccounts();
 	void refillBotChecks();
+	void refillAccountStrip();
 	[[nodiscard]] std::vector<CollectionRecord> filteredRecords() const;
 	void exportRows(const std::vector<ResultRow> &rows, bool asXlsx, const QString &keyword);
 	void showRecordMenu(const QPoint &pos);
@@ -197,6 +241,9 @@ private:
 	QVector<QPushButton*> _tabs;
 	QPlainTextEdit *_keywords = nullptr;
 	QLabel *_accountChip = nullptr;
+	QWidget *_accountStrip = nullptr;
+	QHBoxLayout *_accountStripLayout = nullptr;
+	QString _accountStripStamp;
 	QPushButton *_expand = nullptr;
 	QLabel *_step = nullptr;
 	QLabel *_headline = nullptr;
@@ -381,6 +428,12 @@ void Panel::build() {
 	});
 	header->addWidget(close);
 	layout->addLayout(header);
+
+	_accountStrip = new QWidget(_root);
+	_accountStripLayout = new QHBoxLayout(_accountStrip);
+	_accountStripLayout->setContentsMargins(0, 0, 0, 0);
+	_accountStripLayout->setSpacing(6);
+	layout->addWidget(_accountStrip);
 
 	_step = new QLabel(_root);
 	_step->setObjectName(u"step"_q);
@@ -625,7 +678,8 @@ void Panel::exportRows(
 	const auto name = ExportFileName(
 		rows,
 		keyword,
-		asXlsx ? u".xlsx"_q : u".csv"_q);
+		asXlsx ? u".xlsx"_q : u".csv"_q,
+		Service::Instance().exportAccountName());
 	FileDialog::GetWritePath(
 		this,
 		asXlsx ? u"导出 Excel"_q : u"导出 CSV"_q,
@@ -1145,8 +1199,14 @@ QWidget *Panel::buildSettings() {
 			const auto row = new QHBoxLayout(line);
 			row->setContentsMargins(0, 0, 0, 0);
 			const auto name = new QLineEdit(list[i].title, line);
-			const auto user = new QLineEdit(list[i].username, line);
-			user->setPlaceholderText(u"用户名，不含 @"_q);
+			const auto shown = list[i].startParam.isEmpty()
+				? list[i].username
+				: (list[i].username + u"  ?start="_q + list[i].startParam);
+			const auto user = new QLineEdit(shown, line);
+			user->setPlaceholderText(u"用户名或 t.me 链接"_q);
+			user->setToolTip(list[i].startParam.isEmpty()
+				? QString()
+				: (u"已保存启动参数 "_q + list[i].startParam));
 			const auto enabled = new QCheckBox(u"启用"_q, line);
 			enabled->setChecked(list[i].enabled);
 			const auto saveBot = [=] {
@@ -1155,7 +1215,14 @@ QWidget *Panel::buildSettings() {
 					return;
 				}
 				botsNow[i].title = name->text().trimmed();
-				botsNow[i].username = user->text().trimmed().remove(u'@');
+				if (const auto parsed = ParseBotInput(user->text())) {
+					botsNow[i].username = parsed->username;
+					if (!parsed->startParam.isEmpty()) {
+						botsNow[i].startParam = parsed->startParam;
+					}
+				} else {
+					botsNow[i].username = user->text().trimmed().remove(u'@');
+				}
 				botsNow[i].enabled = enabled->isChecked()
 					&& !botsNow[i].username.isEmpty();
 				Service::Instance().saveSettings();
@@ -1183,23 +1250,43 @@ QWidget *Panel::buildSettings() {
 	(*fillBots)();
 	botsLayout->addWidget(editor);
 	const auto addRow = new QHBoxLayout();
-	const auto addUser = new QLineEdit(bots);
-	addUser->setPlaceholderText(u"添加 @username"_q);
+	const auto addUser = new QPlainTextEdit(bots);
+	addUser->setPlaceholderText(
+		u"添加 @username 或 t.me/... 链接（支持 ?start=）"_q);
+	addUser->setFixedHeight(64);
 	const auto add = new QPushButton(u"添加"_q, bots);
 	add->setObjectName(u"primary"_q);
 	add->connect(add, &QPushButton::clicked, this, [=](bool) {
-		auto username = addUser->text().trimmed();
-		if (username.startsWith(u'@')) {
-			username.remove(0, 1);
+		auto &botsNow = Service::Instance().settings().bots;
+		const auto lines = addUser->toPlainText().split(
+			QRegularExpression(u"[\\r\\n]+"_q),
+			Qt::SkipEmptyParts);
+		for (const auto &line : lines) {
+			const auto parsed = ParseBotInput(line);
+			if (!parsed) {
+				continue;
+			}
+			auto found = false;
+			for (auto &bot : botsNow) {
+				if (bot.username.compare(
+						parsed->username,
+						Qt::CaseInsensitive) == 0) {
+					if (!parsed->startParam.isEmpty()) {
+						bot.startParam = parsed->startParam;
+					}
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				botsNow.push_back({
+					parsed->username,
+					parsed->username,
+					parsed->startParam,
+					true,
+				});
+			}
 		}
-		if (username.isEmpty()) {
-			return;
-		}
-		Service::Instance().settings().bots.push_back({
-			username,
-			username,
-			true,
-		});
 		Service::Instance().saveSettings();
 		addUser->clear();
 		(*fillBots)();
@@ -1275,7 +1362,52 @@ void Panel::syncAccount() {
 	refresh();
 }
 
+void Panel::refillAccountStrip() {
+	if (!_accountStripLayout) {
+		return;
+	}
+	auto stamp = QString();
+	for (const auto &row : Service::Instance().accountRows()) {
+		stamp += QString::number(row.userId)
+			+ row.name
+			+ Service::Instance().accountStatus(row.userId)
+			+ QString::number(Service::Instance().selectedAccount());
+	}
+	if (stamp == _accountStripStamp) {
+		return;
+	}
+	_accountStripStamp = stamp;
+	while (auto *item = _accountStripLayout->takeAt(0)) {
+		if (auto *widget = item->widget()) {
+			widget->deleteLater();
+		}
+		delete item;
+	}
+	for (const auto &row : Service::Instance().accountRows()) {
+		const auto status = Service::Instance().accountStatus(row.userId);
+		const auto button = new QPushButton(
+			row.name + u" · "_q + status,
+			_accountStrip);
+		button->setObjectName(
+			row.userId == Service::Instance().selectedAccount()
+				? u"tab"_q
+				: u"ghost"_q);
+		button->setCheckable(true);
+		button->setChecked(row.userId == Service::Instance().selectedAccount());
+		const auto userId = row.userId;
+		button->connect(button, &QPushButton::clicked, this, [=](bool) {
+			Service::Instance().selectAccount(userId);
+			_accountStripStamp.clear();
+			_tableStamp = -1;
+			refresh();
+		});
+		_accountStripLayout->addWidget(button);
+	}
+	_accountStripLayout->addStretch(1);
+}
+
 void Panel::refresh() {
+	refillAccountStrip();
 	if (_accountChip) {
 		const auto session = controller()->window().maybeSession();
 		if (!session) {
@@ -1428,7 +1560,6 @@ void RebindPanel(not_null<Window::SessionController*> controller) {
 		return;
 	}
 	ShownPanel->setController(controller);
-	Service::Instance().rememberWindow(controller);
 	ShownPanel->syncAccount();
 }
 
