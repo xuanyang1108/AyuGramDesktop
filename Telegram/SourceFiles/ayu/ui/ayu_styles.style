@@ -124,3 +124,51 @@ ayuServiceTimeBadgeVerticalPadding: 2px;
 ayuServiceTimeBadgeGap: 8px;
 ayuServiceTimeBadgeTrailingInset: 3px;
 ayuServiceTimeBadgeLastLineWidthAdd: 9px;
+
+accountCleanerWindowWidth: 800px;
+accountCleanerPanelWidth: 420px;
+accountCleanerPad: 14px;
+accountCleanerHeaderHeight: 64px;
+accountCleanerTabHeight: 42px;
+accountCleanerFooterHeight: 84px;
+accountCleanerRowHeight: 36px;
+accountCleanerFollowHeight: 110px;
+
+accountCleanerTitle: FlatLabel(defaultFlatLabel) {
+	textFg: windowBoldFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(16px semibold);
+	}
+}
+accountCleanerSection: FlatLabel(defaultFlatLabel) {
+	textFg: windowBoldFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(13px semibold);
+	}
+}
+accountCleanerMeta: FlatLabel(defaultFlatLabel) {
+	textFg: windowSubTextFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(12px);
+	}
+}
+accountCleanerMultiInput: InputField(defaultInputField) {
+	heightMin: 96px;
+	heightMax: 120px;
+}
+accountCleanerPrimaryButton: RoundButton(defaultActiveButton) {
+	height: 34px;
+	padding: margins(16px, 0px, 16px, 0px);
+}
+accountCleanerGhostButton: RoundButton(defaultLightButton) {
+	height: 34px;
+	padding: margins(12px, 0px, 12px, 0px);
+}
+accountCleanerTab: RoundButton(defaultLightButton) {
+	height: 30px;
+	padding: margins(12px, 0px, 12px, 0px);
+}
+accountCleanerTabActive: RoundButton(defaultActiveButton) {
+	height: 30px;
+	padding: margins(12px, 0px, 12px, 0px);
+}

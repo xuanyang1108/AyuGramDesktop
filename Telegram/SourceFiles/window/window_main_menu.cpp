@@ -88,6 +88,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang_auto.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "styles/style_info.h"
+#include "ayu/features/account_cleaner/cleaner_config.h"
+#include "ayu/features/account_cleaner/cleaner_layout.h"
 
 
 namespace Window {
@@ -839,6 +841,12 @@ void MainMenu::setupMenu() {
 			_controller->session().supportTemplates().reload();
 		});
 	}
+	addAction(
+		rpl::single(Ayu::AccountCleaner::Zh("账号整理")),
+		{ &st::menuIconSettings }
+	)->setClickedCallback([=] {
+		Ayu::AccountCleaner::TogglePanel(controller);
+	});
 	addAction(
 		tr::lng_menu_settings(),
 		{ &st::menuIconSettings }

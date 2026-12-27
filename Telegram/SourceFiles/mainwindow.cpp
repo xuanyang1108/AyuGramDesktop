@@ -50,6 +50,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtGui/QWindow>
 
+// AyuGram includes
+#include "ayu/features/account_cleaner/cleaner_layout.h"
+
+
 namespace {
 
 // Code for testing languages is F7-F6-F7-F8
@@ -295,6 +299,7 @@ void MainWindow::setupIntro(
 	}, created->lifetime());
 
 	clearWidgets();
+	Ayu::AccountCleaner::BindSession(nullptr);
 	_intro = std::move(created);
 	DragArea::SetupProxyDropArea(_intro.data(), [](const QString &localUrl) {
 		Core::App().openLocalUrl(localUrl, {});
@@ -336,6 +341,7 @@ void MainWindow::setupMain(
 	auto created = object_ptr<MainWidget>(bodyWidget(), sessionController());
 	clearWidgets();
 	_main = std::move(created);
+	Ayu::AccountCleaner::BindSession(&account().session());
 	updateControlsGeometry();
 	Ui::SendPendingMoveResizeEvents(_main);
 	_main->controller()->showByInitialId(

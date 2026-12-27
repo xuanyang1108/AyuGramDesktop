@@ -61,7 +61,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <kurlmimedata.h>
 
 // AyuGram includes
+#include "ayu/features/account_cleaner/cleaner_config.h"
+#include "ayu/features/account_cleaner/cleaner_layout.h"
+#include "ayu/features/account_cleaner/cleaner_panel.h"
 #include "ayu/ui/ayu_logo.h"
+#include "styles/style_ayu_styles.h"
 
 
 namespace Window {
@@ -424,6 +428,8 @@ MainWindow::MainWindow(not_null<Controller*> controller)
 		updatePalette();
 	}, lifetime());
 
+	Ayu::AccountCleaner::SetupPrimaryWindow(this);
+
 	Core::App().unreadBadgeChanges(
 	) | rpl::on_next([=] {
 		updateTitle();
@@ -587,6 +593,10 @@ void MainWindow::init() {
 
 void MainWindow::handleStateChanged(Qt::WindowState state) {
 	stateChangedHook(state);
+	if (isPrimary()
+		&& (state == Qt::WindowMaximized || state == Qt::WindowFullScreen)) {
+		Ayu::AccountCleaner::ApplyWindowLock(this);
+	}
 	updateControlsGeometry();
 	if (state == Qt::WindowMinimized) {
 		controller().updateIsActiveBlur();
@@ -662,6 +672,9 @@ void MainWindow::updatePalette() {
 }
 
 int MainWindow::computeMinWidth() const {
+	if (isPrimary()) {
+		return Ayu::AccountCleaner::LockedWindowWidth();
+	}
 	auto result = st::windowMinWidth;
 	if (_rightColumn) {
 		result += _rightColumn->width();
@@ -736,6 +749,9 @@ QString MainWindow::nativeTitleSuffix() const {
 
 void MainWindow::updateMinimumSize() {
 	setMinimumSize(QSize(computeMinWidth(), computeMinHeight()));
+	if (isPrimary()) {
+		setMaximumWidth(Ayu::AccountCleaner::LockedWindowWidth());
+	}
 }
 
 void MainWindow::recountGeometryConstraints() {
@@ -802,9 +818,11 @@ QRect MainWindow::countInitialGeometry(WindowPosition position) {
 	const auto primaryAvailable = primaryScreen
 		? primaryScreen->availableGeometry()
 		: QRect(0, 0, st::windowDefaultWidth, st::windowDefaultHeight);
-	const auto initialWidth = Core::Settings::ThirdColumnByDefault()
-		? st::windowBigDefaultWidth
-		: st::windowDefaultWidth;
+	const auto initialWidth = isPrimary()
+		? Ayu::AccountCleaner::LockedWindowWidth()
+		: (Core::Settings::ThirdColumnByDefault()
+			? st::windowBigDefaultWidth
+			: st::windowDefaultWidth);
 	const auto initialHeight = Core::Settings::ThirdColumnByDefault()
 		? st::windowBigDefaultHeight
 		: st::windowDefaultHeight;
@@ -827,6 +845,9 @@ QRect MainWindow::countInitialGeometry(WindowPosition position) {
 void MainWindow::firstShow() {
 	updateMinimumSize();
 	if (initGeometryFromSystem()) {
+		if (isPrimary()) {
+			Ayu::AccountCleaner::ApplyWindowLock(this);
+		}
 		show();
 		return;
 	}
@@ -837,6 +858,9 @@ void MainWindow::firstShow() {
 		).arg(geometry.width()
 		).arg(geometry.height()));
 	setGeometry(geometry);
+	if (isPrimary()) {
+		Ayu::AccountCleaner::ApplyWindowLock(this);
+	}
 	show();
 }
 
@@ -888,6 +912,20 @@ void MainWindow::updateControlsGeometry() {
 		bodyWidth -= _rightColumn->width();
 		_rightColumn->setGeometry(bodyWidth, bodyTop, inner.width() - bodyWidth, inner.height() - (bodyTop - inner.y()));
 	}
+	if (const auto panel = Ayu::AccountCleaner::CurrentPanel()
+		; panel && Ayu::AccountCleaner::PanelOpen()) {
+		const auto panelWidth = Ayu::AccountCleaner::PanelWidth();
+		bodyWidth -= panelWidth;
+		panel->setGeometry(
+			bodyWidth,
+			bodyTop,
+			panelWidth,
+			inner.height() - (bodyTop - inner.y()));
+		panel->show();
+		panel->raise();
+	} else if (const auto panel = Ayu::AccountCleaner::CurrentPanel()) {
+		panel->hide();
+	}
 	_body->setGeometry(bodyLeft, bodyTop, bodyWidth, inner.height() - (bodyTop - inner.y()));
 }
 
@@ -921,7 +959,15 @@ void MainWindow::updateTitle() {
 		: Dialogs::Key();
 	const auto thread = key ? key.thread() : nullptr;
 	if (!thread) {
-		setTitle((user.isEmpty() ? u"AyuGram"_q : user) + added + suffix);
+		setTitle((user.isEmpty()
+			? Ayu::AccountCleaner::Zh("AyuGram Desktop — 账号整理专用版")
+			: user) + added + suffix);
+		return;
+	}
+	if (isPrimary()) {
+		setTitle(Ayu::AccountCleaner::Zh("AyuGram Desktop — 账号整理专用版")
+			+ added
+			+ suffix);
 		return;
 	}
 	const auto history = thread->owningHistory();

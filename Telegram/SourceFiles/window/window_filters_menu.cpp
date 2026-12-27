@@ -52,6 +52,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/features/account_cleaner/cleaner_config.h"
+#include "ayu/features/account_cleaner/cleaner_layout.h"
 
 
 namespace Window {
@@ -107,6 +109,10 @@ FiltersMenu::FiltersMenu(
 , _outer(_parent)
 , _menu(&_outer, TextWithEntities(), st::windowFiltersMainMenu)
 , _scroll(&_outer)
+, _cleaner(
+	&_outer,
+	TextWithEntities{ Ayu::AccountCleaner::Zh("账号整理") },
+	st::windowFiltersButton)
 , _container(
 	_scroll.setOwnedWidget(
 		object_ptr<Ui::VerticalLayout>(&_scroll))) {
@@ -124,6 +130,10 @@ FiltersMenu::~FiltersMenu() = default;
 void FiltersMenu::setup() {
 	setupDragAndDrop();
 	setupMainMenuIcon();
+	_cleaner.setClickedCallback([=] {
+		Ayu::AccountCleaner::TogglePanel(_session);
+	});
+	_cleaner.show();
 	_menu.setIsMenuButton(true);
 	_menu.setAccessibleName(tr::lng_main_menu(tr::now));
 
@@ -150,8 +160,13 @@ void FiltersMenu::setup() {
 		_outer.setGeometry({ 0, 0, width, height });
 		_menu.resizeToWidth(width);
 		_menu.move(0, 0);
-		_scroll.setGeometry(
-			{ 0, _menu.height(), width, height - _menu.height() });
+		_cleaner.resizeToWidth(width);
+		_cleaner.move(0, height - _cleaner.height());
+		_scroll.setGeometry({
+			0,
+			_menu.height(),
+			width,
+			height - _menu.height() - _cleaner.height() });
 		_container->resizeToWidth(width);
 		_container->move(0, 0);
 	}, _outer.lifetime());
