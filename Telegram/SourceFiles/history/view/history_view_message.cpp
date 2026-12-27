@@ -3976,7 +3976,7 @@ bool Message::hasFromPhoto() const {
 		if (item->isGuestChatBotMessage()) {
 			return true;
 		}
-		return !item->out() && !item->history()->peer->isUser();
+		return !hasOutLayout() && !item->history()->peer->isUser();
 	} break;
 	case Context::ContactPreview:
 	case Context::ShortcutMessages:
