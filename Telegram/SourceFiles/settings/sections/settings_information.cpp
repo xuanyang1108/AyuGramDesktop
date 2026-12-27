@@ -1043,6 +1043,30 @@ private:
 				addAction);
 		}
 
+		if (!locked) {
+			addAction({
+				.text = u"删除"_q,
+				.handler = [=] {
+					window->show(
+						Ui::MakeConfirmBox({
+							.text = rpl::single(
+								u"确定要退出并删除该账号吗？"_q),
+							.confirmed = crl::guard(session, [=](
+									Fn<void()> &&close) {
+								close();
+								Core::App().logoutWithChecks(
+									&session->account());
+							}),
+							.confirmText = rpl::single(u"删除"_q),
+							.confirmStyle = &st::attentionBoxButton,
+						}),
+						Ui::LayerOption::CloseOther);
+				},
+				.icon = &st::menuIconDelete,
+				.isAttention = true,
+			});
+		}
+
 		if (!isActive) {
 			auto logoutCallback = [=] {
 				const auto callback = [=](Fn<void()> &&close) {

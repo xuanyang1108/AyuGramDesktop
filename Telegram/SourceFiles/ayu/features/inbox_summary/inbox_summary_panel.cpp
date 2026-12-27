@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ayu/features/inbox_summary/inbox_summary_panel.h"
 
+#include "ayu/features/channel_log/channel_log.h"
 #include "ayu/features/inbox_summary/inbox_summary.h"
 #include "base/unixtime.h"
 #include "core/application.h"
@@ -21,8 +22,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <crl/crl_on_main.h>
 #include "mainwidget.h"
 #include "ui/painter.h"
+#include "ui/ui_utility.h"
 #include "ui/unread_badge_paint.h"
 #include "ui/userpic_view.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/text/format_values.h"
 #include "window/window_controller.h"
@@ -423,6 +426,16 @@ Panel::Panel(QWidget *parent, not_null<Window::Controller*> window)
 	setFocusPolicy(Qt::NoFocus);
 	_scroll->show();
 	_rows = _scroll->setOwnedWidget(object_ptr<Rows>(this, _window));
+	_log = Ui::CreateChild<Ui::LinkButton>(
+		this,
+		u"频道记录"_q,
+		st::defaultLinkButton);
+	_log->setClickedCallback([=] {
+		if (!Core::App().passcodeLocked()) {
+			Ayu::ChannelLog::ShowSettings(_window);
+		}
+	});
+	_log->show();
 
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
@@ -430,8 +443,9 @@ Panel::Panel(QWidget *parent, not_null<Window::Controller*> window)
 		_rows->update();
 	}, lifetime());
 	Core::App().passcodeLockValue(
-	) | rpl::on_next([=](bool) {
+	) | rpl::on_next([=](bool locked) {
 		_rows->update();
+		_log->setVisible(!locked);
 	}, lifetime());
 }
 
@@ -449,6 +463,9 @@ void Panel::layoutList() {
 	_scroll->setGeometry(0, header, width(), listHeight);
 	_rows->setViewportHeight(listHeight);
 	_rows->resize(width(), std::max(_rows->height(), listHeight));
+	_log->moveToRight(
+		st::inboxChannelLogRight,
+		st::inboxSummaryTitleTop);
 }
 
 void Panel::resizeEvent(QResizeEvent *e) {

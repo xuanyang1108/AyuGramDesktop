@@ -129,6 +129,7 @@ inboxSummaryWidth: 360px;
 inboxSummaryTitleTop: 14px;
 inboxSummaryTitleLeft: 16px;
 inboxSummaryTitleBottom: 12px;
+inboxChannelLogRight: 12px;
 inboxSummaryTitleFont: font(15px semibold);
 inboxSummaryTagFont: font(11px);
 inboxSummaryTagSkip: 6px;

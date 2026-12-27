@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rp_widget.h"
 
 namespace Ui {
+class LinkButton;
 class ScrollArea;
 } // namespace Ui
 
@@ -37,6 +38,7 @@ private:
 	object_ptr<Ui::ScrollArea> _scroll;
 	class Rows;
 	Rows *_rows = nullptr;
+	Ui::LinkButton *_log = nullptr;
 
 };
 

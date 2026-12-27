@@ -255,6 +255,8 @@ set(ayugram_files
         ayu/features/inbox_summary/inbox_summary_rules.h
         ayu/features/account_remark/account_remark.cpp
         ayu/features/account_remark/account_remark.h
+        ayu/features/channel_log/channel_log.cpp
+        ayu/features/channel_log/channel_log.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h

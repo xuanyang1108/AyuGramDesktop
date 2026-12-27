@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ayu/features/inbox_summary/inbox_summary.h"
 
+#include "ayu/features/channel_log/channel_log.h"
 #include "ayu/features/inbox_summary/inbox_summary_rules.h"
 #include "base/flat_set.h"
 #include "base/weak_ptr.h"
@@ -165,6 +166,7 @@ Store::Store() {
 	) | rpl::on_next([=] {
 		syncAccounts();
 	}, _lifetime);
+	Ayu::ChannelLog::Start();
 }
 
 const std::vector<Entry> &Store::entries() const {
