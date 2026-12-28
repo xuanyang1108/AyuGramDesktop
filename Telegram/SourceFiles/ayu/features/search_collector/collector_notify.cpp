@@ -541,6 +541,21 @@ void Notifier::sendDocumentByAccount(
 	});
 }
 
+void GetBotApi(
+		not_null<QNetworkAccessManager*> network,
+		const QString &url,
+		Fn<void(bool failed, QByteArray body)> done) {
+	auto request = QNetworkRequest(QUrl(url));
+	request.setTransferTimeout(20 * 1000);
+	const auto reply = network->get(request);
+	QObject::connect(reply, &QNetworkReply::finished, reply, [=] {
+		const auto body = reply->readAll();
+		const auto failed = (reply->error() != QNetworkReply::NoError);
+		reply->deleteLater();
+		done(failed, body);
+	});
+}
+
 void BindNotifyBot(
 		const QString &token,
 		Fn<void(BoundNotifyBot)> done) {
@@ -550,93 +565,93 @@ void BindNotifyBot(
 		return;
 	}
 	const auto network = new QNetworkAccessManager();
-	const auto get = [=](const QString &url, auto &&callback) {
-		auto request = QNetworkRequest(QUrl(url));
-		request.setTransferTimeout(20 * 1000);
-		const auto reply = network->get(request);
-		QObject::connect(reply, &QNetworkReply::finished, reply, [=] {
-			const auto body = reply->readAll();
-			const auto failed = (reply->error() != QNetworkReply::NoError);
-			reply->deleteLater();
-			callback(failed, body);
-		});
-	};
-	get(u"https://api.telegram.org/bot"_q + clean + u"/getMe"_q, [=](
-			bool failed,
-			const QByteArray &body) {
-		auto result = BoundNotifyBot();
-		const auto json = QJsonDocument::fromJson(body).object();
-		if (failed || !json.value(u"ok"_q).toBool()) {
-			result.error = u"Token 无效"_q;
-			network->deleteLater();
-			done(result);
-			return;
-		}
-		const auto user = json.value(u"result"_q).toObject();
-		result.ok = true;
-		result.id = user.value(u"id"_q).toInteger();
-		result.name = user.value(u"first_name"_q).toString();
-		const auto last = user.value(u"last_name"_q).toString();
-		if (!last.isEmpty()) {
-			result.name += u" "_q + last;
-		}
-		result.username = user.value(u"username"_q).toString();
-		get(
-			u"https://api.telegram.org/bot"_q
-				+ clean
-				+ u"/getUserProfilePhotos?user_id="_q
-				+ QString::number(result.id)
-				+ u"&limit=1"_q,
-			[=](bool photoFailed, const QByteArray &photoBody) mutable {
-				const auto photos = QJsonDocument::fromJson(photoBody).object();
-				const auto list = photos.value(u"result"_q).toObject()
-					.value(u"photos"_q).toArray();
-				if (photoFailed || list.isEmpty() || list.at(0).toArray().isEmpty()) {
-					network->deleteLater();
-					done(result);
-					return;
-				}
-				const auto sizes = list.at(0).toArray();
-				const auto fileId = sizes.at(sizes.size() - 1).toObject()
-					.value(u"file_id"_q).toString();
-				get(
-					u"https://api.telegram.org/bot"_q
-						+ clean
-						+ u"/getFile?file_id="_q
-						+ fileId,
-					[=](bool fileFailed, const QByteArray &fileBody) mutable {
-						const auto file = QJsonDocument::fromJson(fileBody).object()
-							.value(u"result"_q).toObject();
-						const auto path = file.value(u"file_path"_q).toString();
-						if (fileFailed || path.isEmpty()) {
-							network->deleteLater();
-							done(result);
-							return;
-						}
-						get(
-							u"https://api.telegram.org/file/bot"_q
-								+ clean
-								+ u"/"_q
-								+ path,
-							[=](bool downloadFailed, const QByteArray &bytes) mutable {
-								if (!downloadFailed && !bytes.isEmpty()) {
-									QDir().mkpath(StorageDir());
-									const auto local = StorageDir()
-										+ u"/notify_bot_avatar_"_q
-										+ QString::number(result.id)
-										+ u".jpg"_q;
-									auto out = QFile(local);
-									if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)
-										&& out.write(bytes) == bytes.size()) {
-										result.avatarPath = local;
-									}
-								}
+	GetBotApi(
+		network,
+		u"https://api.telegram.org/bot"_q + clean + u"/getMe"_q,
+		[=](bool failed, QByteArray body) {
+			auto result = BoundNotifyBot();
+			const auto json = QJsonDocument::fromJson(body).object();
+			if (failed || !json.value(u"ok"_q).toBool()) {
+				result.error = u"Token 无效"_q;
+				network->deleteLater();
+				done(result);
+				return;
+			}
+			const auto user = json.value(u"result"_q).toObject();
+			result.ok = true;
+			result.id = qint64(user.value(u"id"_q).toDouble());
+			result.name = user.value(u"first_name"_q).toString();
+			const auto last = user.value(u"last_name"_q).toString();
+			if (!last.isEmpty()) {
+				result.name += u" "_q + last;
+			}
+			result.username = user.value(u"username"_q).toString();
+			GetBotApi(
+				network,
+				u"https://api.telegram.org/bot"_q
+					+ clean
+					+ u"/getUserProfilePhotos?user_id="_q
+					+ QString::number(result.id)
+					+ u"&limit=1"_q,
+				[=](bool photoFailed, QByteArray photoBody) {
+					const auto photos = QJsonDocument::fromJson(photoBody).object();
+					const auto list = photos.value(u"result"_q).toObject()
+						.value(u"photos"_q).toArray();
+					if (photoFailed
+						|| list.isEmpty()
+						|| list.at(0).toArray().isEmpty()) {
+						network->deleteLater();
+						done(result);
+						return;
+					}
+					const auto sizes = list.at(0).toArray();
+					const auto fileId = sizes.at(sizes.size() - 1).toObject()
+						.value(u"file_id"_q).toString();
+					GetBotApi(
+						network,
+						u"https://api.telegram.org/bot"_q
+							+ clean
+							+ u"/getFile?file_id="_q
+							+ fileId,
+						[=](bool fileFailed, QByteArray fileBody) {
+							const auto file = QJsonDocument::fromJson(fileBody)
+								.object()
+								.value(u"result"_q)
+								.toObject();
+							const auto path = file.value(u"file_path"_q).toString();
+							if (fileFailed || path.isEmpty()) {
 								network->deleteLater();
 								done(result);
-							});
-					});
-			});
-	});
+								return;
+							}
+							GetBotApi(
+								network,
+								u"https://api.telegram.org/file/bot"_q
+									+ clean
+									+ u"/"_q
+									+ path,
+								[=](bool downloadFailed, QByteArray bytes) {
+									auto saved = result;
+									if (!downloadFailed && !bytes.isEmpty()) {
+										QDir().mkpath(StorageDir());
+										const auto local = StorageDir()
+											+ u"/notify_bot_avatar_"_q
+											+ QString::number(saved.id)
+											+ u".jpg"_q;
+										auto out = QFile(local);
+										if (out.open(
+												QIODevice::WriteOnly
+												| QIODevice::Truncate)
+											&& out.write(bytes) == bytes.size()) {
+											saved.avatarPath = local;
+										}
+									}
+									network->deleteLater();
+									done(saved);
+								});
+						});
+				});
+		});
 }
 
 } // namespace Ayu::SearchCollect
