@@ -6,26 +6,50 @@
 // Copyright @Radolyn, 2026
 #pragma once
 
-class QWidget;
+#include <QtCore/QString>
 
 namespace Ui {
 class VerticalLayout;
 } // namespace Ui
 
+namespace Main {
+class Session;
+} // namespace Main
+
 namespace Window {
 class Controller;
 } // namespace Window
 
+class PeerData;
+
 namespace Settings {
 
-void FillTableSendSetup(
+void ShowJoinedGroupPicker(
+	not_null<Window::Controller*> window,
+	Main::Session *session,
+	const QString &title,
+	bool allowBroadcast,
+	bool requireForwarding,
+	bool requireCanPost,
+	bool closeAfterPick,
+	Fn<void(not_null<PeerData*>)> chosen);
+
+void FillTableSendList(
 	not_null<Ui::VerticalLayout*> layout,
 	not_null<Window::Controller*> window,
-	Fn<void()> openLive,
+	Fn<void(QString)> openEdit,
+	Fn<void(QString)> openLive,
+	Fn<void()> refresh);
+void FillTableSendEdit(
+	not_null<Ui::VerticalLayout*> layout,
+	not_null<Window::Controller*> window,
+	const QString &taskId,
+	Fn<void(QString)> openLive,
 	Fn<void()> refresh);
 void FillTableSendLive(
 	not_null<Ui::VerticalLayout*> layout,
 	not_null<Window::Controller*> window,
+	const QString &taskId,
 	Fn<void()> refresh);
 
 } // namespace Settings

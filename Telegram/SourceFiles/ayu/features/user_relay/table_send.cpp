@@ -11,6 +11,7 @@
 #include "ayu/features/user_relay/relay_errors.h"
 #include "ayu/libs/json.hpp"
 #include "base/random.h"
+#include "base/timer.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "data/data_chat_participant_status.h"
@@ -29,6 +30,7 @@
 #include <QtCore/QSaveFile>
 #include <QtCore/QTextCodec>
 #include <QtCore/QTime>
+#include <QtCore/QUuid>
 #include <QtCore/QXmlStreamReader>
 
 #include "base/zlib_help.h"
@@ -36,6 +38,12 @@
 #include <algorithm>
 
 namespace TableSend {
+
+class TaskTimer {
+public:
+	base::Timer timer;
+};
+
 namespace {
 
 using json = nlohmann::json;
@@ -206,6 +214,7 @@ using json = nlohmann::json;
 [[nodiscard]] bool HeaderRow(const QStringList &row) {
 	const auto joined = row.join(QString());
 	return joined.contains(QString::fromUtf8("序号"))
+		|| joined.contains(QString::fromUtf8("谁来说"))
 		|| joined.contains(QString::fromUtf8("角色"))
 		|| joined.contains(QString::fromUtf8("发言"))
 		|| joined.contains(QString::fromUtf8("内容"));
@@ -237,41 +246,101 @@ using json = nlohmann::json;
 		row.role = Cell(cells, 1);
 		row.text = text;
 		row.replySeq = Cell(cells, 3);
-		row.wait = Cell(cells, 4);
 		rows.push_back(std::move(row));
 	}
 	return rows;
 }
 
-[[nodiscard]] std::optional<int> ParseWaitSeconds(const QString &text) {
-	auto ok = false;
-	const auto value = text.trimmed().toInt(&ok);
-	if (ok && value >= 0) {
-		return value;
-	}
-	return std::nullopt;
-}
-
-[[nodiscard]] std::optional<int> SecondsUntilClock(const QString &text) {
+[[nodiscard]] int MinutesOf(const QString &text) {
 	const auto parts = text.trimmed().split(QLatin1Char(':'));
-	if (parts.size() != 2 && parts.size() != 3) {
-		return std::nullopt;
+	if (parts.size() < 2) {
+		return -1;
 	}
 	auto okHour = false;
 	auto okMinute = false;
-	auto okSecond = true;
 	const auto hour = parts[0].toInt(&okHour);
 	const auto minute = parts[1].toInt(&okMinute);
-	const auto second = (parts.size() == 3) ? parts[2].toInt(&okSecond) : 0;
-	if (!okHour || !okMinute || !okSecond) {
-		return std::nullopt;
+	if (!okHour || !okMinute || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+		return -1;
 	}
-	const auto now = QDateTime::currentDateTime();
-	auto target = QDateTime(now.date(), QTime(hour, minute, second));
-	if (!target.isValid() || target <= now) {
-		return std::nullopt;
+	return hour * 60 + minute;
+}
+
+[[nodiscard]] bool SlotContains(const TimeSlot &slot, int now) {
+	const auto start = MinutesOf(slot.start);
+	const auto end = MinutesOf(slot.end);
+	if (start < 0 || end < 0) {
+		return false;
 	}
-	return int(now.secsTo(target));
+	if (start == end) {
+		return true;
+	}
+	if (start < end) {
+		return now >= start && now < end;
+	}
+	return now >= start || now < end;
+}
+
+[[nodiscard]] const TimeSlot *ActiveSlot(const ScriptTask &task, int now) {
+	for (const auto &slot : task.slots) {
+		if (SlotContains(slot, now)) {
+			return &slot;
+		}
+	}
+	return nullptr;
+}
+
+[[nodiscard]] int SecondsUntilNextSlot(const ScriptTask &task, int now) {
+	auto best = -1;
+	for (const auto &slot : task.slots) {
+		const auto start = MinutesOf(slot.start);
+		if (start < 0) {
+			continue;
+		}
+		auto delta = start - now;
+		if (delta <= 0) {
+			delta += 24 * 60;
+		}
+		if (best < 0 || delta < best) {
+			best = delta;
+		}
+	}
+	if (best < 0) {
+		return 60;
+	}
+	const auto seconds = best * 60 - QTime::currentTime().second();
+	return std::max(seconds, 1);
+}
+
+[[nodiscard]] QString NextSlotStart(const ScriptTask &task, int now) {
+	auto best = -1;
+	auto text = QString();
+	for (const auto &slot : task.slots) {
+		const auto start = MinutesOf(slot.start);
+		if (start < 0) {
+			continue;
+		}
+		auto delta = start - now;
+		if (delta <= 0) {
+			delta += 24 * 60;
+		}
+		if (best < 0 || delta < best) {
+			best = delta;
+			text = slot.start;
+		}
+	}
+	return text;
+}
+
+[[nodiscard]] int RandomBetween(int minimum, int maximum) {
+	const auto low = std::max(minimum, 0);
+	const auto high = std::max(maximum, low);
+	const auto span = high - low;
+	return low + (span ? int(base::RandomIndex(span + 1)) : 0);
+}
+
+[[nodiscard]] QString GroupKey(std::uint64_t peerId) {
+	return QString::number(qulonglong(peerId));
 }
 
 [[nodiscard]] std::int64_t MessageIdFromUpdates(
@@ -310,6 +379,25 @@ using json = nlohmann::json;
 	return found;
 }
 
+[[nodiscard]] std::vector<TimeSlot> DefaultSlots() {
+	auto slots = std::vector<TimeSlot>();
+	slots.push_back({ QString::fromUtf8("09:00"), QString::fromUtf8("23:00"), 8, 20 });
+	slots.push_back({ QString::fromUtf8("00:00"), QString::fromUtf8("09:00"), 60, 180 });
+	return slots;
+}
+
+void Recount(ScriptTask &task) {
+	task.sentCount = 0;
+	task.skippedCount = 0;
+	for (const auto &item : task.queue) {
+		if (item.state == RowState::Sent) {
+			++task.sentCount;
+		} else if (item.state == RowState::Error) {
+			++task.skippedCount;
+		}
+	}
+}
+
 } // namespace
 
 Engine &Engine::Instance() {
@@ -317,38 +405,94 @@ Engine &Engine::Instance() {
 	return engine;
 }
 
-Engine::Engine()
-: _timer([=] { pump(); }) {
-}
+Engine::Engine() = default;
+
+Engine::~Engine() = default;
 
 void Engine::ensureStarted() {
-	load();
+	if (!_loaded) {
+		load();
+		_loaded = true;
+	}
 }
 
-const Target &Engine::target() const {
-	return _target;
+const std::vector<ScriptTask> &Engine::tasks() const {
+	return _tasks;
 }
 
-void Engine::setTarget(Target target) {
-	_target = std::move(target);
+ScriptTask *Engine::task(const QString &id) {
+	for (auto &item : _tasks) {
+		if (item.id == id) {
+			return &item;
+		}
+	}
+	return nullptr;
+}
+
+const ScriptTask *Engine::task(const QString &id) const {
+	for (const auto &item : _tasks) {
+		if (item.id == id) {
+			return &item;
+		}
+	}
+	return nullptr;
+}
+
+QString Engine::createTask() {
+	ensureStarted();
+	auto task = ScriptTask();
+	task.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	task.name = QString::fromUtf8("未命名任务");
+	task.slots = DefaultSlots();
+	_tasks.push_back(std::move(task));
+	save();
+	bump();
+	return _tasks.back().id;
+}
+
+void Engine::removeTask(const QString &id) {
+	stop(id);
+	_tasks.erase(std::remove_if(_tasks.begin(), _tasks.end(), [&](const ScriptTask &task) {
+		return task.id == id;
+	}), _tasks.end());
+	_timers.erase(id);
+	_pending.erase(id);
 	save();
 	bump();
 }
 
-const std::vector<Row> &Engine::rows() const {
-	return _rows;
-}
-
-QString Engine::fileName() const {
-	return _fileName;
+void Engine::saveTask(const ScriptTask &task) {
+	if (auto *current = this->task(task.id)) {
+		const auto status = current->status;
+		const auto queue = current->queue;
+		const auto sentIds = current->sentIds;
+		const auto cursor = current->cursor;
+		const auto countdown = current->countdown;
+		*current = task;
+		if (status == TaskStatus::Running || status == TaskStatus::WaitingSlot || status == TaskStatus::Paused) {
+			current->status = status;
+			current->queue = queue;
+			current->sentIds = sentIds;
+			current->cursor = cursor;
+			current->countdown = countdown;
+			Recount(*current);
+		}
+	}
+	save();
+	bump();
 }
 
 QString Engine::importError() const {
 	return _importError;
 }
 
-bool Engine::importFile(const QString &path) {
+bool Engine::importFile(const QString &id, const QString &path) {
 	_importError.clear();
+	auto *task = this->task(id);
+	if (!task) {
+		_importError = QString::fromUtf8("找不到这个任务");
+		return false;
+	}
 	auto file = QFile(path);
 	if (!file.open(QIODevice::ReadOnly)) {
 		_importError = QString::fromUtf8("打不开这个文件");
@@ -373,437 +517,490 @@ bool Engine::importFile(const QString &path) {
 			: QLatin1Char(',');
 		table = ParseCsv(DecodeBytes(bytes), separator);
 	}
-	_rows = RowsFromTable(table);
-	_fileName = QFileInfo(path).fileName();
-	if (_rows.empty()) {
-		_importError = QString::fromUtf8("表格里没有可发送的发言");
+	task->rows = RowsFromTable(table);
+	task->excelPath = path;
+	task->fileName = QFileInfo(path).fileName();
+	if (task->name.isEmpty() || task->name == QString::fromUtf8("未命名任务")) {
+		task->name = QFileInfo(path).completeBaseName();
+	}
+	if (task->rows.empty()) {
+		_importError = QString::fromUtf8("表格里没有可发送的内容");
 		return false;
 	}
-	autoMatchRoles();
+	autoMatch(id);
 	save();
 	bump();
 	return true;
 }
 
-void Engine::clearRows() {
-	_rows.clear();
-	_fileName.clear();
-	bump();
-}
-
-std::vector<QString> Engine::roles() const {
-	auto result = std::vector<QString>();
-	for (const auto &row : _rows) {
-		if (row.role.isEmpty()) {
-			continue;
-		}
-		if (std::find(result.begin(), result.end(), row.role) == result.end()) {
-			result.push_back(row.role);
-		}
+void Engine::autoMatch(const QString &id) {
+	auto *task = this->task(id);
+	if (!task) {
+		return;
 	}
-	return result;
-}
-
-std::uint64_t Engine::accountFor(const QString &role) const {
-	const auto i = _roles.find(role);
-	return (i == _roles.end()) ? 0 : i->second;
-}
-
-void Engine::setAccountFor(const QString &role, std::uint64_t accountId) {
-	_roles[role] = accountId;
-	save();
-	bump();
-}
-
-void Engine::autoMatchRoles() {
-	for (const auto &role : roles()) {
-		if (accountFor(role)) {
+	const auto roles = TaskRoles(*task);
+	for (const auto &account : Core::App().domain().orderedAccounts()) {
+		if (!account->sessionExists()) {
 			continue;
 		}
-		std::uint64_t exact = 0;
-		std::uint64_t partial = 0;
-		for (const auto &account : Core::App().domain().orderedAccounts()) {
-			if (!account->sessionExists()) {
+		const auto &session = account->session();
+		const auto accountId = session.userId().bare;
+		if (!task->accountRole[accountId].isEmpty()) {
+			continue;
+		}
+		const auto remark = ReadRemark(session.userId());
+		const auto name = session.user()->name();
+		for (const auto &role : roles) {
+			auto taken = false;
+			for (const auto &[otherId, otherRole] : task->accountRole) {
+				if (otherRole == role) {
+					taken = true;
+					break;
+				}
+			}
+			if (taken) {
 				continue;
 			}
-			const auto &session = account->session();
-			const auto remark = ReadRemark(session.userId());
-			const auto name = session.user()->name();
-			if (remark == role || name == role) {
-				exact = session.userId().bare;
+			if (remark == role || name == role
+				|| (!remark.isEmpty() && remark.contains(role))
+				|| name.contains(role)) {
+				task->accountRole[accountId] = role;
 				break;
 			}
-			if (!partial
-				&& ((!remark.isEmpty() && remark.contains(role))
-					|| name.contains(role)
-					|| role.contains(name))) {
-				partial = session.userId().bare;
-			}
-		}
-		if (exact || partial) {
-			_roles[role] = exact ? exact : partial;
 		}
 	}
 	save();
 	bump();
 }
 
-Pace Engine::pace() const {
-	return _pace;
-}
-
-void Engine::setPace(Pace pace) {
-	_pace = pace;
-	save();
-	bump();
-}
-
-int Engine::randomMin() const {
-	return _randomMin;
-}
-
-int Engine::randomMax() const {
-	return _randomMax;
-}
-
-void Engine::setRandomRange(int minimum, int maximum) {
-	_randomMin = std::max(0, minimum);
-	_randomMax = std::max(_randomMin, maximum);
-	save();
-	bump();
-}
-
-bool Engine::replyEnabled() const {
-	return _replyEnabled;
-}
-
-void Engine::setReplyEnabled(bool enabled) {
-	_replyEnabled = enabled;
-	save();
-}
-
-bool Engine::skipMuted() const {
-	return _skipMuted;
-}
-
-void Engine::setSkipMuted(bool enabled) {
-	_skipMuted = enabled;
-	save();
-}
-
-int Engine::startRow() const {
-	return _startRow;
-}
-
-void Engine::setStartRow(int row) {
-	_startRow = std::max(1, row);
-	save();
-}
-
-bool Engine::running() const {
-	return _running;
-}
-
-bool Engine::paused() const {
-	return _paused;
-}
-
-bool Engine::finished() const {
-	return _finished;
-}
-
-bool Engine::stopped() const {
-	return _stopped;
-}
-
-bool Engine::hasQueue() const {
-	return !_queue.empty();
-}
-
-const std::vector<QueueItem> &Engine::queue() const {
-	return _queue;
-}
-
-int Engine::cursor() const {
-	return _cursor;
-}
-
-int Engine::countdown() const {
-	return _countdown;
-}
-
-int Engine::successCount() const {
-	auto count = 0;
-	for (const auto &item : _queue) {
-		if (item.state == RowState::Sent) {
-			++count;
-		}
-	}
-	return count;
-}
-
-int Engine::skipCount() const {
-	auto count = 0;
-	for (const auto &item : _queue) {
-		if (item.state == RowState::Error) {
-			++count;
-		}
-	}
-	return count;
-}
-
-QString Engine::validate() const {
-	if (!_target.peerId) {
-		return QString::fromUtf8("请先选择目标群");
-	} else if (_rows.empty()) {
+QString Engine::validate(const QString &id) const {
+	const auto *task = this->task(id);
+	if (!task) {
+		return QString::fromUtf8("找不到这个任务");
+	} else if (task->targets.empty()) {
+		return QString::fromUtf8("请先添加要发到的群");
+	} else if (task->rows.empty()) {
 		return QString::fromUtf8("请先导入聊天表格");
+	} else if (task->slots.empty()) {
+		return QString::fromUtf8("请至少留一个发送时段");
 	}
-	for (const auto &role : roles()) {
-		if (!accountFor(role)) {
-			return QString::fromUtf8("还有角色没有配到本机账号");
-		}
+	const auto missing = MissingRoles(*task);
+	if (missing > 0) {
+		return QString::fromUtf8("还有 ")
+			+ QString::number(missing)
+			+ QString::fromUtf8(" 个角色没有分配小号");
 	}
 	return QString();
 }
 
-void Engine::start() {
-	const auto error = validate();
+void Engine::start(const QString &id) {
+	auto *task = this->task(id);
+	if (!task) {
+		return;
+	}
+	const auto error = validate(id);
 	if (!error.isEmpty()) {
 		_importError = error;
 		bump();
 		return;
 	}
-	_queue.clear();
-	_sentIds.clear();
-	for (const auto &row : _rows) {
+	task->queue.clear();
+	task->sentIds.clear();
+	for (const auto &row : task->rows) {
 		auto item = QueueItem();
 		item.row = row;
-		item.accountId = accountFor(row.role);
-		_queue.push_back(std::move(item));
+		item.accountId = accountForRole(*task, row.role);
+		for (const auto &target : task->targets) {
+			auto group = GroupResult();
+			group.peerId = target.peerId;
+			item.groups.push_back(group);
+		}
+		task->queue.push_back(std::move(item));
 	}
-	_cursor = std::min(std::max(_startRow - 1, 0), int(_queue.size()));
-	_running = true;
-	_paused = false;
-	_finished = false;
-	_stopped = false;
-	_sending = false;
-	pump();
+	task->cursor = 0;
+	task->sentCount = 0;
+	task->skippedCount = 0;
+	task->status = TaskStatus::Running;
+	_pending[id] = 0;
+	pump(id);
 }
 
-void Engine::pause() {
-	if (!_running) {
+void Engine::pause(const QString &id) {
+	auto *task = this->task(id);
+	if (!task || (task->status != TaskStatus::Running && task->status != TaskStatus::WaitingSlot)) {
 		return;
 	}
-	_paused = true;
-	_timer.cancel();
+	task->status = TaskStatus::Paused;
+	if (const auto timer = _timers.find(id); timer != _timers.end()) {
+		timer->second->timer.cancel();
+	}
+	save();
 	bump();
 }
 
-void Engine::resume() {
-	if (!_running || !_paused) {
+void Engine::resume(const QString &id) {
+	auto *task = this->task(id);
+	if (!task || task->status != TaskStatus::Paused) {
 		return;
 	}
-	_paused = false;
-	pump();
+	task->status = TaskStatus::Running;
+	pump(id);
 }
 
-void Engine::skipCurrent() {
-	if (!_running || _cursor < 0 || _cursor >= int(_queue.size())) {
+void Engine::stop(const QString &id) {
+	auto *task = this->task(id);
+	if (!task) {
 		return;
 	}
-	_timer.cancel();
-	_sending = false;
-	finishRow(_cursor, false, QString::fromUtf8("已手动跳过"), 0);
-}
-
-void Engine::stop() {
-	_timer.cancel();
-	_running = false;
-	_paused = false;
-	_stopped = true;
-	_sending = false;
-	_countdown = 0;
+	if (const auto timer = _timers.find(id); timer != _timers.end()) {
+		timer->second->timer.cancel();
+	}
+	if (task->status == TaskStatus::Running
+		|| task->status == TaskStatus::Paused
+		|| task->status == TaskStatus::WaitingSlot) {
+		task->status = TaskStatus::Stopped;
+	}
+	task->countdown = 0;
+	_pending[id] = 0;
+	save();
 	bump();
 }
 
-void Engine::sendNow() {
-	if (!_running || _paused || _sending) {
+void Engine::skipCurrent(const QString &id) {
+	auto *task = this->task(id);
+	if (!task || task->cursor < 0 || task->cursor >= int(task->queue.size())) {
 		return;
 	}
-	_timer.cancel();
-	_countdown = 0;
-	if (_cursor >= 0 && _cursor < int(_queue.size())) {
-		sendIndex(_cursor, _queue[_cursor].accountId, true);
+	if (const auto timer = _timers.find(id); timer != _timers.end()) {
+		timer->second->timer.cancel();
+	}
+	_pending[id] = 0;
+	auto &item = task->queue[task->cursor];
+	item.state = RowState::Error;
+	item.error = QString::fromUtf8("已手动跳过");
+	++task->cursor;
+	Recount(*task);
+	if (task->status == TaskStatus::Running || task->status == TaskStatus::WaitingSlot) {
+		pump(id);
+	} else {
+		bump();
 	}
 }
 
-void Engine::startFrom(int index) {
-	if (index < 0 || index >= int(_queue.size())) {
+void Engine::sendNow(const QString &id) {
+	auto *task = this->task(id);
+	if (!task || task->status != TaskStatus::Running || _pending[id] > 0) {
 		return;
 	}
-	_timer.cancel();
-	_cursor = index;
-	_running = true;
-	_paused = false;
-	_finished = false;
-	_stopped = false;
-	_sending = false;
-	pump();
+	if (const auto timer = _timers.find(id); timer != _timers.end()) {
+		timer->second->timer.cancel();
+	}
+	task->countdown = 0;
+	if (task->cursor >= 0 && task->cursor < int(task->queue.size())) {
+		sendRow(id, task->cursor, task->queue[task->cursor].accountId, true);
+	}
 }
 
-void Engine::resend(int index, std::uint64_t accountId) {
-	if (index < 0 || index >= int(_queue.size()) || !accountId) {
+void Engine::startFrom(const QString &id, int index) {
+	auto *task = this->task(id);
+	if (!task || index < 0 || index >= int(task->queue.size())) {
 		return;
 	}
-	sendIndex(index, accountId, false);
+	task->cursor = index;
+	task->status = TaskStatus::Running;
+	pump(id);
 }
 
-void Engine::pump() {
-	if (!_running || _paused || _sending) {
+void Engine::resend(const QString &id, int index, std::uint64_t accountId) {
+	auto *task = this->task(id);
+	if (!task || index < 0 || index >= int(task->queue.size()) || !accountId) {
+		return;
+	}
+	sendRow(id, index, accountId, false);
+}
+
+int Engine::runningCount() const {
+	auto count = 0;
+	for (const auto &task : _tasks) {
+		if (task.status == TaskStatus::Running || task.status == TaskStatus::WaitingSlot) {
+			++count;
+		}
+	}
+	return count;
+}
+
+bool Engine::accountSending(std::uint64_t accountId) const {
+	for (const auto &task : _tasks) {
+		if (task.status != TaskStatus::Running && task.status != TaskStatus::WaitingSlot) {
+			continue;
+		}
+		const auto i = task.accountRole.find(accountId);
+		if (i != task.accountRole.end() && !i->second.isEmpty()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+QString Engine::accountBusyTask(
+		std::uint64_t accountId,
+		const QString &exceptId) const {
+	for (const auto &task : _tasks) {
+		if (task.id == exceptId) {
+			continue;
+		}
+		if (task.status != TaskStatus::Running && task.status != TaskStatus::WaitingSlot) {
+			continue;
+		}
+		const auto i = task.accountRole.find(accountId);
+		if (i != task.accountRole.end() && !i->second.isEmpty()) {
+			return task.name;
+		}
+	}
+	return QString();
+}
+
+rpl::producer<> Engine::changes() const {
+	return _changes.events();
+}
+
+void Engine::pump(const QString &id) {
+	auto *task = this->task(id);
+	if (!task || (task->status != TaskStatus::Running && task->status != TaskStatus::WaitingSlot)) {
 		bump();
 		return;
 	}
-	if (_cursor >= int(_queue.size())) {
-		_running = false;
-		_finished = true;
-		_countdown = 0;
+	if (_pending[id] > 0) {
+		return;
+	}
+	if (task->cursor >= int(task->queue.size())) {
+		task->status = TaskStatus::Finished;
+		task->countdown = 0;
+		save();
 		bump();
 		return;
 	}
-	auto &item = _queue[_cursor];
-	if (item.state == RowState::Sent) {
-		++_cursor;
-		pump();
+	const auto now = QTime::currentTime();
+	const auto minutes = now.hour() * 60 + now.minute();
+	const auto slot = ActiveSlot(*task, minutes);
+	if (!slot) {
+		task->status = TaskStatus::WaitingSlot;
+		task->waitUntil = NextSlotStart(*task, minutes);
+		task->slotNote = QString::fromUtf8("等待时段 ") + task->waitUntil;
+		task->countdown = SecondsUntilNextSlot(*task, minutes);
+		schedule(id, 1);
+		bump();
 		return;
 	}
-	const auto wait = delayFor(item);
-	item.waitSeconds = wait;
+	task->status = TaskStatus::Running;
+	task->waitUntil.clear();
+	task->slotNote = slot->start
+		+ QString::fromUtf8(" ~ ")
+		+ slot->end
+		+ QString::fromUtf8(" 随机 ")
+		+ QString::number(slot->minSec)
+		+ QString::fromUtf8(" ~ ")
+		+ QString::number(slot->maxSec)
+		+ QString::fromUtf8(" 秒");
+	auto &item = task->queue[task->cursor];
 	item.state = RowState::Countdown;
-	schedule(wait);
+	item.accountId = accountForRole(*task, item.row.role);
+	schedule(id, RandomBetween(slot->minSec, slot->maxSec));
 }
 
-void Engine::schedule(int seconds) {
-	_countdown = std::max(seconds, 0);
-	bump();
-	if (_countdown <= 0) {
-		sendIndex(_cursor, _queue[_cursor].accountId, true);
+void Engine::schedule(const QString &id, int seconds) {
+	auto *task = this->task(id);
+	if (!task) {
 		return;
 	}
-	_timer.setCallback([=] {
-		if (!_running || _paused || _sending) {
+	task->countdown = std::max(seconds, 0);
+	auto &holder = _timers[id];
+	if (!holder) {
+		holder = std::make_unique<TaskTimer>();
+	}
+	holder->timer.setCallback([=] {
+		auto *current = this->task(id);
+		if (!current) {
 			return;
 		}
-		if (_countdown > 1) {
-			--_countdown;
+		if (current->status == TaskStatus::WaitingSlot) {
+			if (current->countdown > 1) {
+				--current->countdown;
+				bump();
+				if (const auto timer = _timers.find(id); timer != _timers.end()) {
+					timer->second->timer.callOnce(1000);
+				}
+				return;
+			}
+			current->countdown = 0;
+			pump(id);
+			return;
+		}
+		if (current->status != TaskStatus::Running || _pending[id] > 0) {
+			return;
+		}
+		if (current->countdown > 1) {
+			--current->countdown;
 			bump();
-			_timer.callOnce(1000);
+			if (const auto timer = _timers.find(id); timer != _timers.end()) {
+				timer->second->timer.callOnce(1000);
+			}
 			return;
 		}
-		_countdown = 0;
-		if (_cursor >= 0 && _cursor < int(_queue.size())) {
-			sendIndex(_cursor, _queue[_cursor].accountId, true);
+		current->countdown = 0;
+		if (current->cursor >= 0 && current->cursor < int(current->queue.size())) {
+			sendRow(
+				id,
+				current->cursor,
+				current->queue[current->cursor].accountId,
+				true);
 		}
 	});
-	_timer.callOnce(1000);
+	bump();
+	if (task->countdown <= 0 && task->status == TaskStatus::Running) {
+		sendRow(id, task->cursor, task->queue[task->cursor].accountId, true);
+		return;
+	}
+	holder->timer.callOnce(1000);
 }
 
-void Engine::sendIndex(int index, std::uint64_t accountId, bool advance) {
-	if (index < 0 || index >= int(_queue.size()) || _sending) {
+void Engine::sendRow(
+		const QString &id,
+		int index,
+		std::uint64_t accountId,
+		bool advance) {
+	auto *task = this->task(id);
+	if (!task || index < 0 || index >= int(task->queue.size())) {
 		return;
 	}
-	auto &item = _queue[index];
+	auto &item = task->queue[index];
 	item.accountId = accountId;
 	item.state = RowState::Sending;
-	_sending = true;
+	item.error.clear();
+	if (item.groups.empty()) {
+		for (const auto &target : task->targets) {
+			auto group = GroupResult();
+			group.peerId = target.peerId;
+			item.groups.push_back(group);
+		}
+	}
+	_pending[id] = int(item.groups.size());
 	bump();
+	for (auto groupIndex = 0; groupIndex < int(item.groups.size()); ++groupIndex) {
+		sendGroup(id, index, groupIndex, accountId, advance);
+	}
+}
 
-	const auto session = sessionFor(accountId);
-	if (!session) {
-		_sending = false;
-		finishRow(index, false, QString::fromUtf8("这个账号当前没有登录"), 0);
+void Engine::sendGroup(
+		const QString &id,
+		int index,
+		int groupIndex,
+		std::uint64_t accountId,
+		bool advance) {
+	auto *task = this->task(id);
+	if (!task || index < 0 || index >= int(task->queue.size())) {
 		return;
 	}
-	auto *peer = session->data().peerLoaded(PeerId(_target.peerId));
-	if (!peer && !_target.username.isEmpty()) {
+	auto &item = task->queue[index];
+	if (groupIndex < 0 || groupIndex >= int(item.groups.size())) {
+		return;
+	}
+	auto &group = item.groups[groupIndex];
+	group.state = RowState::Sending;
+	const auto session = sessionFor(accountId);
+	if (!session) {
+		finishGroup(id, index, groupIndex, false, QString::fromUtf8("这个账号当前没有登录"), 0, advance);
+		return;
+	}
+	const TargetGroup *target = nullptr;
+	for (const auto &entry : task->targets) {
+		if (entry.peerId == group.peerId) {
+			target = &entry;
+			break;
+		}
+	}
+	auto *peer = session->data().peerLoaded(PeerId(group.peerId));
+	if (!peer && target && !target->username.isEmpty()) {
 		session->api().request(MTPcontacts_ResolveUsername(
 			MTP_flags(0),
-			MTP_string(_target.username),
+			MTP_string(target->username),
 			MTP_string()
 		)).done([=](const MTPcontacts_ResolvedPeer &result) {
 			const auto &data = result.data();
 			session->data().processUsers(data.vusers());
 			session->data().processChats(data.vchats());
-			_sending = false;
-			if (!session->data().peerLoaded(PeerId(_target.peerId))
-				&& !session->data().peerLoaded(peerFromMTP(data.vpeer()))) {
-				finishRow(
+			if (!session->data().peerLoaded(PeerId(group.peerId))) {
+				finishGroup(
+					id,
 					index,
+					groupIndex,
 					false,
 					QString::fromUtf8("该号未加入目标群或群已私密"),
-					0);
+					0,
+					advance);
 				return;
 			}
-			if (!session->data().peerLoaded(PeerId(_target.peerId))) {
-				finishRow(
-					index,
-					false,
-					QString::fromUtf8("该号未加入目标群或群已私密"),
-					0);
-				return;
-			}
-			sendIndex(index, accountId, advance);
+			sendGroup(id, index, groupIndex, accountId, advance);
 		}).fail([=](const MTP::Error &) {
-			_sending = false;
-			finishRow(
+			finishGroup(
+				id,
 				index,
+				groupIndex,
 				false,
 				QString::fromUtf8("该号未加入目标群或群已私密"),
-				0);
+				0,
+				advance);
 		}).send();
 		return;
 	}
 	if (!peer) {
-		_sending = false;
-		finishRow(
+		finishGroup(
+			id,
 			index,
+			groupIndex,
 			false,
 			QString::fromUtf8("该号未加入目标群或群已私密"),
-			0);
+			0,
+			advance);
 		return;
 	}
-	if (peer->amRestricted(ChatRestriction::SendOther)) {
-		if (_skipMuted && advance) {
-			_sending = false;
-			finishRow(
-				index,
-				false,
-				QString::fromUtf8("该号在目标群被禁言（已自动跳过）"),
-				0);
-			return;
-		}
+	if (peer->amRestricted(ChatRestriction::SendOther) && task->skipOnMuted) {
+		finishGroup(
+			id,
+			index,
+			groupIndex,
+			false,
+			QString::fromUtf8("被禁言（已跳过）"),
+			0,
+			advance);
+		return;
 	}
 
 	using Flag = MTPmessages_SendMessage::Flag;
 	auto flags = MTPmessages_SendMessage::Flags(Flag::f_no_webpage);
 	auto reply = MTPInputReplyTo();
-	if (_replyEnabled && !item.row.replySeq.isEmpty()) {
-		const auto found = _sentIds.find(item.row.replySeq);
-		if (found != _sentIds.end() && found->second) {
-			flags |= Flag::f_reply_to;
-			reply = MTP_inputReplyToMessage(
-				MTP_flags(0),
-				MTP_int(int(found->second)),
-				MTP_int(0),
-				MTPInputPeer(),
-				MTP_string(QString()),
-				MTPVector<MTPMessageEntity>(),
-				MTP_int(0),
-				MTPInputPeer(),
-				MTP_int(0),
-				MTP_bytes(QByteArray()));
+	if (task->autoReply && !item.row.replySeq.isEmpty()) {
+		const auto groupIds = task->sentIds.find(GroupKey(group.peerId));
+		if (groupIds != task->sentIds.end()) {
+			const auto found = groupIds->second.find(item.row.replySeq);
+			if (found != groupIds->second.end() && found->second) {
+				flags |= Flag::f_reply_to;
+				reply = MTP_inputReplyToMessage(
+					MTP_flags(0),
+					MTP_int(int(found->second)),
+					MTP_int(0),
+					MTPInputPeer(),
+					MTP_string(QString()),
+					MTPVector<MTPMessageEntity>(),
+					MTP_int(0),
+					MTPInputPeer(),
+					MTP_int(0),
+					MTP_bytes(QByteArray()));
+			}
 		}
 	}
 	const auto randomId = base::RandomValue<uint64>();
+	const auto peerId = group.peerId;
 	session->api().request(MTPmessages_SendMessage(
 		MTP_flags(flags),
 		peer->input(),
@@ -822,87 +1019,125 @@ void Engine::sendIndex(int index, std::uint64_t accountId, bool advance) {
 		MTPInputRichMessage()
 	)).done([=](const MTPUpdates &result) {
 		session->api().applyUpdates(result);
-		const auto messageId = MessageIdFromUpdates(result, _target.peerId);
-		_sending = false;
-		finishRow(index, true, QString(), messageId);
-		if (!advance) {
-			bump();
-		}
+		finishGroup(
+			id,
+			index,
+			groupIndex,
+			true,
+			QString(),
+			MessageIdFromUpdates(result, peerId),
+			advance);
 	}).fail([=](const MTP::Error &error) {
-		_sending = false;
-		if (index < 0 || index >= int(_queue.size())) {
-			return;
-		}
-		auto &current = _queue[index];
 		const auto type = error.type();
 		if (UserRelay::RpcWaitError(type)) {
-			current.state = RowState::Countdown;
-			current.error = UserRelay::TranslateRpcError(type);
-			schedule(std::max(UserRelay::RpcWaitSeconds(type), 1));
+			auto *current = this->task(id);
+			if (current && index < int(current->queue.size())) {
+				current->queue[index].groups[groupIndex].error = UserRelay::TranslateRpcError(type);
+			}
+			const auto wait = std::max(UserRelay::RpcWaitSeconds(type), 1);
+			auto &holder = _timers[id];
+			if (!holder) {
+				holder = std::make_unique<TaskTimer>();
+			}
+			holder->timer.setCallback([=] {
+				sendGroup(id, index, groupIndex, accountId, advance);
+			});
+			holder->timer.callOnce(wait * 1000);
+			bump();
 			return;
 		}
 		auto text = UserRelay::TranslateRpcError(type);
-		if (_skipMuted && advance) {
-			text += QString::fromUtf8("（已自动跳过）");
-			finishRow(index, false, text, 0);
-			return;
+		if (task->skipOnMuted) {
+			text += QString::fromUtf8("（已跳过）");
 		}
-		current.state = RowState::Error;
-		current.error = text;
-		_running = false;
-		_paused = true;
-		bump();
+		finishGroup(id, index, groupIndex, false, text, 0, advance);
 	}).send();
 }
 
-void Engine::finishRow(
+void Engine::finishGroup(
+		const QString &id,
 		int index,
+		int groupIndex,
 		bool ok,
 		const QString &error,
-		std::int64_t messageId) {
-	if (index < 0 || index >= int(_queue.size())) {
+		std::int64_t messageId,
+		bool advance) {
+	auto *task = this->task(id);
+	if (!task || index < 0 || index >= int(task->queue.size())) {
 		return;
 	}
-	auto &item = _queue[index];
+	auto &item = task->queue[index];
+	if (groupIndex < 0 || groupIndex >= int(item.groups.size())) {
+		return;
+	}
+	auto &group = item.groups[groupIndex];
+	if (group.state == RowState::Sent || group.state == RowState::Error) {
+		return;
+	}
 	if (ok) {
-		item.state = RowState::Sent;
-		item.error.clear();
-		item.messageId = messageId;
-		item.sentAt = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
+		group.state = RowState::Sent;
+		group.error.clear();
+		group.messageId = messageId;
+		group.sentAt = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
 		if (messageId) {
-			_sentIds[item.row.seq] = messageId;
+			task->sentIds[GroupKey(group.peerId)][item.row.seq] = messageId;
 		}
 	} else {
-		item.state = RowState::Error;
-		item.error = error;
+		group.state = RowState::Error;
+		group.error = error;
 	}
-	if (index == _cursor) {
-		++_cursor;
-		if (_running && !_paused) {
-			pump();
+	auto pending = _pending[id] - 1;
+	_pending[id] = std::max(pending, 0);
+	if (_pending[id] > 0) {
+		bump();
+		return;
+	}
+	auto anySent = false;
+	auto firstError = QString();
+	auto sentAt = QString();
+	for (const auto &result : item.groups) {
+		if (result.state == RowState::Sent) {
+			anySent = true;
+			sentAt = result.sentAt;
+		} else if (firstError.isEmpty()) {
+			firstError = result.error;
+		}
+	}
+	if (anySent && firstError.isEmpty()) {
+		item.state = RowState::Sent;
+		item.sentAt = sentAt;
+		item.error.clear();
+	} else if (anySent) {
+		item.state = RowState::Sent;
+		item.sentAt = sentAt;
+		item.error = firstError;
+	} else {
+		item.state = RowState::Error;
+		item.error = firstError.isEmpty()
+			? QString::fromUtf8("这句没有发出去")
+			: firstError;
+	}
+	Recount(*task);
+	if (advance && index == task->cursor) {
+		++task->cursor;
+		if (task->status == TaskStatus::Running || task->status == TaskStatus::WaitingSlot) {
+			pump(id);
 			return;
 		}
 	}
+	save();
 	bump();
 }
 
-int Engine::delayFor(const QueueItem &item) const {
-	const auto randomWait = [&] {
-		const auto span = std::max(_randomMax - _randomMin, 0);
-		return _randomMin + (span ? int(base::RandomIndex(span + 1)) : 0);
-	};
-	if (_pace == Pace::RandomWait) {
-		return randomWait();
-	} else if (_pace == Pace::Clock) {
-		if (const auto seconds = SecondsUntilClock(item.row.wait)) {
-			return *seconds;
+std::uint64_t Engine::accountForRole(
+		const ScriptTask &task,
+		const QString &role) const {
+	for (const auto &[accountId, mapped] : task.accountRole) {
+		if (mapped == role) {
+			return accountId;
 		}
-		return randomWait();
 	}
-	if (const auto seconds = ParseWaitSeconds(item.row.wait)) {
-		return *seconds;
-	}
-	return randomWait();
+	return 0;
 }
 
 Main::Session *Engine::sessionFor(std::uint64_t accountId) const {
@@ -919,10 +1154,6 @@ void Engine::bump() {
 	_changes.fire({});
 }
 
-rpl::producer<> Engine::changes() const {
-	return _changes.events();
-}
-
 void Engine::load() {
 	auto file = QFile(Path());
 	if (!file.open(QIODevice::ReadOnly)) {
@@ -932,39 +1163,128 @@ void Engine::load() {
 	if (!parsed.is_object()) {
 		return;
 	}
-	_target.peerId = parsed.value("peerId", std::uint64_t(0));
-	_target.title = QString::fromStdString(parsed.value("title", std::string()));
-	_target.username = QString::fromStdString(parsed.value("username", std::string()));
-	_pace = Pace(parsed.value("pace", 0));
-	_randomMin = parsed.value("randomMin", 8);
-	_randomMax = parsed.value("randomMax", 20);
-	_replyEnabled = parsed.value("replyEnabled", true);
-	_skipMuted = parsed.value("skipMuted", true);
-	_startRow = parsed.value("startRow", 1);
-	if (parsed.contains("roles") && parsed["roles"].is_object()) {
-		for (const auto &[role, id] : parsed["roles"].items()) {
-			_roles[QString::fromStdString(role)] = id.get<std::uint64_t>();
+	if (parsed.contains("tasks") && parsed["tasks"].is_array()) {
+		for (const auto &entry : parsed["tasks"]) {
+			if (!entry.is_object()) {
+				continue;
+			}
+			auto task = ScriptTask();
+			task.id = QString::fromStdString(entry.value("id", std::string()));
+			task.name = QString::fromStdString(entry.value("name", std::string()));
+			task.excelPath = QString::fromStdString(entry.value("excelPath", std::string()));
+			task.fileName = QString::fromStdString(entry.value("fileName", std::string()));
+			task.autoReply = entry.value("autoReply", true);
+			task.skipOnMuted = entry.value("skipOnMuted", true);
+			if (entry.contains("targets") && entry["targets"].is_array()) {
+				for (const auto &target : entry["targets"]) {
+					auto group = TargetGroup();
+					group.peerId = target.value("peerId", std::uint64_t(0));
+					group.title = QString::fromStdString(target.value("title", std::string()));
+					group.username = QString::fromStdString(target.value("username", std::string()));
+					task.targets.push_back(std::move(group));
+				}
+			}
+			if (entry.contains("rows") && entry["rows"].is_array()) {
+				for (const auto &row : entry["rows"]) {
+					auto item = Row();
+					item.seq = QString::fromStdString(row.value("seq", std::string()));
+					item.role = QString::fromStdString(row.value("role", std::string()));
+					item.text = QString::fromStdString(row.value("text", std::string()));
+					item.replySeq = QString::fromStdString(row.value("replySeq", std::string()));
+					task.rows.push_back(std::move(item));
+				}
+			}
+			if (entry.contains("slots") && entry["slots"].is_array()) {
+				for (const auto &slot : entry["slots"]) {
+					auto item = TimeSlot();
+					item.start = QString::fromStdString(slot.value("start", std::string()));
+					item.end = QString::fromStdString(slot.value("end", std::string()));
+					item.minSec = slot.value("minSec", 8);
+					item.maxSec = slot.value("maxSec", 20);
+					task.slots.push_back(std::move(item));
+				}
+			}
+			if (task.slots.empty()) {
+				task.slots = DefaultSlots();
+			}
+			if (entry.contains("roles") && entry["roles"].is_object()) {
+				for (const auto &[key, value] : entry["roles"].items()) {
+					task.accountRole[QString::fromStdString(key).toULongLong()] =
+						QString::fromStdString(value.get<std::string>());
+				}
+			}
+			if (task.id.isEmpty()) {
+				task.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+			}
+			_tasks.push_back(std::move(task));
 		}
+		return;
+	}
+	if (parsed.contains("peerId")) {
+		auto task = ScriptTask();
+		task.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+		task.name = QString::fromUtf8("以前的表格任务");
+		auto group = TargetGroup();
+		group.peerId = parsed.value("peerId", std::uint64_t(0));
+		group.title = QString::fromStdString(parsed.value("title", std::string()));
+		group.username = QString::fromStdString(parsed.value("username", std::string()));
+		if (group.peerId) {
+			task.targets.push_back(std::move(group));
+		}
+		task.slots = DefaultSlots();
+		task.autoReply = parsed.value("replyEnabled", true);
+		task.skipOnMuted = parsed.value("skipMuted", true);
+		_tasks.push_back(std::move(task));
 	}
 }
 
 void Engine::save() const {
-	auto roles = json::object();
-	for (const auto &[role, id] : _roles) {
-		roles[role.toStdString()] = id;
+	auto tasks = json::array();
+	for (const auto &task : _tasks) {
+		auto targets = json::array();
+		for (const auto &target : task.targets) {
+			targets.push_back({
+				{ "peerId", target.peerId },
+				{ "title", target.title.toStdString() },
+				{ "username", target.username.toStdString() },
+			});
+		}
+		auto rows = json::array();
+		for (const auto &row : task.rows) {
+			rows.push_back({
+				{ "seq", row.seq.toStdString() },
+				{ "role", row.role.toStdString() },
+				{ "text", row.text.toStdString() },
+				{ "replySeq", row.replySeq.toStdString() },
+			});
+		}
+		auto slots = json::array();
+		for (const auto &slot : task.slots) {
+			slots.push_back({
+				{ "start", slot.start.toStdString() },
+				{ "end", slot.end.toStdString() },
+				{ "minSec", slot.minSec },
+				{ "maxSec", slot.maxSec },
+			});
+		}
+		auto roles = json::object();
+		for (const auto &[accountId, role] : task.accountRole) {
+			roles[QString::number(qulonglong(accountId)).toStdString()] = role.toStdString();
+		}
+		tasks.push_back({
+			{ "id", task.id.toStdString() },
+			{ "name", task.name.toStdString() },
+			{ "excelPath", task.excelPath.toStdString() },
+			{ "fileName", task.fileName.toStdString() },
+			{ "autoReply", task.autoReply },
+			{ "skipOnMuted", task.skipOnMuted },
+			{ "targets", targets },
+			{ "rows", rows },
+			{ "slots", slots },
+			{ "roles", roles },
+		});
 	}
-	const auto body = json{
-		{ "peerId", _target.peerId },
-		{ "title", _target.title.toStdString() },
-		{ "username", _target.username.toStdString() },
-		{ "pace", int(_pace) },
-		{ "randomMin", _randomMin },
-		{ "randomMax", _randomMax },
-		{ "replyEnabled", _replyEnabled },
-		{ "skipMuted", _skipMuted },
-		{ "startRow", _startRow },
-		{ "roles", roles },
-	};
+	const auto body = json{ { "tasks", tasks } };
 	auto file = QSaveFile(Path());
 	if (!file.open(QIODevice::WriteOnly)) {
 		return;
@@ -981,26 +1301,56 @@ bool WriteTemplate(const QString &path) {
 	}
 	auto text = QByteArray("\xEF\xBB\xBF");
 	text += QString::fromUtf8(
-		"序号,角色/账号备注,发言内容,回复序号,等待秒数\n"
-		"1,角色1,大家好，我先说两句。,,3\n"
-		"2,角色2,收到，我接着补充。,1,5\n"
-		"3,朵儿,这条按等待秒数稍后再发。,2,8\n").toUtf8();
+		"序号,谁来说,发什么内容,回复哪句(选填)\n"
+		"1,1,大家好，我先说两句。,\n"
+		"2,2,收到，我接着补充。,1\n"
+		"3,朵儿,这句回复上一句。,2\n").toUtf8();
 	file.write(text);
 	return file.commit();
 }
 
-QString AccountMuted(Main::Session *session, const Target &target) {
+QString AccountMuted(Main::Session *session, const TargetGroup &target) {
 	if (!session || !target.peerId) {
 		return QString();
 	}
 	const auto peer = session->data().peerLoaded(PeerId(target.peerId));
 	if (!peer) {
-		return QString::fromUtf8("该号未加入目标群或群已私密");
+		return QString();
 	}
 	if (peer->amRestricted(ChatRestriction::SendOther)) {
-		return QString::fromUtf8("该号在目标群被禁言/封禁");
+		return QString::fromUtf8("禁言");
 	}
 	return QString();
+}
+
+std::vector<QString> TaskRoles(const ScriptTask &task) {
+	auto result = std::vector<QString>();
+	for (const auto &row : task.rows) {
+		if (row.role.isEmpty()) {
+			continue;
+		}
+		if (std::find(result.begin(), result.end(), row.role) == result.end()) {
+			result.push_back(row.role);
+		}
+	}
+	return result;
+}
+
+int MissingRoles(const ScriptTask &task) {
+	auto missing = 0;
+	for (const auto &role : TaskRoles(task)) {
+		auto found = false;
+		for (const auto &[accountId, mapped] : task.accountRole) {
+			if (mapped == role) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			++missing;
+		}
+	}
+	return missing;
 }
 
 } // namespace TableSend

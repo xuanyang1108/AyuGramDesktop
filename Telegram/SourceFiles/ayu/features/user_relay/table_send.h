@@ -6,14 +6,13 @@
 // Copyright @Radolyn, 2026
 #pragma once
 
-#include "base/timer.h"
 #include "rpl/event_stream.h"
 
 #include <QtCore/QString>
 
 #include <cstdint>
 #include <map>
-#include <optional>
+#include <memory>
 #include <vector>
 
 namespace Main {
@@ -22,10 +21,13 @@ class Session;
 
 namespace TableSend {
 
-enum class Pace {
-	TableWait,
-	RandomWait,
-	Clock,
+enum class TaskStatus {
+	Idle,
+	Running,
+	Paused,
+	WaitingSlot,
+	Finished,
+	Stopped,
 };
 
 enum class RowState {
@@ -41,7 +43,27 @@ struct Row {
 	QString role;
 	QString text;
 	QString replySeq;
-	QString wait;
+};
+
+struct TargetGroup {
+	std::uint64_t peerId = 0;
+	QString title;
+	QString username;
+};
+
+struct TimeSlot {
+	QString start;
+	QString end;
+	int minSec = 8;
+	int maxSec = 20;
+};
+
+struct GroupResult {
+	std::uint64_t peerId = 0;
+	RowState state = RowState::Queued;
+	QString error;
+	QString sentAt;
+	std::int64_t messageId = 0;
 };
 
 struct QueueItem {
@@ -50,68 +72,65 @@ struct QueueItem {
 	QString error;
 	QString sentAt;
 	std::uint64_t accountId = 0;
-	std::int64_t messageId = 0;
-	int waitSeconds = 0;
+	std::vector<GroupResult> groups;
 };
 
-struct Target {
-	std::uint64_t peerId = 0;
-	QString title;
-	QString username;
+struct ScriptTask {
+	QString id;
+	QString name;
+	std::vector<TargetGroup> targets;
+	QString excelPath;
+	QString fileName;
+	std::vector<Row> rows;
+	std::map<std::uint64_t, QString> accountRole;
+	std::vector<TimeSlot> slots;
+	bool autoReply = true;
+	bool skipOnMuted = true;
+	TaskStatus status = TaskStatus::Idle;
+	int cursor = 0;
+	int sentCount = 0;
+	int skippedCount = 0;
+	int countdown = 0;
+	QString waitUntil;
+	QString slotNote;
+	std::vector<QueueItem> queue;
+	std::map<QString, std::map<QString, std::int64_t>> sentIds;
 };
 
 class Engine final {
 public:
 	[[nodiscard]] static Engine &Instance();
+	~Engine();
 
 	void ensureStarted();
 
-	[[nodiscard]] const Target &target() const;
-	void setTarget(Target target);
+	[[nodiscard]] const std::vector<ScriptTask> &tasks() const;
+	[[nodiscard]] ScriptTask *task(const QString &id);
+	[[nodiscard]] const ScriptTask *task(const QString &id) const;
 
-	[[nodiscard]] const std::vector<Row> &rows() const;
-	[[nodiscard]] QString fileName() const;
+	QString createTask();
+	void removeTask(const QString &id);
+	void saveTask(const ScriptTask &task);
+
 	[[nodiscard]] QString importError() const;
-	bool importFile(const QString &path);
-	void clearRows();
+	bool importFile(const QString &id, const QString &path);
+	void autoMatch(const QString &id);
 
-	[[nodiscard]] std::vector<QString> roles() const;
-	[[nodiscard]] std::uint64_t accountFor(const QString &role) const;
-	void setAccountFor(const QString &role, std::uint64_t accountId);
-	void autoMatchRoles();
+	[[nodiscard]] QString validate(const QString &id) const;
+	void start(const QString &id);
+	void pause(const QString &id);
+	void resume(const QString &id);
+	void stop(const QString &id);
+	void skipCurrent(const QString &id);
+	void sendNow(const QString &id);
+	void startFrom(const QString &id, int index);
+	void resend(const QString &id, int index, std::uint64_t accountId);
 
-	[[nodiscard]] Pace pace() const;
-	void setPace(Pace pace);
-	[[nodiscard]] int randomMin() const;
-	[[nodiscard]] int randomMax() const;
-	void setRandomRange(int minimum, int maximum);
-	[[nodiscard]] bool replyEnabled() const;
-	void setReplyEnabled(bool enabled);
-	[[nodiscard]] bool skipMuted() const;
-	void setSkipMuted(bool enabled);
-	[[nodiscard]] int startRow() const;
-	void setStartRow(int row);
-
-	[[nodiscard]] bool running() const;
-	[[nodiscard]] bool paused() const;
-	[[nodiscard]] bool finished() const;
-	[[nodiscard]] bool stopped() const;
-	[[nodiscard]] bool hasQueue() const;
-	[[nodiscard]] const std::vector<QueueItem> &queue() const;
-	[[nodiscard]] int cursor() const;
-	[[nodiscard]] int countdown() const;
-	[[nodiscard]] int successCount() const;
-	[[nodiscard]] int skipCount() const;
-
-	[[nodiscard]] QString validate() const;
-	void start();
-	void pause();
-	void resume();
-	void skipCurrent();
-	void stop();
-	void sendNow();
-	void startFrom(int index);
-	void resend(int index, std::uint64_t accountId);
+	[[nodiscard]] int runningCount() const;
+	[[nodiscard]] bool accountSending(std::uint64_t accountId) const;
+	[[nodiscard]] QString accountBusyTask(
+		std::uint64_t accountId,
+		const QString &exceptId) const;
 
 	[[nodiscard]] rpl::producer<> changes() const;
 
@@ -120,41 +139,42 @@ private:
 
 	void load();
 	void save() const;
-	void pump();
-	void schedule(int seconds);
-	void sendIndex(int index, std::uint64_t accountId, bool advance);
-	void finishRow(int index, bool ok, const QString &error, std::int64_t messageId);
-	[[nodiscard]] int delayFor(const QueueItem &item) const;
-	[[nodiscard]] Main::Session *sessionFor(std::uint64_t accountId) const;
 	void bump();
+	void pump(const QString &id);
+	void schedule(const QString &id, int seconds);
+	void sendRow(const QString &id, int index, std::uint64_t accountId, bool advance);
+	void sendGroup(
+		const QString &id,
+		int index,
+		int groupIndex,
+		std::uint64_t accountId,
+		bool advance);
+	void finishGroup(
+		const QString &id,
+		int index,
+		int groupIndex,
+		bool ok,
+		const QString &error,
+		std::int64_t messageId,
+		bool advance);
+	[[nodiscard]] std::uint64_t accountForRole(
+		const ScriptTask &task,
+		const QString &role) const;
+	[[nodiscard]] Main::Session *sessionFor(std::uint64_t accountId) const;
 
-	Target _target;
-	std::vector<Row> _rows;
-	QString _fileName;
+	std::vector<ScriptTask> _tasks;
+	std::map<QString, std::unique_ptr<class TaskTimer>> _timers;
+	std::map<QString, int> _pending;
 	QString _importError;
-	std::map<QString, std::uint64_t> _roles;
-	Pace _pace = Pace::TableWait;
-	int _randomMin = 8;
-	int _randomMax = 20;
-	bool _replyEnabled = true;
-	bool _skipMuted = true;
-	int _startRow = 1;
-	std::vector<QueueItem> _queue;
-	std::map<QString, std::int64_t> _sentIds;
-	int _cursor = 0;
-	int _countdown = 0;
-	bool _running = false;
-	bool _paused = false;
-	bool _finished = false;
-	bool _stopped = false;
-	bool _sending = false;
-	base::Timer _timer;
+	bool _loaded = false;
 	rpl::event_stream<> _changes;
 };
 
 [[nodiscard]] bool WriteTemplate(const QString &path);
 [[nodiscard]] QString AccountMuted(
 	Main::Session *session,
-	const Target &target);
+	const TargetGroup &target);
+[[nodiscard]] std::vector<QString> TaskRoles(const ScriptTask &task);
+[[nodiscard]] int MissingRoles(const ScriptTask &task);
 
 } // namespace TableSend

@@ -310,10 +310,10 @@ protected:
 			p.setBrush(isOver() ? QColor(226, 232, 240) : QColor(241, 245, 249));
 		} else if (_active) {
 			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(29, 155, 240));
+			p.setBrush(QColor(37, 99, 235));
 		} else {
-			p.setPen(QPen(QColor(203, 213, 225), 1));
-			p.setBrush(isOver() ? QColor(226, 232, 240) : QColor(241, 245, 249));
+			p.setPen(QPen(QColor(209, 213, 219), 1));
+			p.setBrush(QColor(255, 255, 255));
 		}
 		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
 		auto left = st::ayuRelayPillPadding;
@@ -846,14 +846,7 @@ void FillEditor(
 		}
 		sourcesHost->setRows(std::move(rows));
 	};
-	sourceRow->setClickedCallback([=] {
-		ResolveGroupLink(
-			window,
-			session,
-			layout,
-			sourceField->getLastText(),
-			true,
-			[=](not_null<PeerData*> peer) {
+	const auto addSource = [=](not_null<PeerData*> peer) {
 				for (const auto &source : draft->sources) {
 					if (source.peerId == peer->id.value) {
 						ToastOn(window, u"这个来源已经加过了"_q);
@@ -872,7 +865,22 @@ void FillEditor(
 				draft->sources.push_back(std::move(added));
 				sourceField->setText(QString());
 				(*rebuildSources)();
-			});
+	};
+	sourceRow->setClickedCallback([=] {
+		const auto typed = sourceField->getLastText().trimmed();
+		if (typed.isEmpty()) {
+			ShowJoinedGroupPicker(
+				window,
+				session,
+				u"选择来源群/频道"_q,
+				true,
+				true,
+				false,
+				true,
+				addSource);
+			return;
+		}
+		ResolveGroupLink(window, session, layout, typed, true, addSource);
 	});
 	(*rebuildSources)();
 
@@ -1070,14 +1078,7 @@ void FillEditor(
 		}
 		targetsHost->setRows(std::move(rows));
 	};
-	targetRow->setClickedCallback([=] {
-		ResolveGroupLink(
-			window,
-			session,
-			layout,
-			targetField->getLastText(),
-			false,
-			[=](not_null<PeerData*> peer) {
+	const auto addTarget = [=](not_null<PeerData*> peer) {
 				for (const auto &source : draft->sources) {
 					if (source.peerId == peer->id.value) {
 						ToastOn(window, u"来源群/频道不能作为目标群"_q);
@@ -1101,7 +1102,22 @@ void FillEditor(
 					ToastOn(window, u"这个群有话题，请点标签选择话题"_q);
 				}
 				(*rebuildTargets)();
-			});
+	};
+	targetRow->setClickedCallback([=] {
+		const auto typed = targetField->getLastText().trimmed();
+		if (typed.isEmpty()) {
+			ShowJoinedGroupPicker(
+				window,
+				session,
+				u"选择目标群"_q,
+				false,
+				false,
+				true,
+				true,
+				addTarget);
+			return;
+		}
+		ResolveGroupLink(window, session, layout, typed, false, addTarget);
 	});
 	(*rebuildTargets)();
 	AddSkip(layout, st::boxMediumSkip);
@@ -1567,8 +1583,8 @@ public:
 	, _enableAll(Ui::CreateChild<SideAction>(this, u"全部开启"_q, false))
 	, _pauseAll(Ui::CreateChild<SideAction>(this, u"全部暂停"_q, false))
 	, _back(Ui::CreateChild<SideAction>(this, u"← 返回全部"_q, false))
-	, _template(Ui::CreateChild<SideAction>(this, u"下载表格模板"_q, false))
-	, _returnSetup(Ui::CreateChild<SideAction>(this, u"← 返回配号"_q, false)) {
+	, _template(Ui::CreateChild<SideAction>(this, u"+ 新建任务"_q, false))
+	, _returnSetup(Ui::CreateChild<SideAction>(this, u"← 任务列表"_q, false)) {
 		resize(1, st::ayuRelayHeaderHeight);
 		_all->show();
 		_rules->show();
@@ -1580,23 +1596,24 @@ public:
 		_returnSetup->show();
 	}
 
-	void setTab(int tab, bool live) {
+	void setTab(int tab, int tablePage) {
 		_tab = tab;
-		_live = live;
+		_live = tablePage != 0;
 		_all->setActive(tab == 0);
 		_rules->setActive(tab == 1);
 		_table->setActive(tab == 2);
 		_enableAll->setVisible(tab == 0);
 		_pauseAll->setVisible(tab == 0);
 		_back->setVisible(tab == 1);
-		_template->setVisible(tab == 2 && !live);
-		_returnSetup->setVisible(tab == 2 && live);
+		_template->setVisible(tab == 2 && tablePage == 0);
+		_template->setActive(tab == 2 && tablePage == 0);
+		_returnSetup->setVisible(tab == 2 && tablePage != 0);
 		resizeToWidth(width());
 		update();
 	}
 
 	void setRulesTab(bool rules) {
-		setTab(rules ? 1 : 0, false);
+		setTab(rules ? 1 : 0, 0);
 	}
 
 	void onAll(Fn<void()> callback) { _all->setClickedCallback(std::move(callback)); }
@@ -1797,28 +1814,24 @@ public:
 		_summary->show();
 		_header->onAll([=] { showOverview(); });
 		_header->onRules([=] { showRules(_editSession); });
-		_header->onTable([=] { showTable(false); });
+		_header->onTable([=] { showTableList(); });
 		_header->onBack([=] { showOverview(); });
 		_header->onEnableAll([=] { setAllEnabled(true); });
 		_header->onPauseAll([=] { setAllEnabled(false); });
-		_header->onReturnSetup([=] { showTable(false); });
+		_header->onReturnSetup([=] { showTableList(); });
 		_header->onTemplate([=] {
-			FileDialog::GetWritePath(
-				_window->widget().get(),
-				u"下载表格模板"_q,
-				u"CSV (*.csv)"_q,
-				u"聊天表格模板.csv"_q,
-				[=](QString &&path) {
-					if (!TableSend::WriteTemplate(path)) {
-						return;
-					}
-				});
+			const auto id = TableSend::Engine::Instance().createTask();
+			showTableEdit(id);
 		});
 		TableSend::Engine::Instance().changes(
 		) | rpl::on_next([=] {
-			if (_tableTab) {
+			if (_tableTab && _tablePage != 1) {
 				base::call_delayed(crl::time(0), this, [=] {
-					showTable(_tableLive);
+					if (_tablePage == 2) {
+						showTableLive(_tableTaskId);
+					} else {
+						showTableList();
+					}
 				});
 			}
 		}, lifetime());
@@ -1917,23 +1930,52 @@ private:
 			hint);
 	}
 
-	void showTable(bool live) {
+	void showTableList() {
 		_rulesTab = false;
 		_tableTab = true;
-		_tableLive = live;
+		_tablePage = 0;
 		_save = nullptr;
-		_header->setTab(2, live);
+		_header->setTab(2, 0);
 		auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
-		const auto layout = owned.data();
-		if (live) {
-			FillTableSendLive(layout, _window, [=] { showTable(true); });
-		} else {
-			FillTableSendSetup(
-				layout,
-				_window,
-				[=] { showTable(true); },
-				[=] { showTable(false); });
-		}
+		FillTableSendList(
+			owned.data(),
+			_window,
+			[=](QString id) { showTableEdit(id); },
+			[=](QString id) { showTableLive(id); },
+			[=] { showTableList(); });
+		_inner = _scroll->setOwnedWidget(std::move(owned));
+		_inner->resizeToWidth(std::max(width(), 1));
+		updateControls();
+	}
+
+	void showTableEdit(const QString &id) {
+		_rulesTab = false;
+		_tableTab = true;
+		_tablePage = 1;
+		_tableTaskId = id;
+		_save = nullptr;
+		_header->setTab(2, 1);
+		auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
+		FillTableSendEdit(
+			owned.data(),
+			_window,
+			id,
+			[=](QString liveId) { showTableLive(liveId); },
+			[=] { showTableEdit(id); });
+		_inner = _scroll->setOwnedWidget(std::move(owned));
+		_inner->resizeToWidth(std::max(width(), 1));
+		updateControls();
+	}
+
+	void showTableLive(const QString &id) {
+		_rulesTab = false;
+		_tableTab = true;
+		_tablePage = 2;
+		_tableTaskId = id;
+		_save = nullptr;
+		_header->setTab(2, 2);
+		auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
+		FillTableSendLive(owned.data(), _window, id, [=] { showTableLive(id); });
 		_inner = _scroll->setOwnedWidget(std::move(owned));
 		_inner->resizeToWidth(std::max(width(), 1));
 		updateControls();
@@ -1957,7 +1999,7 @@ private:
 		_rulesTab = false;
 		_tableTab = false;
 		_save = nullptr;
-		_header->setTab(0, false);
+		_header->setTab(0, 0);
 		auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
 		const auto layout = owned.data();
 		AddSkip(layout, 8);
@@ -2007,7 +2049,7 @@ private:
 		_rulesTab = true;
 		_tableTab = false;
 		_editSession = session;
-		_header->setTab(1, false);
+		_header->setTab(1, 0);
 		auto fields = RuleFields();
 		if (const auto relay = Controller::TryGet(session)) {
 			const auto rules = relay->rules();
@@ -2018,23 +2060,39 @@ private:
 		_enabled = fields.enabled;
 		auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
 		const auto layout = owned.data();
-		layout->add(
-			object_ptr<Ui::FlatLabel>(
-				layout,
-				rpl::single(
-					u"正在编辑："_q
-					+ session->user()->name()
-					+ (AccountRemark(session->userId()).isEmpty()
-						? QString()
-						: (u" ["_q + AccountRemark(session->userId()) + u"]"_q))),
-				st::defaultFlatLabel),
-			style::margins(12, 10, 12, 4));
-		const auto toggle = layout->add(
-			object_ptr<EnableSwitch>(layout, _enabled),
-			style::margins(12, 0, 12, 8));
+		const auto headerRow = layout->add(
+			object_ptr<Ui::RpWidget>(layout),
+			style::margins(12, 10, 12, 8));
+		headerRow->resize(1, 28);
+		const auto headerLabel = Ui::CreateChild<Ui::FlatLabel>(
+			headerRow,
+			u"正在编辑："_q
+				+ session->user()->name()
+				+ (AccountRemark(session->userId()).isEmpty()
+					? QString()
+					: (u" ["_q + AccountRemark(session->userId()) + u"]"_q)),
+			st::defaultFlatLabel);
+		const auto toggle = Ui::CreateChild<EnableSwitch>(headerRow, _enabled);
+		const auto toggleText = Ui::CreateChild<Ui::FlatLabel>(
+			headerRow,
+			_enabled ? u"已开启"_q : u"已关闭"_q,
+			st::defaultFlatLabel);
+		headerRow->widthValue() | rpl::on_next([=](int width) {
+			toggle->setGeometry(
+				width - st::ayuRelayToggleWidth,
+				2,
+				st::ayuRelayToggleWidth,
+				st::ayuRelayToggleHeight);
+			toggleText->moveToLeft(
+				width - st::ayuRelayToggleWidth - 8 - toggleText->width(),
+				4,
+				width);
+			headerLabel->moveToLeft(0, 4, width);
+		}, headerRow->lifetime());
 		toggle->setClickedCallback([=] {
 			_enabled = !_enabled;
 			toggle->setEnabledState(_enabled);
+			toggleText->setText(_enabled ? u"已开启"_q : u"已关闭"_q);
 			base::call_delayed(crl::time(0), this, [=] {
 				requestSave(false);
 			});
@@ -2068,7 +2126,8 @@ private:
 	Fn<void(bool quiet)> _save;
 	bool _rulesTab = false;
 	bool _tableTab = false;
-	bool _tableLive = false;
+	int _tablePage = 0;
+	QString _tableTaskId;
 	bool _enabled = false;
 
 };

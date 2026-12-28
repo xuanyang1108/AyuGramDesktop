@@ -80,6 +80,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/features/user_relay/relay_controller.h"
+#include "ayu/features/user_relay/table_send.h"
 #include "ayu/ui/ayu_userpic.h"
 #include "settings.h"
 #include "ayu/ui/settings/settings_user_relay.h"
@@ -194,6 +195,7 @@ private:
 	rpl::event_stream<int> _exteraWidth;
 
 	QPointer<Ui::RpWidget> _unread;
+	QPointer<Ui::RpWidget> _tableMark;
 	Info::Profile::Badge _badge;
 	Info::Profile::Badge _exteraBadge;
 
@@ -234,6 +236,26 @@ ComposedBadge::ComposedBadge(
 		std::move(animationPaused),
 		0,
 		Info::Profile::BadgeType::Extera | Info::Profile::BadgeType::ExteraSupporter | Info::Profile::BadgeType::ExteraCustom) {
+	_tableMark = Ui::CreateChild<Ui::RpWidget>(this);
+	_tableMark->resize(16, 16);
+	_tableMark->paintRequest() | rpl::on_next([=] {
+		auto p = Painter(_tableMark);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(22, 163, 74));
+		p.drawEllipse(_tableMark->rect());
+		p.setPen(QPen(QColor(255, 255, 255), 1.6));
+		p.drawLine(QPoint(4, 8), QPoint(7, 11));
+		p.drawLine(QPoint(7, 11), QPoint(12, 5));
+	}, _tableMark->lifetime());
+	const auto refreshMark = [=] {
+		_tableMark->setVisible(
+			TableSend::Engine::Instance().accountSending(session->userId().bare));
+	};
+	refreshMark();
+	TableSend::Engine::Instance().changes(
+	) | rpl::on_next(refreshMark, lifetime());
+
 	if (hasUnread) {
 		_unread = Badge::CreateUnread(this, rpl::single(
 			rpl::empty
@@ -301,10 +323,12 @@ ComposedBadge::ComposedBadge(
 		const auto exteraGap = exteraWidth
 			? st::infoVerifiedCheckPosition.x()
 			: 0;
+		const auto markWidth = (_tableMark && !_tableMark->isHidden()) ? 20 : 0;
 		const auto minWidth = unreadWidth
 			+ premiumWidth
 			+ exteraGap
 			+ exteraWidth
+			+ markWidth
 			+ skip;
 		const auto maxTextWidth = buttonSize.width()
 			- minWidth
@@ -316,12 +340,17 @@ ComposedBadge::ComposedBadge(
 			buttonSize.width() - st.padding.right() - finalTextRight,
 			buttonSize.height());
 
+		if (_tableMark) {
+			_tableMark->moveToLeft(
+				0,
+				(buttonSize.height() - _tableMark->height()) / 2);
+		}
 		_badge.move(
-			0,
+			markWidth,
 			st.padding.top(),
 			buttonSize.height() - st.padding.top());
 		_exteraBadge.move(
-			premiumWidth,
+			markWidth + premiumWidth,
 			st.padding.top(),
 			buttonSize.height() - st.padding.top());
 		if (_unread) {
