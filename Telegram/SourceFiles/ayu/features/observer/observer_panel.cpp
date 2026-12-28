@@ -13,7 +13,9 @@
 #include "ayu/features/observer/observer_window.h"
 #include "boxes/peer_list_box.h"
 #include "boxes/peer_list_controllers.h"
+#include "data/data_chat_participant_status.h"
 #include "data/data_peer.h"
+#include "history/history.h"
 #include "main/main_session.h"
 #include "styles/style_observer.h"
 #include "styles/style_widgets.h"
@@ -35,6 +37,7 @@ public:
 		not_null<Main::Session*> session,
 		Fn<void(not_null<PeerData*>)> chosen)
 	: ChatsListBoxController(session)
+	, _session(session)
 	, _chosen(std::move(chosen)) {
 	}
 
@@ -42,7 +45,24 @@ public:
 		_chosen(row->peer());
 	}
 
+	[[nodiscard]] Main::Session &session() const override {
+		return *_session;
+	}
+
+protected:
+	std::unique_ptr<Row> createRow(not_null<History*> history) override {
+		const auto peer = history->peer;
+		if (!Data::CanSendTexts(peer)) {
+			return nullptr;
+		}
+		return std::make_unique<Row>(history);
+	}
+	void prepareViewHook() override {
+		delegate()->peerListSetTitle(rpl::single(u"选择推送目标"_q));
+	}
+
 private:
+	const not_null<Main::Session*> _session;
 	Fn<void(not_null<PeerData*>)> _chosen;
 
 };
@@ -592,8 +612,10 @@ void Panel::mousePressEvent(QMouseEvent *e) {
 	if (QRect(8, y, 110, st::observerButtonHeight).contains(pos)) {
 		controller.pushNow();
 	} else if (QRect(124, y, 110, st::observerButtonHeight).contains(pos)) {
-		controller.exportCsv();
-		_controller->showToast(u"已导出 UTF-8 BOM CSV"_q);
+		const auto exported = controller.exportCsv();
+		_controller->showToast(exported.isEmpty()
+			? u"导出失败"_q
+			: (u"已导出 UTF-8 BOM CSV："_q + exported));
 	} else if (QRect(240, y, 90, st::observerButtonHeight).contains(pos)) {
 		controller.openExportDir();
 	}
