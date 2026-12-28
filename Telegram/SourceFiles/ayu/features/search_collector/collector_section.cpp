@@ -1510,16 +1510,13 @@ void Panel::refresh() {
 	if (_botStates) {
 		auto lines = QStringList();
 		for (const auto &bot : progress.bots) {
-			if (bot.state == u"✅"_q) {
-				lines.push_back(u"✅ @%1 · %2"_q
-					.arg(bot.username)
-					.arg(bot.detail));
-			} else {
-				lines.push_back(u"%1 @%2 · %3"_q
-					.arg(bot.state)
-					.arg(bot.username)
-					.arg(bot.detail));
+			auto line = (bot.state == u"✅"_q)
+				? (u"✅ @"_q + bot.username)
+				: (bot.state + u" @"_q + bot.username);
+			if (!bot.detail.isEmpty()) {
+				line += u" · "_q + bot.detail;
 			}
+			lines.push_back(line);
 		}
 		_botStates->setText(lines.isEmpty()
 			? u"还没有开始"_q

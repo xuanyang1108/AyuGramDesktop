@@ -534,7 +534,7 @@ void AccountJob::publish() {
 		const auto finished = ranges::contains(
 			_finishedBots,
 			_bots[i].username);
-		if (finished || (!_running && _progress.completed)) {
+		if (!_running && _progress.completed) {
 			auto groups = 0;
 			auto channels = 0;
 			countRunItems(_bots[i].username, QString(), groups, channels);
@@ -544,6 +544,24 @@ void AccountJob::publish() {
 					.arg(groups)
 					.arg(channels)
 				: u"已完成（群 %1 / 频道 %2）"_q
+					.arg(groups)
+					.arg(channels);
+		} else if (finished && _running) {
+			auto groups = 0;
+			auto channels = 0;
+			countRunItems(
+				_bots[i].username,
+				_progress.keyword,
+				groups,
+				channels);
+			status.state = u"✅"_q;
+			status.detail = _progress.hasHistoryContext
+				? u"「%1」已完成（去重后新增 群 %2 / 频道 %3）"_q
+					.arg(_progress.keyword)
+					.arg(groups)
+					.arg(channels)
+				: u"「%1」已完成（群 %2 / 频道 %3）"_q
+					.arg(_progress.keyword)
 					.arg(groups)
 					.arg(channels);
 		} else if (i == _botIndex && _running) {
@@ -1760,8 +1778,7 @@ void AccountJob::noteBotKeywordDone() {
 		.arg(_keywords[_keywordIndex])
 		.arg(groups)
 		.arg(channels));
-	if (_keywordIndex + 1 >= int(_keywords.size())
-		&& !ranges::contains(_finishedBots, _bots[_botIndex].username)) {
+	if (!ranges::contains(_finishedBots, _bots[_botIndex].username)) {
 		_finishedBots.push_back(_bots[_botIndex].username);
 	}
 }
@@ -1808,6 +1825,7 @@ void AccountJob::finishBotKeyword() {
 	}
 	++_keywordIndex;
 	_botIndex = 0;
+	_finishedBots.clear();
 	if (_keywordIndex >= int(_keywords.size())) {
 		noteSearchStageDone();
 		enter(Phase::Finished);
