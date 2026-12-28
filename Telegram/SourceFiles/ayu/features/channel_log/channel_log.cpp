@@ -37,7 +37,6 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
-#include <QtCore/QTimeZone>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
@@ -86,7 +85,8 @@ struct Pending {
 [[nodiscard]] QDateTime Beijing(TimeId date) {
 	return QDateTime::fromSecsSinceEpoch(
 		date,
-		QTimeZone::fromSecondsAheadOfUtc(8 * 3600));
+		Qt::OffsetFromUTC,
+		8 * 3600);
 }
 
 [[nodiscard]] QString Today() {
