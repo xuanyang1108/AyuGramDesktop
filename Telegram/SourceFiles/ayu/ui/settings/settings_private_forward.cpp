@@ -12,6 +12,8 @@
 #include "boxes/peer_list_box.h"
 #include "boxes/peer_list_controllers.h"
 #include "data/data_channel.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
 #include "data/data_chat_participant_status.h"
 #include "history/history.h"
 #include "lang_auto.h"
@@ -72,7 +74,7 @@ void ConfirmEnable(
 		not_null<Ayu::PrivateForward::Controller*> forwarder,
 		rpl::producer<QString> text,
 		Fn<void()> apply) {
-	window->show(MakeConfirmBox({
+	window->show(Ui::MakeConfirmBox({
 		.text = std::move(text),
 		.confirmed = [=](Fn<void()> close) {
 			apply();
@@ -91,11 +93,16 @@ public:
 		not_null<Main::Session*> session,
 		Fn<void(not_null<PeerData*>)> chosen)
 	: ChatsListBoxController(session)
+	, _session(session)
 	, _chosen(std::move(chosen)) {
 	}
 
 	void rowClicked(not_null<PeerListRow*> row) override {
 		_chosen(row->peer());
+	}
+
+	[[nodiscard]] Main::Session &session() const override {
+		return *_session;
 	}
 
 protected:
@@ -119,6 +126,7 @@ protected:
 	}
 
 private:
+	const not_null<Main::Session*> _session;
 	Fn<void(not_null<PeerData*>)> _chosen;
 
 };
@@ -129,6 +137,7 @@ public:
 		not_null<Main::Session*> session,
 		not_null<Ayu::PrivateForward::Controller*> forwarder)
 	: ChatsListBoxController(session)
+	, _session(session)
 	, _forwarder(forwarder) {
 	}
 
@@ -136,6 +145,10 @@ public:
 		_forwarder->toggleExcluded(std::int64_t(row->peer()->id.value));
 		refreshStatus(row);
 		delegate()->peerListUpdateRow(row);
+	}
+
+	[[nodiscard]] Main::Session &session() const override {
+		return *_session;
 	}
 
 protected:
@@ -166,6 +179,7 @@ private:
 		row->setCustomStatus(on ? u"已排除"_q : QString());
 	}
 
+	const not_null<Main::Session*> _session;
 	const not_null<Ayu::PrivateForward::Controller*> _forwarder;
 
 };
@@ -214,7 +228,7 @@ public:
 			for (auto i = 0; i < 6; ++i) {
 				const auto want = Allowed(_forwarder->settings(), kinds[i]);
 				if (_boxes[i]->checked() != want) {
-					_boxes[i]->setChecked(want, anim::type::instant);
+					_boxes[i]->setChecked(want);
 				}
 			}
 		}, lifetime());

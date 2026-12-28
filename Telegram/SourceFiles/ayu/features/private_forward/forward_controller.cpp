@@ -21,6 +21,7 @@
 #include "data/data_document.h"
 #include "data/data_forum_topic.h"
 #include "data/data_peer.h"
+#include "data/data_photo.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "data/notify/data_notify_settings.h"
@@ -1384,7 +1385,7 @@ void Controller::sendFront() {
 		sendForward(target, job);
 		return;
 	}
-	sendCopy(job.kind == JobKind::Relay ? nullptr : target.get(), job);
+	sendCopy(job.kind == JobKind::Relay ? nullptr : target, job);
 }
 
 void Controller::dropFront() {
@@ -1576,7 +1577,7 @@ void Controller::sendForward(PeerData *target, const Job &job) {
 void Controller::sendCopy(PeerData *forum, const Job &job) {
 	const auto destination = forum
 		? forum
-		: _session->data().peerLoaded(PeerFromKey(job.privatePeer)).get();
+		: _session->data().peerLoaded(PeerFromKey(job.privatePeer));
 	if (!destination) {
 		_private->busy = false;
 		onSendError(u"target_not_loaded"_q);
