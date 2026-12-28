@@ -133,6 +133,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/features/observer/observer_window.h"
+#include "styles/style_observer.h"
 
 
 namespace Window {
@@ -2637,7 +2638,7 @@ auto SessionController::computeColumnLayout() const -> ColumnLayout {
 
 	if (_hasDialogs) {
 		layout = Adaptive::WindowLayout::Normal;
-		dialogsWidth = st::columnMinimalWidthLeft;
+		dialogsWidth = st::observerDialogsWidth;
 		chatWidth = std::max(bodyWidth - dialogsWidth, 0);
 		return { bodyWidth, dialogsWidth, chatWidth, thirdWidth, layout };
 	}

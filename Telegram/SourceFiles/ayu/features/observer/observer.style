@@ -8,15 +8,21 @@ using "window/window.style";
 observerCollapsedWidth: 800px;
 observerPanelWidth: 500px;
 observerExpandedWidth: 1300px;
-observerHeaderHeight: 42px;
-observerStatusHeight: 28px;
-observerRowHeight: 46px;
+observerHeaderHeight: 44px;
+observerStatusHeight: 32px;
+observerRowHeight: 42px;
 observerTabHeight: 28px;
 observerPadding: 10px;
-observerSwitchWidth: 34px;
-observerSwitchHeight: 18px;
-observerButtonHeight: 28px;
-observerFieldHeight: 28px;
-observerPreviewHeight: 168px;
-observerFooterHeight: 78px;
+observerSwitchWidth: 36px;
+observerSwitchHeight: 20px;
+observerButtonHeight: 30px;
+observerFieldHeight: 30px;
+observerPreviewHeight: 196px;
+observerCardRadius: 10px;
 observerRailButton: 56px;
+observerDialogsWidth: 260px;
+
+observerTopBarButton: RoundButton(defaultActiveButton) {
+	height: 28px;
+	padding: margins(10px, 4px, 10px, 4px);
+}

@@ -87,6 +87,7 @@ struct SpamHit {
 };
 
 struct SpamSettings {
+	bool enabled = true;
 	int threshold = 3;
 	bool excludeFromCounts = false;
 };

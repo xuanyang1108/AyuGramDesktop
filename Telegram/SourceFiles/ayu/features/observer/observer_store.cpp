@@ -85,6 +85,7 @@ Config LoadConfigFrom(const QString &path) {
 	config.selectedPeerId = root.value("selectedPeerId", std::int64_t(0));
 	config.selectedDate = root.value("selectedDate", std::string());
 	if (root.contains("spam") && root["spam"].is_object()) {
+		config.spam.enabled = root["spam"].value("enabled", true);
 		config.spam.threshold = root["spam"].value("threshold", 3);
 		config.spam.excludeFromCounts = root["spam"].value(
 			"excludeFromCounts",
@@ -163,6 +164,7 @@ void SaveConfig(const Config &config) {
 		{ "selectedDate", config.selectedDate },
 		{ "targets", targets },
 		{ "spam", {
+			{ "enabled", config.spam.enabled },
 			{ "threshold", config.spam.threshold },
 			{ "excludeFromCounts", config.spam.excludeFromCounts },
 		} },

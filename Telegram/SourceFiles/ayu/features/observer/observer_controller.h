@@ -44,6 +44,7 @@ public:
 	void setSpeaker(std::int64_t peerId, bool enabled);
 	void setTextLog(std::int64_t peerId, bool enabled);
 	void setChannelLinks(std::int64_t peerId, bool enabled);
+	void setSpamEnabled(bool enabled);
 	void setSpamThreshold(int threshold);
 	void setExcludeSpam(bool enabled);
 	void setPushEnabled(bool enabled);
@@ -60,6 +61,7 @@ public:
 	[[nodiscard]] std::vector<ChannelRow> previewChannels() const;
 	[[nodiscard]] std::vector<SpamHit> previewSpam() const;
 	[[nodiscard]] int spamCountForSelected() const;
+	[[nodiscard]] QString pushStatusText() const;
 
 private:
 	explicit Controller(not_null<Main::Session*> session);

@@ -312,6 +312,13 @@ void Controller::setChannelLinks(std::int64_t peerId, bool enabled) {
 	}
 }
 
+void Controller::setSpamEnabled(bool enabled) {
+	_config.spam.enabled = enabled;
+	RecountSpam(_data, _config.spam);
+	saveSoon();
+	bump();
+}
+
 void Controller::setSpamThreshold(int threshold) {
 	_config.spam.threshold = std::max(threshold, 2);
 	RecountSpam(_data, _config.spam);
@@ -430,6 +437,18 @@ std::vector<SpamHit> Controller::previewSpam() const {
 
 int Controller::spamCountForSelected() const {
 	return int(previewSpam().size());
+}
+
+QString Controller::pushStatusText() const {
+	if (!_config.push.enabled) {
+		return u"未开启"_q;
+	}
+	if (_lastPushAt <= 0) {
+		return u"有变化才推 · 等待首次"_q;
+	}
+	const auto next = _lastPushAt
+		+ std::int64_t(_config.push.intervalMinutes) * 60;
+	return u"有变化才推 · 下次 "_q + BeijingTime(next);
 }
 
 void Controller::saveSoon() {

@@ -235,6 +235,21 @@ QString BuildPushReport(const CollectedData &data, const QString &stamp) {
 void RecountSpam(CollectedData &data, const SpamSettings &settings) {
 	const auto threshold = std::max(settings.threshold, 2);
 	data.spamHits.clear();
+	if (!settings.enabled) {
+		for (auto &row : data.texts) {
+			row.spam = false;
+		}
+		for (auto &row : data.channels) {
+			row.spam = false;
+		}
+		for (auto &row : data.speakers) {
+			row.spamCount = 0;
+			if (row.rawSpeakCount > 0) {
+				row.speakCount = row.rawSpeakCount;
+			}
+		}
+		return;
+	}
 	for (auto &row : data.texts) {
 		row.spam = false;
 	}
