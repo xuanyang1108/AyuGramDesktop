@@ -73,4 +73,16 @@ private:
 
 [[nodiscard]] QString BotChatId(const QString &target);
 
+struct BoundNotifyBot {
+	bool ok = false;
+	qint64 id = 0;
+	QString name;
+	QString username;
+	QString avatarPath;
+	QString error;
+};
+void BindNotifyBot(
+	const QString &token,
+	Fn<void(BoundNotifyBot)> done);
+
 } // namespace Ayu::SearchCollect

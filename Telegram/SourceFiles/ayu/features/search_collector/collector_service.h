@@ -152,7 +152,10 @@ private:
 	void afterPageSettle();
 	void collectPage(bool fromCategory);
 	void finishCategory();
-	void finishBotKeyword();
+	void finishBotKeyword(bool counted = true);
+	void handleCaptcha(not_null<HistoryItem*> item);
+	void afterCaptchaClick();
+	void skipCaptcha();
 	void advanceCategory();
 	void resetHomeNav();
 	[[nodiscard]] bool searchReplyReady() const;
@@ -189,6 +192,9 @@ private:
 	int _countRunId = 0;
 	bool _searchStageLogged = false;
 	std::vector<QString> _finishedBots;
+	std::vector<QString> _captchaSkippedBots;
+	int _captchaTries = 0;
+	bool _captchaPending = false;
 	QSet<QString> _links;
 	QSet<QString> _historyLinks;
 	int _nextId = 0;
@@ -291,6 +297,7 @@ public:
 	void resume();
 	void stop();
 	void sendTest(Fn<void(bool ok, const QString &detail)> done);
+	void bindNotifyBot(Fn<void(bool ok, const QString &detail)> done);
 
 	[[nodiscard]] Main::Account *accountFor(uint64 userId) const;
 	[[nodiscard]] QString accountLabel(uint64 userId) const;

@@ -5,6 +5,7 @@
 //
 // Copyright @Radolyn, 2026
 #include "ayu/features/search_collector/collector_notify.h"
+#include "ayu/features/search_collector/collector_storage.h"
 
 #include "api/api_common.h"
 #include "apiwrap.h"
@@ -26,6 +27,9 @@
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
 
 namespace Ayu::SearchCollect {
 
@@ -534,6 +538,104 @@ void Notifier::sendDocumentByAccount(
 		}
 		PostDocument(session, peer, path, filename, caption);
 		done(true, u"已用账号发送表格到 "_q + peer->name());
+	});
+}
+
+void BindNotifyBot(
+		const QString &token,
+		Fn<void(BoundNotifyBot)> done) {
+	const auto clean = token.trimmed();
+	if (clean.isEmpty()) {
+		done({ .error = u"未填写 Token"_q });
+		return;
+	}
+	const auto network = new QNetworkAccessManager();
+	const auto get = [=](const QString &url, auto &&callback) {
+		auto request = QNetworkRequest(QUrl(url));
+		request.setTransferTimeout(20 * 1000);
+		const auto reply = network->get(request);
+		QObject::connect(reply, &QNetworkReply::finished, reply, [=] {
+			const auto body = reply->readAll();
+			const auto failed = (reply->error() != QNetworkReply::NoError);
+			reply->deleteLater();
+			callback(failed, body);
+		});
+	};
+	get(u"https://api.telegram.org/bot"_q + clean + u"/getMe"_q, [=](
+			bool failed,
+			const QByteArray &body) {
+		auto result = BoundNotifyBot();
+		const auto json = QJsonDocument::fromJson(body).object();
+		if (failed || !json.value(u"ok"_q).toBool()) {
+			result.error = u"Token 无效"_q;
+			network->deleteLater();
+			done(result);
+			return;
+		}
+		const auto user = json.value(u"result"_q).toObject();
+		result.ok = true;
+		result.id = user.value(u"id"_q).toInteger();
+		result.name = user.value(u"first_name"_q).toString();
+		const auto last = user.value(u"last_name"_q).toString();
+		if (!last.isEmpty()) {
+			result.name += u" "_q + last;
+		}
+		result.username = user.value(u"username"_q).toString();
+		get(
+			u"https://api.telegram.org/bot"_q
+				+ clean
+				+ u"/getUserProfilePhotos?user_id="_q
+				+ QString::number(result.id)
+				+ u"&limit=1"_q,
+			[=](bool photoFailed, const QByteArray &photoBody) mutable {
+				const auto photos = QJsonDocument::fromJson(photoBody).object();
+				const auto list = photos.value(u"result"_q).toObject()
+					.value(u"photos"_q).toArray();
+				if (photoFailed || list.isEmpty() || list.at(0).toArray().isEmpty()) {
+					network->deleteLater();
+					done(result);
+					return;
+				}
+				const auto sizes = list.at(0).toArray();
+				const auto fileId = sizes.at(sizes.size() - 1).toObject()
+					.value(u"file_id"_q).toString();
+				get(
+					u"https://api.telegram.org/bot"_q
+						+ clean
+						+ u"/getFile?file_id="_q
+						+ fileId,
+					[=](bool fileFailed, const QByteArray &fileBody) mutable {
+						const auto file = QJsonDocument::fromJson(fileBody).object()
+							.value(u"result"_q).toObject();
+						const auto path = file.value(u"file_path"_q).toString();
+						if (fileFailed || path.isEmpty()) {
+							network->deleteLater();
+							done(result);
+							return;
+						}
+						get(
+							u"https://api.telegram.org/file/bot"_q
+								+ clean
+								+ u"/"_q
+								+ path,
+							[=](bool downloadFailed, const QByteArray &bytes) mutable {
+								if (!downloadFailed && !bytes.isEmpty()) {
+									QDir().mkpath(StorageDir());
+									const auto local = StorageDir()
+										+ u"/notify_bot_avatar_"_q
+										+ QString::number(result.id)
+										+ u".jpg"_q;
+									auto out = QFile(local);
+									if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)
+										&& out.write(bytes) == bytes.size()) {
+										result.avatarPath = local;
+									}
+								}
+								network->deleteLater();
+								done(result);
+							});
+					});
+			});
 	});
 }
 

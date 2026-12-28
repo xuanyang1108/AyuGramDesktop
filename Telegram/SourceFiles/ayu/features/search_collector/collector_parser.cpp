@@ -15,6 +15,7 @@
 #include <QtCore/QUrlQuery>
 
 #include <algorithm>
+#include <optional>
 
 namespace Ayu::SearchCollect {
 namespace {
@@ -937,6 +938,101 @@ bool MessageHasResultLinks(not_null<HistoryItem*> item) {
 		}
 	}
 	return false;
+}
+
+namespace {
+
+[[nodiscard]] QString NormalizeCaptchaText(const QString &text) {
+	auto result = QString();
+	result.reserve(text.size());
+	for (auto i = 0; i < text.size(); ++i) {
+		const auto ch = text.at(i);
+		if (ch >= u'0' && ch <= u'9') {
+			auto next = i + 1;
+			if (next < text.size() && text.at(next) == QChar(0xFE0F)) {
+				++next;
+			}
+			if (next < text.size() && text.at(next) == QChar(0x20E3)) {
+				result += ch;
+				i = next;
+				continue;
+			}
+		}
+		if (ch == QChar(0x2212)) {
+			result += u'-';
+		} else {
+			result += ch;
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] std::optional<int> ButtonNumber(const QString &text) {
+	const auto normalized = NormalizeCaptchaText(text);
+	static const auto kNumber = QRegularExpression(u"-?\\d+"_q);
+	const auto match = kNumber.match(normalized);
+	if (!match.hasMatch()) {
+		return std::nullopt;
+	}
+	return match.captured().toInt();
+}
+
+} // namespace
+
+CaptchaSolve SolveCaptcha(not_null<HistoryItem*> item) {
+	auto result = CaptchaSolve();
+	const auto raw = item->originalText().text;
+	const auto text = NormalizeCaptchaText(raw);
+	const auto buttons = ReadButtons(item);
+	static const auto kExpr = QRegularExpression(
+		u"(-?\\d+)\\s*([+\\-×xX*÷/])\\s*(-?\\d+)"_q);
+	const auto match = kExpr.match(text);
+	const auto phrased = text.contains(u"请点击下面答案的正确按钮进行身份验证"_q)
+		|| text.contains(u"身份验证"_q)
+		|| text.contains(u"人机验证"_q)
+		|| text.contains(u"请点击下方按钮"_q)
+		|| (text.contains(u"验证"_q) && match.hasMatch());
+	auto numericButtons = 0;
+	for (const auto &button : buttons) {
+		if (button.callback && ButtonNumber(button.text)) {
+			++numericButtons;
+		}
+	}
+	if (!phrased && !(match.hasMatch() && numericButtons >= 2)) {
+		return result;
+	}
+	result.captcha = true;
+	if (!match.hasMatch()) {
+		return result;
+	}
+	result.left = match.captured(1).toInt();
+	result.right = match.captured(3).toInt();
+	result.op = match.captured(2);
+	const auto op = result.op;
+	if (op == u"+"_q) {
+		result.answer = result.left + result.right;
+	} else if (op == u"-"_q) {
+		result.answer = result.left - result.right;
+	} else if (op == u"×"_q || op == u"x"_q || op == u"X"_q || op == u"*"_q) {
+		result.answer = result.left * result.right;
+	} else if ((op == u"÷"_q || op == u"/"_q) && result.right != 0
+		&& (result.left % result.right) == 0) {
+		result.answer = result.left / result.right;
+	} else {
+		return result;
+	}
+	for (const auto &button : buttons) {
+		if (!button.callback || button.data.isEmpty()) {
+			continue;
+		}
+		const auto value = ButtonNumber(button.text);
+		if (value && *value == result.answer) {
+			result.button = button;
+			result.solved = true;
+			break;
+		}
+	}
+	return result;
 }
 
 } // namespace Ayu::SearchCollect

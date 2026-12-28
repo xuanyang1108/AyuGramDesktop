@@ -44,6 +44,10 @@ struct NotifySettings {
 	bool enabled = false;
 	QString target;
 	QString botToken;
+	QString botName;
+	QString botUsername;
+	QString botAvatarPath;
+	qint64 botId = 0;
 	bool onFailover = true;
 	bool onExhausted = true;
 	bool onFinished = true;

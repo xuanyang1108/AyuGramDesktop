@@ -534,7 +534,12 @@ void AccountJob::publish() {
 		const auto finished = ranges::contains(
 			_finishedBots,
 			_bots[i].username);
-		if (!_running && _progress.completed) {
+		if (ranges::contains(_captchaSkippedBots, _bots[i].username)
+			&& !ranges::contains(_finishedBots, _bots[i].username)
+			&& !(_running && i == _botIndex)) {
+			status.state = u"⚠️"_q;
+			status.detail = u"跳验证"_q;
+		} else if (!_running && _progress.completed) {
 			auto groups = 0;
 			auto channels = 0;
 			countRunItems(_bots[i].username, QString(), groups, channels);
@@ -568,7 +573,7 @@ void AccountJob::publish() {
 			status.state = _paused ? u"已暂停"_q : u"进行中"_q;
 			status.detail = _progress.keyword;
 		} else {
-			status.state = u"待加入"_q;
+			status.state = u"待采集"_q;
 		}
 		_progress.bots.push_back(std::move(status));
 	}
@@ -1064,6 +1069,15 @@ void AccountJob::enter(Phase phase) {
 	case Phase::WaitPage:
 		arm(kReplyWait, [=] {
 			if ((phase == Phase::WaitReply) && !searchReplyReady()) {
+				if (_bind && _resultId) {
+					if (const auto item = _bind->session->data().message(
+							FullMsgId(_peerId, _resultId))) {
+						if (SolveCaptcha(item).captcha) {
+							skipCaptcha();
+							return;
+						}
+					}
+				}
 				log(u"等待机器人回复超时，换下一个机器人"_q);
 				finishBotKeyword();
 				return;
@@ -1146,8 +1160,9 @@ void AccountJob::onMessage(not_null<HistoryItem*> item) {
 			return;
 		}
 		const auto text = item->originalText().text;
-		if (text.contains(u"人机验证"_q)
-			|| text.contains(u"请点击下方按钮"_q)) {
+		if (SolveCaptcha(item).captcha) {
+			_resultId = item->id;
+			handleCaptcha(item);
 			return;
 		}
 		const auto buttons = ReadButtons(item);
@@ -1183,6 +1198,8 @@ void AccountJob::resolveBot() {
 		return;
 	}
 	const auto username = CleanUsername(_bots[_botIndex].username);
+	_captchaTries = 0;
+	_captchaPending = false;
 	_progress.headline = u"@%1 准备搜索"_q.arg(username);
 	log(u"解析 @%1"_q.arg(username));
 	publish();
@@ -1806,8 +1823,89 @@ void AccountJob::advanceCategory() {
 	resetHomeNav();
 }
 
-void AccountJob::finishBotKeyword() {
-	noteBotKeywordDone();
+void AccountJob::skipCaptcha() {
+	if (_botIndex >= 0 && _botIndex < int(_bots.size())) {
+		const auto username = _bots[_botIndex].username;
+		if (!ranges::contains(_captchaSkippedBots, username)) {
+			_captchaSkippedBots.push_back(username);
+		}
+		log(u"@%1 跳验证"_q.arg(username));
+	}
+	_captchaPending = false;
+	finishBotKeyword(false);
+}
+
+void AccountJob::afterCaptchaClick() {
+	_captchaPending = false;
+	if (!_running || _paused) {
+		return;
+	}
+	if (_bind && _peerId) {
+		if (const auto item = _bind->session->data().message(
+				FullMsgId(_peerId, _resultId))) {
+			if (searchReplyReady() && !SolveCaptcha(item).captcha) {
+				_quiet.callOnce(kSettle);
+				return;
+			}
+		}
+		const auto history = _bind->session->data().history(
+			_bind->session->data().peer(_peerId));
+		if (const auto last = history->lastMessage()) {
+			if (last->id != _resultId && !SolveCaptcha(last).captcha) {
+				const auto buttons = ReadButtons(last);
+				if (!FindCategoryButtons(buttons).empty()
+					|| FindNextButton(buttons, _page, last->originalText().text)
+					|| MessageHasResultLinks(last)) {
+					_resultId = last->id;
+					_lockedResult = true;
+					_quiet.callOnce(kSettle);
+					return;
+				}
+			}
+		}
+	}
+	if (_captchaTries < 2) {
+		log(u"验证后未出现结果，重新发送关键词"_q);
+		enter(Phase::SendKeyword);
+		return;
+	}
+	skipCaptcha();
+}
+
+void AccountJob::handleCaptcha(not_null<HistoryItem*> item) {
+	if (_captchaPending) {
+		return;
+	}
+	const auto solved = SolveCaptcha(item);
+	if (!solved.solved || _captchaTries >= 2 || !_bind) {
+		skipCaptcha();
+		return;
+	}
+	++_captchaTries;
+	_captchaPending = true;
+	log(u"自动通过算术验证（%1 %2 %3 = %4）"_q
+		.arg(solved.left)
+		.arg(solved.op)
+		.arg(solved.right)
+		.arg(solved.answer));
+	_requestId = _bind->api.request(MTPmessages_GetBotCallbackAnswer(
+		MTP_flags(MTPmessages_GetBotCallbackAnswer::Flag::f_data),
+		item->history()->peer->input(),
+		MTP_int(item->id),
+		MTP_bytes(solved.button.data),
+		MTP_inputCheckPasswordEmpty()
+	)).done([=](const MTPmessages_BotCallbackAnswer &) {
+		_requestId = 0;
+	}).fail([=](const MTP::Error &) {
+		_requestId = 0;
+	}).send();
+	arm(crl::time(2500), [=] { afterCaptchaClick(); });
+}
+
+void AccountJob::finishBotKeyword(bool counted) {
+	if (counted) {
+		noteBotKeywordDone();
+	}
 	dropPeer();
 	_categoryIndex = 0;
 	resetHomeNav();
@@ -1831,6 +1929,7 @@ void AccountJob::finishBotKeyword() {
 		enter(Phase::Finished);
 		return;
 	}
+	_captchaSkippedBots.clear();
 	log(u"关键词「%1」已完成，开始下一个关键词"_q.arg(
 		_keywords[_keywordIndex - 1]));
 	const auto seconds = randomDelay(
@@ -2306,6 +2405,7 @@ void AccountJob::start(
 	_countRunId = _nextRunId;
 	_searchStageLogged = false;
 	_finishedBots.clear();
+	_captchaSkippedBots.clear();
 	_progress.completed = false;
 	persist();
 	_botIndex = 0;
@@ -2760,6 +2860,23 @@ void Service::stop() {
 
 void Service::sendTest(Fn<void(bool ok, const QString &detail)> done) {
 	selectedJob().sendTest(std::move(done));
+}
+
+void Service::bindNotifyBot(Fn<void(bool ok, const QString &detail)> done) {
+	const auto token = _settings.notify.botToken.trimmed();
+	BindNotifyBot(token, [=](BoundNotifyBot bot) {
+		if (!bot.ok) {
+			done(false, bot.error.isEmpty() ? u"Token 无效"_q : bot.error);
+			noteJobUpdate();
+			return;
+		}
+		_settings.notify.botId = bot.id;
+		_settings.notify.botName = bot.name;
+		_settings.notify.botUsername = bot.username;
+		_settings.notify.botAvatarPath = bot.avatarPath;
+		saveSettings();
+		done(true, bot.name);
+	});
 }
 
 Main::Account *Service::accountFor(uint64 userId) const {

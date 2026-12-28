@@ -163,6 +163,13 @@ Settings LoadSettings() {
 			notify.value("target", std::string()));
 		result.notify.botToken = QString::fromStdString(
 			notify.value("botToken", std::string()));
+		result.notify.botName = QString::fromStdString(
+			notify.value("botName", std::string()));
+		result.notify.botUsername = QString::fromStdString(
+			notify.value("botUsername", std::string()));
+		result.notify.botAvatarPath = QString::fromStdString(
+			notify.value("botAvatarPath", std::string()));
+		result.notify.botId = notify.value("botId", qint64(0));
 		result.notify.onFailover = notify.value("onFailover", true);
 		result.notify.onExhausted = notify.value("onExhausted", true);
 		result.notify.onFinished = notify.value("onFinished", true);
@@ -227,6 +234,10 @@ void SaveSettings(const Settings &settings) {
 			{ "enabled", settings.notify.enabled },
 			{ "target", settings.notify.target.toStdString() },
 			{ "botToken", settings.notify.botToken.toStdString() },
+			{ "botName", settings.notify.botName.toStdString() },
+			{ "botUsername", settings.notify.botUsername.toStdString() },
+			{ "botAvatarPath", settings.notify.botAvatarPath.toStdString() },
+			{ "botId", settings.notify.botId },
 			{ "onFailover", settings.notify.onFailover },
 			{ "onExhausted", settings.notify.onExhausted },
 			{ "onFinished", settings.notify.onFinished },

@@ -13,6 +13,8 @@
 #include "core/file_utilities.h"
 #include "data/data_user.h"
 #include "ui/layers/layer_widget.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "ui/painter.h"
 #include "window/section_memento.h"
@@ -28,6 +30,9 @@
 #include <optional>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
+#include <QtGui/QPixmap>
 #include <QtGui/QTextCursor>
 #include <QtGui/QWheelEvent>
 #include <QtWidgets/QFileDialog>
@@ -178,6 +183,7 @@ QSpinBox *MakeSpin(QWidget *parent, int value) {
 QScrollArea *MakeScroll(QWidget *parent) {
 	const auto scroll = new QScrollArea(parent);
 	scroll->setWidgetResizable(true);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	scroll->setFrameShape(QFrame::NoFrame);
 	scroll->setStyleSheet(u"QScrollArea { background: #e6eee8; border: none; }"_q);
 	return scroll;
@@ -229,6 +235,8 @@ private:
 	void refillAccounts();
 	void refillBotChecks();
 	void refillAccountStrip();
+	void refreshNotifyCard(bool fetch);
+	void paintNotifyAvatar(const QString &path, const QString &name);
 	[[nodiscard]] std::vector<CollectionRecord> filteredRecords() const;
 	void exportRows(const std::vector<ResultRow> &rows, bool asXlsx, const QString &keyword);
 	void showRecordMenu(const QPoint &pos);
@@ -258,7 +266,16 @@ private:
 	QLabel *_exportHint = nullptr;
 	QProgressBar *_bar = nullptr;
 	QPlainTextEdit *_log = nullptr;
-	QLabel *_botStates = nullptr;
+	QWidget *_botStates = nullptr;
+	QVBoxLayout *_botStatesLayout = nullptr;
+	QString _botStatesStamp;
+	QLineEdit *_notifyToken = nullptr;
+	QWidget *_notifyCard = nullptr;
+	QLabel *_notifyAvatar = nullptr;
+	QLabel *_notifyName = nullptr;
+	QLabel *_notifyUser = nullptr;
+	QLabel *_notifyBadge = nullptr;
+	QLabel *_notifyEmpty = nullptr;
 	QTableWidget *_table = nullptr;
 	QLineEdit *_filterText = nullptr;
 	QLabel *_pageLabel = nullptr;
@@ -324,6 +341,16 @@ Panel::Panel(
 			RebindPanel(next);
 		}
 	}, lifetime());
+	Core::App().domain().activeChanges(
+	) | rpl::on_next([=](not_null<Main::Account*> account) {
+		if (account->sessionExists()) {
+			Service::Instance().selectAccount(
+				account->session().userId().bare);
+			_accountStripStamp.clear();
+			_tableStamp = -1;
+			refresh();
+		}
+	}, lifetime());
 	build();
 	ShownPanel = this;
 	Service::Instance().updates(
@@ -379,6 +406,7 @@ void Panel::showTab(int tab) {
 	}
 	if (_tab == 3) {
 		refillAccounts();
+		refreshNotifyCard(!Service::Instance().settings().notify.botToken.trimmed().isEmpty());
 	}
 }
 
@@ -615,8 +643,10 @@ QWidget *Panel::buildProgress() {
 	const auto bots = MakeCard(host);
 	const auto botsLayout = new QVBoxLayout(bots);
 	botsLayout->addWidget(new QLabel(u"各机器人状态"_q, bots));
-	_botStates = new QLabel(bots);
-	_botStates->setWordWrap(true);
+	_botStates = new QWidget(bots);
+	_botStatesLayout = new QVBoxLayout(_botStates);
+	_botStatesLayout->setContentsMargins(0, 0, 0, 0);
+	_botStatesLayout->setSpacing(4);
 	botsLayout->addWidget(_botStates);
 	layout->addWidget(bots);
 
@@ -927,11 +957,12 @@ void Panel::refillAccounts() {
 		if (!row.username.isEmpty()) {
 			caption += u" @"_q + row.username;
 		}
-		if (!row.phone.isEmpty()) {
-			caption += u" · "_q + row.phone;
-		}
 		caption += u" · "_q + QString::number(row.userId);
-		layout->addWidget(new QLabel(caption, line), 1);
+		const auto name = new QLabel(caption, line);
+		name->setMinimumWidth(0);
+		name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+		name->setToolTip(caption);
+		layout->addWidget(name, 1);
 		const auto badge = new QLabel(BadgeLabel(row.badge), line);
 		badge->setObjectName(BadgeName(row.badge));
 		layout->addWidget(badge);
@@ -951,14 +982,18 @@ void Panel::refillAccounts() {
 				QTimer::singleShot(0, this, [=] { refillAccounts(); });
 			});
 			layout->addWidget(backup);
-			const auto up = new QPushButton(u"上移"_q, line);
+			const auto up = new QPushButton(u"↑"_q, line);
 			up->setObjectName(u"ghost"_q);
+			up->setFixedWidth(26);
+			up->setStyleSheet(u"padding: 2px;"_q);
 			up->connect(up, &QPushButton::clicked, this, [=](bool) {
 				Service::Instance().moveBackup(row.userId, -1);
 				QTimer::singleShot(0, this, [=] { refillAccounts(); });
 			});
-			const auto down = new QPushButton(u"下移"_q, line);
+			const auto down = new QPushButton(u"↓"_q, line);
 			down->setObjectName(u"ghost"_q);
+			down->setFixedWidth(26);
+			down->setStyleSheet(u"padding: 2px;"_q);
 			down->connect(down, &QPushButton::clicked, this, [=](bool) {
 				Service::Instance().moveBackup(row.userId, 1);
 				QTimer::singleShot(0, this, [=] { refillAccounts(); });
@@ -1136,17 +1171,54 @@ QWidget *Panel::buildSettings() {
 		Service::Instance().saveSettings();
 	});
 	notifyLayout->addWidget(target);
-	const auto token = new QLineEdit(settings.notify.botToken, notify);
-	token->setEchoMode(QLineEdit::Password);
-	token->setPlaceholderText(u"可选 Bot Token。留空则用健康账号直接发送"_q);
-	token->connect(token, &QLineEdit::editingFinished, this, [=] {
-		Service::Instance().settings().notify.botToken = token->text().trimmed();
+	const auto tokenRow = new QHBoxLayout();
+	_notifyToken = new QLineEdit(settings.notify.botToken, notify);
+	_notifyToken->setEchoMode(QLineEdit::Password);
+	_notifyToken->setPlaceholderText(u"可选 Bot Token。留空则用健康账号直接发送"_q);
+	_notifyToken->setMinimumWidth(0);
+	_notifyToken->connect(_notifyToken, &QLineEdit::editingFinished, this, [=] {
+		Service::Instance().settings().notify.botToken = _notifyToken->text().trimmed();
 		Service::Instance().saveSettings();
 	});
-	notifyLayout->addWidget(token);
+	const auto bind = new QPushButton(u"绑定"_q, notify);
+	bind->setObjectName(u"primary"_q);
+	bind->setFixedWidth(64);
+	bind->connect(bind, &QPushButton::clicked, this, [=](bool) {
+		Service::Instance().settings().notify.botToken = _notifyToken->text().trimmed();
+		Service::Instance().saveSettings();
+		refreshNotifyCard(true);
+	});
+	tokenRow->addWidget(_notifyToken, 1);
+	tokenRow->addWidget(bind);
+	notifyLayout->addLayout(tokenRow);
 	notifyLayout->addWidget(MakeHint(
 		notify,
 		u"Token 只写在本机 tdata 配置里。填写后，即使工作号和备用号都不可用，通知仍可通过 Bot API 发出。"_q));
+	_notifyEmpty = new QLabel(u"未绑定通知机器人"_q, notify);
+	_notifyEmpty->setObjectName(u"muted"_q);
+	notifyLayout->addWidget(_notifyEmpty);
+	_notifyCard = new QWidget(notify);
+	_notifyCard->setObjectName(u"notifyCard"_q);
+	_notifyCard->setStyleSheet(
+		u"QWidget#notifyCard { background: #F4F9F6; border: 1px solid #D2E3D9; border-radius: 8px; }"_q);
+	const auto cardRow = new QHBoxLayout(_notifyCard);
+	cardRow->setContentsMargins(8, 8, 8, 8);
+	_notifyAvatar = new QLabel(_notifyCard);
+	_notifyAvatar->setFixedSize(28, 28);
+	_notifyAvatar->setAlignment(Qt::AlignCenter);
+	const auto names = new QVBoxLayout();
+	_notifyName = new QLabel(_notifyCard);
+	_notifyName->setStyleSheet(u"font-weight: 600; border: none; background: transparent;"_q);
+	_notifyUser = new QLabel(_notifyCard);
+	_notifyUser->setObjectName(u"muted"_q);
+	names->addWidget(_notifyName);
+	names->addWidget(_notifyUser);
+	_notifyBadge = new QLabel(_notifyCard);
+	cardRow->addWidget(_notifyAvatar);
+	cardRow->addLayout(names, 1);
+	cardRow->addWidget(_notifyBadge);
+	notifyLayout->addWidget(_notifyCard);
+	refreshNotifyCard(!settings.notify.botToken.trimmed().isEmpty());
 	const auto toggles = new QVBoxLayout();
 	const auto addToggle = [&](const QString &text, bool *field) {
 		const auto box = new QCheckBox(text, notify);
@@ -1199,10 +1271,12 @@ QWidget *Panel::buildSettings() {
 			const auto row = new QHBoxLayout(line);
 			row->setContentsMargins(0, 0, 0, 0);
 			const auto name = new QLineEdit(list[i].title, line);
+			name->setMinimumWidth(0);
 			const auto shown = list[i].startParam.isEmpty()
 				? list[i].username
 				: (list[i].username + u"  ?start="_q + list[i].startParam);
 			const auto user = new QLineEdit(shown, line);
+			user->setMinimumWidth(0);
 			user->setPlaceholderText(u"用户名或 t.me 链接"_q);
 			user->setToolTip(list[i].startParam.isEmpty()
 				? QString()
@@ -1254,6 +1328,7 @@ QWidget *Panel::buildSettings() {
 	addUser->setPlaceholderText(
 		u"添加 @username 或 t.me/... 链接（支持 ?start=）"_q);
 	addUser->setFixedHeight(64);
+	addUser->setMinimumWidth(0);
 	const auto add = new QPushButton(u"添加"_q, bots);
 	add->setObjectName(u"primary"_q);
 	add->connect(add, &QPushButton::clicked, this, [=](bool) {
@@ -1406,6 +1481,78 @@ void Panel::refillAccountStrip() {
 	_accountStripLayout->addStretch(1);
 }
 
+void Panel::paintNotifyAvatar(const QString &path, const QString &name) {
+	if (!_notifyAvatar) {
+		return;
+	}
+	auto pixmap = QPixmap(28, 28);
+	pixmap.fill(Qt::transparent);
+	QPainter p(&pixmap);
+	p.setRenderHint(QPainter::Antialiasing);
+	QPainterPath clip;
+	clip.addEllipse(0, 0, 28, 28);
+	p.setClipPath(clip);
+	const auto image = QPixmap(path);
+	if (!path.isEmpty() && !image.isNull()) {
+		p.drawPixmap(0, 0, 28, 28, image);
+	} else {
+		p.fillPath(clip, QColor(0x27, 0x72, 0x4C));
+		p.setPen(Qt::white);
+		p.drawText(QRect(0, 0, 28, 28), Qt::AlignCenter, name.left(1));
+	}
+	_notifyAvatar->setPixmap(pixmap);
+}
+
+void Panel::refreshNotifyCard(bool fetch) {
+	if (!_notifyCard || !_notifyEmpty) {
+		return;
+	}
+	const auto &notify = Service::Instance().settings().notify;
+	const auto token = notify.botToken.trimmed();
+	if (token.isEmpty()) {
+		_notifyCard->hide();
+		_notifyEmpty->setText(u"未绑定通知机器人"_q);
+		_notifyEmpty->show();
+		return;
+	}
+	if (!notify.botName.isEmpty() || !notify.botUsername.isEmpty()) {
+		_notifyEmpty->hide();
+		_notifyCard->show();
+		_notifyName->setText(notify.botName.isEmpty()
+			? notify.botUsername
+			: notify.botName);
+		_notifyUser->setText(notify.botUsername.isEmpty()
+			? QString()
+			: (u"@"_q + notify.botUsername));
+		_notifyBadge->setText(u"● 已绑定"_q);
+		_notifyBadge->setStyleSheet(
+			u"background: #E1F3E8; color: #1A6B41; border-radius: 8px; padding: 2px 8px;"_q);
+		paintNotifyAvatar(notify.botAvatarPath, _notifyName->text());
+	}
+	if (!fetch) {
+		return;
+	}
+	_notifyEmpty->hide();
+	_notifyCard->show();
+	_notifyBadge->setText(u"绑定中"_q);
+	Service::Instance().bindNotifyBot(crl::guard(this, [=](
+			bool ok,
+			const QString &detail) {
+		if (!ok) {
+			_notifyEmpty->hide();
+			_notifyCard->show();
+			_notifyName->setText(u"通知机器人"_q);
+			_notifyUser->setText(detail);
+			_notifyBadge->setText(u"Token 无效"_q);
+			_notifyBadge->setStyleSheet(
+				u"background: #fde8e6; color: #b42318; border-radius: 8px; padding: 2px 8px;"_q);
+			paintNotifyAvatar(QString(), u"!"_q);
+			return;
+		}
+		refreshNotifyCard(false);
+	}));
+}
+
 void Panel::refresh() {
 	refillAccountStrip();
 	if (_accountChip) {
@@ -1507,20 +1654,45 @@ void Panel::refresh() {
 		_log->moveCursor(QTextCursor::End);
 	}
 	refillBotChecks();
-	if (_botStates) {
-		auto lines = QStringList();
+	if (_botStatesLayout) {
+		auto stamp = QString();
 		for (const auto &bot : progress.bots) {
-			auto line = (bot.state == u"✅"_q)
-				? (u"✅ @"_q + bot.username)
-				: (bot.state + u" @"_q + bot.username);
-			if (!bot.detail.isEmpty()) {
-				line += u" · "_q + bot.detail;
-			}
-			lines.push_back(line);
+			stamp += bot.state + bot.username + bot.detail;
 		}
-		_botStates->setText(lines.isEmpty()
-			? u"还没有开始"_q
-			: lines.join(u'\n'));
+		if (stamp != _botStatesStamp) {
+			_botStatesStamp = stamp;
+			while (auto *item = _botStatesLayout->takeAt(0)) {
+				if (auto *widget = item->widget()) {
+					widget->deleteLater();
+				}
+				delete item;
+			}
+			if (progress.bots.empty()) {
+				_botStatesLayout->addWidget(new QLabel(u"还没有开始"_q, _botStates));
+			}
+			for (const auto &bot : progress.bots) {
+				auto text = (bot.state == u"✅"_q || bot.state == u"⚠️"_q)
+					? (bot.state + u" @"_q + bot.username)
+					: (bot.state + u" @"_q + bot.username);
+				if (!bot.detail.isEmpty()) {
+					text += u" · "_q + bot.detail;
+				}
+				const auto row = new QLabel(text, _botStates);
+				row->setWordWrap(true);
+				if (bot.state == u"⚠️"_q) {
+					row->setStyleSheet(
+						u"background: #FFF6E8; color: #B45309; border-radius: 6px; padding: 4px 6px;"_q);
+				} else if (bot.state == u"进行中"_q || bot.state == u"已暂停"_q) {
+					row->setStyleSheet(
+						u"background: #ECF8F2; color: #166534; border-radius: 6px; padding: 4px 6px;"_q);
+				} else if (bot.state == u"✅"_q) {
+					row->setStyleSheet(u"color: #166534; padding: 2px 0;"_q);
+				} else {
+					row->setStyleSheet(u"color: #6d7f74; padding: 2px 0;"_q);
+				}
+				_botStatesLayout->addWidget(row);
+			}
+		}
 	}
 	auto stamp = int(Service::Instance().records().size())
 		+ int(Service::Instance().results().size());

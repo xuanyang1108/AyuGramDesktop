@@ -62,4 +62,15 @@ struct CategoryHit {
 	const std::vector<MarkupButton> &buttons);
 [[nodiscard]] bool MessageHasResultLinks(not_null<HistoryItem*> item);
 
+struct CaptchaSolve {
+	bool captcha = false;
+	bool solved = false;
+	int left = 0;
+	int right = 0;
+	QString op;
+	int answer = 0;
+	MarkupButton button;
+};
+[[nodiscard]] CaptchaSolve SolveCaptcha(not_null<HistoryItem*> item);
+
 } // namespace Ayu::SearchCollect
