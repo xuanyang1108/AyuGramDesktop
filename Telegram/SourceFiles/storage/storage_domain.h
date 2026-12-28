@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include <QtCore/QByteArray>
+
 namespace MTP {
 class Config;
 class AuthKey;
@@ -35,6 +37,10 @@ public:
 	void startAdded(
 		not_null<Main::Account*> account,
 		std::unique_ptr<MTP::Config> config);
+	void startAddedAuthorized(
+		not_null<Main::Account*> account,
+		std::unique_ptr<MTP::Config> config,
+		const QByteArray &authorization);
 	void writeAccounts();
 	void startFromScratch();
 

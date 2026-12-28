@@ -70,6 +70,17 @@ void Domain::startAdded(
 	account->start(std::move(config));
 }
 
+void Domain::startAddedAuthorized(
+		not_null<Main::Account*> account,
+		std::unique_ptr<MTP::Config> config,
+		const QByteArray &authorization) {
+	Expects(_localKey != nullptr);
+
+	account->prepareToStartAdded(_localKey);
+	account->setMtpAuthorization(authorization);
+	account->start(std::move(config));
+}
+
 void Domain::startWithSingleAccount(
 		const QByteArray &passcode,
 		std::unique_ptr<Main::Account> account) {

@@ -90,6 +90,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_info.h"
 #include "ayu/features/account_cleaner/cleaner_config.h"
 #include "ayu/features/account_cleaner/cleaner_layout.h"
+#include "ayu/features/account_import/account_import.h"
 
 
 namespace Window {
@@ -113,9 +114,7 @@ constexpr auto kPlayStatusLimit = 12;
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
-	return tr::ayu_AyuPreferences() | rpl::map([](const QString& text) {
-		return tr::link(text);
-	});
+	return rpl::single(tr::link(Ayu::AccountCleaner::Zh("导入文件")));
 }
 
 } // namespace
@@ -672,7 +671,7 @@ void MainMenu::setupAccountsToggle() {
 
 void MainMenu::setupSetEmojiStatus() {
 	_setEmojiStatus->overrideLinkClickHandler([=] {
-		_controller->showSettings(Settings::AyuMain::Id());
+		Ayu::AccountImport::ShowImportDialog(this);
 	});
 }
 

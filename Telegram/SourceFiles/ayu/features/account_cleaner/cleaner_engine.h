@@ -5,6 +5,7 @@
 #include "mtproto/sender.h"
 #include "base/flat_set.h"
 #include "base/timer.h"
+#include "data/data_chat_filters.h"
 #include "data/data_types.h"
 
 #include <rpl/event_stream.h>
@@ -90,7 +91,7 @@ private:
 
 	struct FolderJob {
 		QString name;
-		std::vector<not_null<PeerData*>> peers;
+		Data::ChatFilter::Flags flags;
 	};
 
 	void snapshotRun();
@@ -103,7 +104,16 @@ private:
 	[[nodiscard]] ProtectReason protectReason(not_null<PeerData*> peer) const;
 	[[nodiscard]] bool followListProtects(not_null<PeerData*> peer) const;
 	void runCleanupNext();
-	void cleanupPeer(not_null<PeerData*> peer, Fn<void()> done);
+	void cleanupPeer(not_null<PeerData*> peer, Fn<void(bool)> done);
+	void removeDialogNow(not_null<PeerData*> peer);
+	void deleteHistoryFully(
+		not_null<PeerData*> peer,
+		int attempt,
+		Fn<void(bool, QString)> done);
+	[[nodiscard]] bool stillProtected(not_null<PeerData*> peer) const;
+	[[nodiscard]] bool benignLeaveError(const QString &type) const;
+	[[nodiscard]] bool archiveEnabledFor(not_null<PeerData*> peer) const;
+	[[nodiscard]] bool followedPeer(not_null<PeerData*> peer) const;
 	void runFollowNext();
 	void followTarget(const ParsedTarget &target, Fn<void(PeerData*)> done);
 	void resolveUsername(
@@ -148,6 +158,7 @@ private:
 	int _folderIndex = 0;
 	int _botIndex = 0;
 	int _cleaned = 0;
+	int _cleanFailed = 0;
 	int _followed = 0;
 	int _followFailed = 0;
 	crl::time _botSentAt = 0;

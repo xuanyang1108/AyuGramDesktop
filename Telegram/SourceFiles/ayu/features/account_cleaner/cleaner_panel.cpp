@@ -5,38 +5,89 @@
 #include "ayu/features/account_cleaner/cleaner_layout.h"
 #include "ayu/features/account_cleaner/cleaner_parse.h"
 #include "ayu/features/account_cleaner/cleaner_registry.h"
-#include "data/data_user.h"
 #include "core/application.h"
+#include "data/data_user.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
-#include "styles/style_ayu_styles.h"
-#include "styles/style_boxes.h"
-#include "styles/style_widgets.h"
-#include "ui/painter.h"
-#include "ui/ui_utility.h"
-#include "ui/widgets/buttons.h"
-#include "ui/widgets/checkbox.h"
-#include "ui/widgets/fields/input_field.h"
-#include "ui/widgets/labels.h"
-#include "ui/widgets/scroll_area.h"
-#include "ui/wrap/vertical_layout.h"
 
+#include <QtCore/QSignalBlocker>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
+#include <QtWidgets/QAbstractSpinBox>
+#include <QtWidgets/QCheckBox>
+#include <QtWidgets/QFrame>
+#include <QtWidgets/QHBoxLayout>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QPlainTextEdit>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QScrollArea>
+#include <QtWidgets/QSpinBox>
+#include <QtWidgets/QStyle>
+#include <QtWidgets/QVBoxLayout>
+#include <QtWidgets/QWheelEvent>
 
 namespace Ayu::AccountCleaner {
 namespace {
 
+[[nodiscard]] QString PanelStyle() {
+	return QString::fromUtf8(
+		"QWidget#cleanerRoot { background: #e6eee8; color: #1c3328; }"
+		"QFrame#card { background: #ffffff; border: 1px solid #d6e0da; border-radius: 12px; }"
+		"QLabel#title { font-size: 16px; font-weight: 600; color: #1c3328; }"
+		"QLabel#muted, QLabel#hint { color: #6d7f74; }"
+		"QLabel#hint { font-size: 11px; }"
+		"QLabel#section { font-size: 13px; font-weight: 600; color: #1c3328; }"
+		"QPushButton#tab { background: #ffffff; border: 1px solid #d6e0da; border-radius: 8px; padding: 6px 8px; color: #1c3328; }"
+		"QPushButton#tab:checked { background: #2e7d5a; color: white; border-color: #2e7d5a; }"
+		"QPushButton#primary { background: #2e7d5a; color: white; border: none; border-radius: 8px; padding: 8px 12px; font-weight: 600; }"
+		"QPushButton#stop { background: #b42318; color: white; border: none; border-radius: 8px; padding: 8px 12px; font-weight: 600; }"
+		"QPushButton#ghost { background: #ffffff; color: #2e7d5a; border: 1px solid #d6e0da; border-radius: 8px; padding: 8px 12px; }"
+		"QPushButton#close { background: #ffffff; color: #1c3328; border: 1px solid #d6e0da; border-radius: 8px; padding: 4px 10px; }"
+		"QPlainTextEdit, QLineEdit, QSpinBox { background: white; border: 1px solid #d6e0da; border-radius: 8px; padding: 4px; color: #1c3328; }"
+		"QCheckBox { color: #1c3328; spacing: 6px; }"
+		"QScrollArea { background: #e6eee8; border: none; }"
+		"QLabel#chipAll { background: #eef2f0; color: #6d7f74; border-radius: 8px; padding: 2px 6px; }"
+		"QLabel#chipOk { background: #e7f3ec; color: #2e7d5a; border-radius: 8px; padding: 2px 6px; }"
+		"QLabel#chipBad { background: #fde8e6; color: #b42318; border-radius: 8px; padding: 2px 6px; }"
+		"QLabel#pill { background: #e7f3ec; color: #2e7d5a; border-radius: 8px; padding: 2px 8px; }"
+		"QLabel#badgeGroup { background: #56c656; color: white; border-radius: 10px; min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px; }"
+		"QLabel#badgeChannel { background: #f28c38; color: white; border-radius: 10px; min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px; }"
+		"QLabel#badgeBot { background: #ee5a7b; color: white; border-radius: 10px; min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px; }");
+}
+
 [[nodiscard]] QString ProtectBadge(ProtectReason reason) {
 	switch (reason) {
-	case ProtectReason::Creator: return Zh("所有者·不删");
-	case ProtectReason::Official: return Zh("官方·保留");
+	case ProtectReason::Creator: return Zh("所有者·保护");
+	case ProtectReason::Official: return Zh("官方·保护");
 	case ProtectReason::FollowTarget: return Zh("目标名单");
-	case ProtectReason::Self: return Zh("自己·保留");
+	case ProtectReason::Self: return Zh("自己·保护");
 	case ProtectReason::None: break;
 	}
 	return QString();
+}
+
+class NoWheelSpinBox final : public QSpinBox {
+public:
+	explicit NoWheelSpinBox(QWidget *parent)
+	: QSpinBox(parent) {
+		setButtonSymbols(QAbstractSpinBox::NoButtons);
+		setFocusPolicy(Qt::StrongFocus);
+	}
+
+protected:
+	void wheelEvent(QWheelEvent *e) override {
+		e->ignore();
+	}
+
+};
+
+[[nodiscard]] QLabel *Hint(QWidget *parent, const QString &text) {
+	const auto label = new QLabel(text, parent);
+	label->setObjectName(u"hint"_q);
+	label->setWordWrap(true);
+	return label;
 }
 
 } // namespace
@@ -64,6 +115,7 @@ void Panel::setSession(not_null<Main::Session*> session) {
 	_session = session;
 	_engine = &Registry::Instance().engine(session);
 	bindEngine();
+	loadFieldsFromConfig();
 	refreshAccount();
 	refresh();
 }
@@ -71,272 +123,352 @@ void Panel::setSession(not_null<Main::Session*> session) {
 Panel::~Panel() = default;
 
 void Panel::paintEvent(QPaintEvent *e) {
-	auto p = QPainter(this);
-	p.fillRect(e->rect(), st::windowBg);
-	p.fillRect(0, 0, st::lineWidth, height(), st::shadowFg);
+	QWidget::paintEvent(e);
 }
 
 void Panel::resizeEvent(QResizeEvent *e) {
-	updateGeometry();
+	RpWidget::resizeEvent(e);
+}
+
+QFrame *Panel::makeCard(QWidget *parent) {
+	const auto card = new QFrame(parent);
+	card->setObjectName(u"card"_q);
+	const auto layout = new QVBoxLayout(card);
+	layout->setContentsMargins(10, 10, 10, 10);
+	layout->setSpacing(8);
+	return card;
+}
+
+QLabel *Panel::makeChip(QWidget *parent, const QString &text, const QString &kind) {
+	const auto chip = new QLabel(text, parent);
+	chip->setObjectName(kind);
+	chip->setAlignment(Qt::AlignCenter);
+	return chip;
 }
 
 void Panel::setup() {
-	resize(PanelWidth(), height());
+	setObjectName(u"cleanerRoot"_q);
+	setStyleSheet(PanelStyle());
+	setAttribute(Qt::WA_StyledBackground, true);
 
-	_header.create(this);
-	_tabs.create(this);
-	_scroll.create(this, st::defaultScrollArea);
-	_footer.create(this);
+	const auto root = new QVBoxLayout(this);
+	root->setContentsMargins(12, 10, 12, 10);
+	root->setSpacing(8);
 
-	const auto title = Ui::CreateChild<Ui::FlatLabel>(
-		_header.data(),
-		rpl::single(Zh("账号整理工具箱")),
-		st::accountCleanerTitle);
-	title->move(st::accountCleanerPad, st::accountCleanerPad);
+	const auto header = new QHBoxLayout();
+	header->setSpacing(8);
+	const auto titles = new QVBoxLayout();
+	titles->setSpacing(2);
+	_title = new QLabel(Zh("账号整理"), this);
+	_title->setObjectName(u"title"_q);
+	_account = new QLabel(this);
+	_account->setObjectName(u"muted"_q);
+	titles->addWidget(_title);
+	titles->addWidget(_account);
+	header->addLayout(titles, 1);
+	_runPill = makeChip(this, Zh("运行中 0/0"), u"pill"_q);
+	_stopAll = new QPushButton(Zh("全部停止"), this);
+	_stopAll->setObjectName(u"ghost"_q);
+	_stopAll->setCursor(Qt::PointingHandCursor);
+	_close = new QPushButton(u"×"_q, this);
+	_close->setObjectName(u"close"_q);
+	_close->setCursor(Qt::PointingHandCursor);
+	header->addWidget(_runPill, 0, Qt::AlignTop);
+	header->addWidget(_stopAll, 0, Qt::AlignTop);
+	header->addWidget(_close, 0, Qt::AlignTop);
+	root->addLayout(header);
 
-	const auto account = Ui::CreateChild<Ui::FlatLabel>(
-		_header.data(),
-		rpl::single(QString()),
-		st::accountCleanerMeta);
-	account->setObjectName(u"accountLabel"_q);
-	account->move(st::accountCleanerPad, st::accountCleanerPad + title->height() + 4);
+	const auto tabs = new QHBoxLayout();
+	tabs->setSpacing(8);
+	_tabCleanup = new QPushButton(Zh("账号整理"), this);
+	_tabBots = new QPushButton(Zh("机器人测活"), this);
+	for (const auto tab : { _tabCleanup, _tabBots }) {
+		tab->setObjectName(u"tab"_q);
+		tab->setCheckable(true);
+		tab->setCursor(Qt::PointingHandCursor);
+		tabs->addWidget(tab, 1);
+	}
+	root->addLayout(tabs);
 
-	const auto summary = Ui::CreateChild<Ui::FlatLabel>(
-		_header.data(),
-		rpl::single(QString()),
-		st::accountCleanerMeta);
-	summary->setObjectName(u"runSummary"_q);
-	summary->move(st::accountCleanerPad, st::accountCleanerPad + title->height() + 24);
+	const auto scroll = new QScrollArea(this);
+	scroll->setWidgetResizable(true);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	scroll->setFrameShape(QFrame::NoFrame);
+	const auto scrollBody = new QWidget(scroll);
+	scrollBody->setObjectName(u"cleanerRoot"_q);
+	const auto scrollLayout = new QVBoxLayout(scrollBody);
+	scrollLayout->setContentsMargins(0, 0, 0, 0);
+	scrollLayout->setSpacing(8);
 
-	const auto stopAll = Ui::CreateChild<Ui::RoundButton>(
-		_header.data(),
-		rpl::single(Zh("全部停止")),
-		st::accountCleanerGhostButton);
-	stopAll->setObjectName(u"btnStopAll"_q);
-	stopAll->setClickedCallback([] {
-		Registry::Instance().stopAll();
-	});
+	_cleanupPage = new QWidget(scrollBody);
+	const auto cleanupLayout = new QVBoxLayout(_cleanupPage);
+	cleanupLayout->setContentsMargins(0, 0, 0, 0);
+	cleanupLayout->setSpacing(8);
 
-	const auto close = Ui::CreateChild<Ui::RoundButton>(
-		_header.data(),
-		rpl::single(u"×"_q),
-		st::accountCleanerGhostButton);
-	close->setClickedCallback([] {
+	const auto scanCard = makeCard(_cleanupPage);
+	auto *scanLayout = qobject_cast<QVBoxLayout*>(scanCard->layout());
+	auto *scanTitle = new QLabel(Zh("清理无用群 / 频道 / 对话"), scanCard);
+	scanTitle->setObjectName(u"section"_q);
+	scanLayout->addWidget(scanTitle);
+	const auto stats = new QHBoxLayout();
+	_statAll = makeChip(scanCard, Zh("全部 0"), u"chipAll"_q);
+	_statPending = makeChip(scanCard, Zh("待清理 0"), u"chipOk"_q);
+	_statProtected = makeChip(scanCard, Zh("受保护 0"), u"chipOk"_q);
+	stats->addWidget(_statAll);
+	stats->addWidget(_statPending);
+	stats->addWidget(_statProtected);
+	stats->addStretch();
+	scanLayout->addLayout(stats);
+	scanLayout->addWidget(Hint(
+		scanCard,
+		Zh("所有者群/频道、官方通知 777000、收藏夹和目标名单不会删除。")));
+	const auto previewScroll = new QScrollArea(scanCard);
+	previewScroll->setWidgetResizable(true);
+	previewScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	previewScroll->setMinimumHeight(140);
+	previewScroll->setMaximumHeight(180);
+	const auto previewBody = new QWidget(previewScroll);
+	_cleanupList = new QVBoxLayout(previewBody);
+	_cleanupList->setContentsMargins(0, 0, 0, 0);
+	_cleanupList->setSpacing(4);
+	_cleanupList->addStretch();
+	previewScroll->setWidget(previewBody);
+	scanLayout->addWidget(previewScroll);
+	cleanupLayout->addWidget(scanCard);
+
+	const auto followCard = makeCard(_cleanupPage);
+	auto *followLayout = qobject_cast<QVBoxLayout*>(followCard->layout());
+	auto *followTitle = new QLabel(Zh("关注咱们的群、频道与机器人"), followCard);
+	followTitle->setObjectName(u"section"_q);
+	followLayout->addWidget(followTitle);
+	_follow = new QPlainTextEdit(followCard);
+	_follow->setPlaceholderText(Zh(
+		"每行一条：@用户名、公开链接、私密邀请链接，以及 ?start= 参数"));
+	_follow->setMinimumHeight(96);
+	followLayout->addWidget(_follow);
+	_parsed = makeChip(followCard, Zh("已识别：群 0 · 频道 0 · 机器人 0"), u"chipOk"_q);
+	followLayout->addWidget(_parsed, 0, Qt::AlignLeft);
+	cleanupLayout->addWidget(followCard);
+
+	const auto folderCard = makeCard(_cleanupPage);
+	auto *folderLayout = qobject_cast<QVBoxLayout*>(folderCard->layout());
+	auto *folderTitle = new QLabel(Zh("原生类型文件夹 + 归档"), folderCard);
+	folderTitle->setObjectName(u"section"_q);
+	folderLayout->addWidget(folderTitle);
+	folderLayout->addWidget(Hint(folderCard, Zh("按聊天类型自动包含")));
+
+	const auto addFolderRow = [&](
+			const QString &badgeName,
+			const QString &badgeText,
+			const QString &typeLabel,
+			QLineEdit *&field,
+			QCheckBox *&folderOn,
+			QCheckBox *&archiveOn,
+			const QString &placeholder) {
+		const auto row = new QHBoxLayout();
+		row->setSpacing(6);
+		const auto badge = new QLabel(badgeText, folderCard);
+		badge->setObjectName(badgeName);
+		badge->setAlignment(Qt::AlignCenter);
+		field = new QLineEdit(folderCard);
+		field->setPlaceholderText(placeholder);
+		const auto type = new QLabel(typeLabel, folderCard);
+		type->setObjectName(u"muted"_q);
+		folderOn = new QCheckBox(Zh("建文件夹"), folderCard);
+		archiveOn = new QCheckBox(Zh("归档"), folderCard);
+		folderOn->setChecked(true);
+		archiveOn->setChecked(true);
+		row->addWidget(badge);
+		row->addWidget(field, 1);
+		row->addWidget(type);
+		row->addWidget(folderOn);
+		row->addWidget(archiveOn);
+		folderLayout->addLayout(row);
+	};
+	addFolderRow(
+		u"badgeGroup"_q,
+		Zh("群"),
+		Zh("聊天类型：群组"),
+		_groupFolder,
+		_groupFolderOn,
+		_groupArchiveOn,
+		Zh("群组"));
+	addFolderRow(
+		u"badgeChannel"_q,
+		Zh("频"),
+		Zh("聊天类型：频道"),
+		_channelFolder,
+		_channelFolderOn,
+		_channelArchiveOn,
+		Zh("频道"));
+	addFolderRow(
+		u"badgeBot"_q,
+		Zh("机"),
+		Zh("聊天类型：机器人"),
+		_botFolder,
+		_botFolderOn,
+		_botArchiveOn,
+		Zh("机器人"));
+	folderLayout->addWidget(Hint(
+		folderCard,
+		Zh("按 Telegram 原生「聊天类型」建文件夹（不排除已归档），归档后主列表清爽、文件夹内仍完整显示")));
+	cleanupLayout->addWidget(folderCard);
+	cleanupLayout->addStretch();
+	scrollLayout->addWidget(_cleanupPage);
+
+	_botPage = new QWidget(scrollBody);
+	const auto botLayout = new QVBoxLayout(_botPage);
+	botLayout->setContentsMargins(0, 0, 0, 0);
+	botLayout->setSpacing(8);
+
+	const auto paramCard = makeCard(_botPage);
+	auto *paramLayout = qobject_cast<QVBoxLayout*>(paramCard->layout());
+	auto *paramTitle = new QLabel(Zh("测活参数"), paramCard);
+	paramTitle->setObjectName(u"section"_q);
+	paramLayout->addWidget(paramTitle);
+	_keyword = new QLineEdit(paramCard);
+	_keyword->setPlaceholderText(Zh("测试"));
+	paramLayout->addWidget(_keyword);
+	const auto numbers = new QHBoxLayout();
+	_timeout = new NoWheelSpinBox(paramCard);
+	_interval = new NoWheelSpinBox(paramCard);
+	_timeout->setRange(1, 120);
+	_interval->setRange(1, 60);
+	numbers->addWidget(new QLabel(Zh("超时(秒)"), paramCard));
+	numbers->addWidget(_timeout, 1);
+	numbers->addWidget(new QLabel(Zh("间隔(秒)"), paramCard));
+	numbers->addWidget(_interval, 1);
+	paramLayout->addLayout(numbers);
+	const auto scopes = new QHBoxLayout();
+	_scopeAll = new QPushButton(Zh("全部机器人"), paramCard);
+	_scopeTargets = new QPushButton(Zh("目标名单机器人"), paramCard);
+	_scopeFolder = new QPushButton(Zh("机器人文件夹"), paramCard);
+	for (const auto scope : { _scopeAll, _scopeTargets, _scopeFolder }) {
+		scope->setObjectName(u"tab"_q);
+		scope->setCheckable(true);
+		scope->setCursor(Qt::PointingHandCursor);
+		scopes->addWidget(scope, 1);
+	}
+	paramLayout->addLayout(scopes);
+	botLayout->addWidget(paramCard);
+
+	const auto resultCard = makeCard(_botPage);
+	auto *resultLayout = qobject_cast<QVBoxLayout*>(resultCard->layout());
+	auto *resultTitle = new QLabel(Zh("测活结果"), resultCard);
+	resultTitle->setObjectName(u"section"_q);
+	resultLayout->addWidget(resultTitle);
+	const auto botStats = new QHBoxLayout();
+	_botTested = makeChip(resultCard, Zh("已测 0"), u"chipAll"_q);
+	_botOnline = makeChip(resultCard, Zh("正常 0"), u"chipOk"_q);
+	_botFailed = makeChip(resultCard, Zh("无回复或异常 0"), u"chipBad"_q);
+	botStats->addWidget(_botTested);
+	botStats->addWidget(_botOnline);
+	botStats->addWidget(_botFailed);
+	botStats->addStretch();
+	resultLayout->addLayout(botStats);
+	const auto botScroll = new QScrollArea(resultCard);
+	botScroll->setWidgetResizable(true);
+	botScroll->setMinimumHeight(140);
+	botScroll->setMaximumHeight(220);
+	const auto botBody = new QWidget(botScroll);
+	_botList = new QVBoxLayout(botBody);
+	_botList->setContentsMargins(0, 0, 0, 0);
+	_botList->setSpacing(4);
+	_botList->addStretch();
+	botScroll->setWidget(botBody);
+	resultLayout->addWidget(botScroll);
+	botLayout->addWidget(resultCard);
+	botLayout->addStretch();
+	scrollLayout->addWidget(_botPage);
+	scrollLayout->addStretch();
+	scroll->setWidget(scrollBody);
+	root->addWidget(scroll, 1);
+
+	_status = new QLabel(Zh("就绪：可先扫描预览，再一键开始整理"), this);
+	_status->setObjectName(u"hint"_q);
+	_status->setWordWrap(true);
+	root->addWidget(_status);
+
+	const auto row1 = new QHBoxLayout();
+	_preview = new QPushButton(Zh("扫描预览"), this);
+	_copy = new QPushButton(Zh("复制异常名单"), this);
+	_start = new QPushButton(Zh("一键开始整理"), this);
+	_preview->setObjectName(u"ghost"_q);
+	_copy->setObjectName(u"ghost"_q);
+	_start->setObjectName(u"primary"_q);
+	row1->addWidget(_preview, 1);
+	row1->addWidget(_copy, 1);
+	row1->addWidget(_start, 1);
+	root->addLayout(row1);
+
+	_startAll = new QPushButton(Zh("全部账号一起整理"), this);
+	_startAll->setObjectName(u"ghost"_q);
+	root->addWidget(_startAll);
+
+	connect(_close, &QPushButton::clicked, this, [] {
 		SetPanelOpen(false);
 	});
-
-	const auto tabCleanup = Ui::CreateChild<Ui::RoundButton>(
-		_tabs.data(),
-		rpl::single(Zh("账号整理")),
-		st::accountCleanerTabActive);
-	const auto tabBots = Ui::CreateChild<Ui::RoundButton>(
-		_tabs.data(),
-		rpl::single(Zh("机器人测活")),
-		st::accountCleanerTab);
-	tabCleanup->setClickedCallback([=] { showTab(0); });
-	tabBots->setClickedCallback([=] { showTab(1); });
-
-	const auto inner = _scroll->setOwnedWidget(
-		object_ptr<Ui::RpWidget>(_scroll.data()));
-	_cleanupPage.create(inner);
-	_botPage.create(inner);
-	_cleanupPage->show();
-	_botPage->hide();
-
-	const auto &cfg = engine().config();
-
-	const auto scanTitle = Ui::CreateChild<Ui::FlatLabel>(
-		_cleanupPage.data(),
-		rpl::single(Zh("清理无用群 / 频道 / 对话")),
-		st::accountCleanerSection);
-	scanTitle->setObjectName(u"cleanerScanTitle"_q);
-
-	const auto stats = Ui::CreateChild<Ui::FlatLabel>(
-		_cleanupPage.data(),
-		rpl::single(Zh("全部对话 0    待清理 0    受保护跳过 0")),
-		st::accountCleanerMeta);
-	stats->setObjectName(u"cleanerStats"_q);
-
-	const auto list = Ui::CreateChild<Ui::VerticalLayout>(_cleanupPage.data());
-	list->setObjectName(u"cleanerList"_q);
-
-	const auto followTitle = Ui::CreateChild<Ui::FlatLabel>(
-		_cleanupPage.data(),
-		rpl::single(Zh("关注咱们的群、频道与机器人")),
-		st::accountCleanerSection);
-	followTitle->setObjectName(u"cleanerFollowTitle"_q);
-
-	const auto follow = Ui::CreateChild<Ui::InputField>(
-		_cleanupPage.data(),
-		st::accountCleanerMultiInput,
-		Ui::InputField::Mode::MultiLine,
-		rpl::single(Zh("每行一条：@用户名、公开链接、私密邀请链接，以及 ?start= 参数")));
-	follow->setObjectName(u"cleanerFollow"_q);
-	follow->setText(cfg.followTargets);
-
-	const auto hints = Ui::CreateChild<Ui::FlatLabel>(
-		_cleanupPage.data(),
-		rpl::single(QString()),
-		st::accountCleanerMeta);
-	hints->setObjectName(u"cleanerHints"_q);
-
-	const auto folderTitle = Ui::CreateChild<Ui::FlatLabel>(
-		_cleanupPage.data(),
-		rpl::single(Zh("按群、频道、机器人分文件夹")),
-		st::accountCleanerSection);
-	folderTitle->setObjectName(u"cleanerFolderTitle"_q);
-
-	const auto folderRow = Ui::CreateChild<Ui::RpWidget>(_cleanupPage.data());
-	folderRow->setObjectName(u"cleanerFolderRow"_q);
-	const auto groupFolder = Ui::CreateChild<Ui::InputField>(
-		folderRow,
-		st::defaultInputField,
-		Ui::InputField::Mode::SingleLine,
-		rpl::single(Zh("群")));
-	groupFolder->setObjectName(u"cleanerGroupFolder"_q);
-	groupFolder->setText(cfg.groupFolderName);
-	const auto channelFolder = Ui::CreateChild<Ui::InputField>(
-		folderRow,
-		st::defaultInputField,
-		Ui::InputField::Mode::SingleLine,
-		rpl::single(Zh("频道")));
-	channelFolder->setObjectName(u"cleanerChannelFolder"_q);
-	channelFolder->setText(cfg.channelFolderName);
-	const auto botFolder = Ui::CreateChild<Ui::InputField>(
-		folderRow,
-		st::defaultInputField,
-		Ui::InputField::Mode::SingleLine,
-		rpl::single(Zh("机器人")));
-	botFolder->setObjectName(u"cleanerBotFolder"_q);
-	botFolder->setText(cfg.botFolderName);
-
-	const auto autoFolder = Ui::CreateChild<Ui::Checkbox>(
-		_cleanupPage.data(),
-		Zh("按 群/频道/机器人 自动分 3 个文件夹"),
-		cfg.autoFolder,
-		st::defaultCheckbox);
-	autoFolder->setObjectName(u"cleanerAutoFolder"_q);
-
-	const auto autoArchive = Ui::CreateChild<Ui::Checkbox>(
-		_cleanupPage.data(),
-		Zh("关注后自动归档"),
-		cfg.autoArchive,
-		st::defaultCheckbox);
-	autoArchive->setObjectName(u"cleanerAutoArchive"_q);
-
-	follow->changes() | rpl::on_next([=] {
+	connect(_stopAll, &QPushButton::clicked, this, [] {
+		Registry::Instance().stopAll();
+	});
+	connect(_tabCleanup, &QPushButton::clicked, this, [=] { showTab(0); });
+	connect(_tabBots, &QPushButton::clicked, this, [=] { showTab(1); });
+	connect(_follow, &QPlainTextEdit::textChanged, this, [=] {
+		if (_loadingFields) {
+			return;
+		}
 		persistFromUi();
 		rebuildParseHints();
-	}, _lifetime);
-	groupFolder->changes() | rpl::on_next([=] { persistFromUi(); }, _lifetime);
-	channelFolder->changes() | rpl::on_next([=] { persistFromUi(); }, _lifetime);
-	botFolder->changes() | rpl::on_next([=] { persistFromUi(); }, _lifetime);
-	autoFolder->checkedChanges() | rpl::on_next([=](bool) {
-		persistFromUi();
-	}, _lifetime);
-	autoArchive->checkedChanges() | rpl::on_next([=](bool) {
-		persistFromUi();
-	}, _lifetime);
-
-	const auto scopeAll = Ui::CreateChild<Ui::RoundButton>(
-		_botPage.data(),
-		rpl::single(Zh("当前号全部机器人")),
-		st::accountCleanerTabActive);
-	const auto scopeTargets = Ui::CreateChild<Ui::RoundButton>(
-		_botPage.data(),
-		rpl::single(Zh("仅目标名单")),
-		st::accountCleanerTab);
-	const auto scopeFolder = Ui::CreateChild<Ui::RoundButton>(
-		_botPage.data(),
-		rpl::single(Zh("指定文件夹内")),
-		st::accountCleanerTab);
-	scopeAll->setObjectName(u"scopeAll"_q);
-	scopeTargets->setObjectName(u"scopeTargets"_q);
-	scopeFolder->setObjectName(u"scopeFolder"_q);
-	scopeAll->setClickedCallback([=] {
+	});
+	const auto persist = [=] {
+		if (!_loadingFields) {
+			persistFromUi();
+		}
+	};
+	connect(_groupFolder, &QLineEdit::textChanged, this, persist);
+	connect(_channelFolder, &QLineEdit::textChanged, this, persist);
+	connect(_botFolder, &QLineEdit::textChanged, this, persist);
+	connect(_keyword, &QLineEdit::textChanged, this, persist);
+	connect(_groupFolderOn, &QCheckBox::toggled, this, persist);
+	connect(_groupArchiveOn, &QCheckBox::toggled, this, persist);
+	connect(_channelFolderOn, &QCheckBox::toggled, this, persist);
+	connect(_channelArchiveOn, &QCheckBox::toggled, this, persist);
+	connect(_botFolderOn, &QCheckBox::toggled, this, persist);
+	connect(_botArchiveOn, &QCheckBox::toggled, this, persist);
+	connect(_timeout, qOverload<int>(&QSpinBox::valueChanged), this, persist);
+	connect(_interval, qOverload<int>(&QSpinBox::valueChanged), this, persist);
+	connect(_scopeAll, &QPushButton::clicked, this, [=] {
 		if (!_engine || Registry::Instance().find(_session) != _engine) {
 			return;
 		}
 		engine().config().botScope = BotScope::AllBots;
 		persistFromUi();
+		syncScopeButtons();
 	});
-	scopeTargets->setClickedCallback([=] {
+	connect(_scopeTargets, &QPushButton::clicked, this, [=] {
 		if (!_engine || Registry::Instance().find(_session) != _engine) {
 			return;
 		}
 		engine().config().botScope = BotScope::TargetList;
 		persistFromUi();
+		syncScopeButtons();
 	});
-	scopeFolder->setClickedCallback([=] {
+	connect(_scopeFolder, &QPushButton::clicked, this, [=] {
 		if (!_engine || Registry::Instance().find(_session) != _engine) {
 			return;
 		}
 		engine().config().botScope = BotScope::Folder;
 		persistFromUi();
+		syncScopeButtons();
 	});
-
-	const auto keyword = Ui::CreateChild<Ui::InputField>(
-		_botPage.data(),
-		st::defaultInputField,
-		Ui::InputField::Mode::SingleLine,
-		rpl::single(Zh("测试")));
-	keyword->setObjectName(u"botKeyword"_q);
-	keyword->setText(cfg.botKeyword);
-
-	const auto timeout = Ui::CreateChild<Ui::InputField>(
-		_botPage.data(),
-		st::defaultInputField,
-		Ui::InputField::Mode::SingleLine,
-		rpl::single(Zh("等待回复超时")));
-	timeout->setObjectName(u"botTimeout"_q);
-	timeout->setText(QString::number(cfg.botTimeoutSec));
-
-	const auto interval = Ui::CreateChild<Ui::InputField>(
-		_botPage.data(),
-		st::defaultInputField,
-		Ui::InputField::Mode::SingleLine,
-		rpl::single(Zh("发送间隔")));
-	interval->setObjectName(u"botInterval"_q);
-	interval->setText(QString::number(cfg.botIntervalSec));
-
-	keyword->changes() | rpl::on_next([=] { persistFromUi(); }, _lifetime);
-	timeout->changes() | rpl::on_next([=] { persistFromUi(); }, _lifetime);
-	interval->changes() | rpl::on_next([=] { persistFromUi(); }, _lifetime);
-
-	const auto botStats = Ui::CreateChild<Ui::FlatLabel>(
-		_botPage.data(),
-		rpl::single(Zh("已测机器人 0    在线正常 0    无回复或异常 0")),
-		st::accountCleanerMeta);
-	botStats->setObjectName(u"botStats"_q);
-
-	const auto botList = Ui::CreateChild<Ui::VerticalLayout>(_botPage.data());
-	botList->setObjectName(u"botList"_q);
-
-	const auto status = Ui::CreateChild<Ui::FlatLabel>(
-		_footer.data(),
-		rpl::single(Zh("就绪：可先扫描预览，再一键开始整理")),
-		st::accountCleanerMeta);
-	status->setObjectName(u"cleanerStatus"_q);
-
-	const auto preview = Ui::CreateChild<Ui::RoundButton>(
-		_footer.data(),
-		rpl::single(Zh("仅扫描预览")),
-		st::accountCleanerGhostButton);
-	preview->setObjectName(u"btnPreview"_q);
-	preview->setClickedCallback([=] {
+	connect(_preview, &QPushButton::clicked, this, [=] {
 		if (!_engine || Registry::Instance().find(_session) != _engine) {
 			return;
 		}
 		persistFromUi();
 		engine().scan(true);
 	});
-
-	const auto start = Ui::CreateChild<Ui::RoundButton>(
-		_footer.data(),
-		rpl::single(Zh("一键开始整理")),
-		st::accountCleanerPrimaryButton);
-	start->setObjectName(u"btnStart"_q);
-	start->setClickedCallback([=] {
+	connect(_start, &QPushButton::clicked, this, [=] {
 		if (!_engine || Registry::Instance().find(_session) != _engine) {
 			return;
 		}
@@ -351,13 +483,7 @@ void Panel::setup() {
 			engine().startCleanup();
 		}
 	});
-
-	const auto startAll = Ui::CreateChild<Ui::RoundButton>(
-		_footer.data(),
-		rpl::single(Zh("全部账号一起整理")),
-		st::accountCleanerGhostButton);
-	startAll->setObjectName(u"btnStartAll"_q);
-	startAll->setClickedCallback([=] {
+	connect(_startAll, &QPushButton::clicked, this, [=] {
 		persistFromUi();
 		if (_tab == 1) {
 			Registry::Instance().startAllBotCheck();
@@ -365,13 +491,7 @@ void Panel::setup() {
 			Registry::Instance().startAllCleanup();
 		}
 	});
-
-	const auto copyFailed = Ui::CreateChild<Ui::RoundButton>(
-		_footer.data(),
-		rpl::single(Zh("复制异常名单")),
-		st::accountCleanerGhostButton);
-	copyFailed->setObjectName(u"btnCopy"_q);
-	copyFailed->setClickedCallback([=] {
+	connect(_copy, &QPushButton::clicked, this, [=] {
 		if (!_engine || Registry::Instance().find(_session) != _engine) {
 			return;
 		}
@@ -388,15 +508,7 @@ void Panel::setup() {
 		refresh();
 	}, _lifetime);
 	bindEngine();
-
-	_header->resize(PanelWidth(), st::accountCleanerHeaderHeight);
-	_tabs->resize(PanelWidth(), st::accountCleanerTabHeight);
-	close->moveToRight(st::accountCleanerPad, st::accountCleanerPad);
-	stopAll->moveToRight(st::accountCleanerPad, 52);
-	tabCleanup->move(st::accountCleanerPad, 6);
-	tabBots->move(st::accountCleanerPad + tabCleanup->width() + 8, 6);
-
-	rebuildParseHints();
+	loadFieldsFromConfig();
 	showTab(0);
 	refreshAccount();
 	refresh();
@@ -412,18 +524,39 @@ void Panel::bindEngine() {
 	}, _engineLifetime);
 }
 
+void Panel::loadFieldsFromConfig() {
+	if (!_engine) {
+		return;
+	}
+	_loadingFields = true;
+	const auto &cfg = engine().config();
+	_follow->setPlainText(cfg.followTargets);
+	_groupFolder->setText(cfg.groupFolderName);
+	_channelFolder->setText(cfg.channelFolderName);
+	_botFolder->setText(cfg.botFolderName);
+	_groupFolderOn->setChecked(cfg.groupFolderEnabled);
+	_groupArchiveOn->setChecked(cfg.groupArchiveEnabled);
+	_channelFolderOn->setChecked(cfg.channelFolderEnabled);
+	_channelArchiveOn->setChecked(cfg.channelArchiveEnabled);
+	_botFolderOn->setChecked(cfg.botFolderEnabled);
+	_botArchiveOn->setChecked(cfg.botArchiveEnabled);
+	_keyword->setText(cfg.botKeyword);
+	_timeout->setValue(cfg.botTimeoutSec);
+	_interval->setValue(std::max(1, int(cfg.botIntervalSec + 0.5)));
+	_loadingFields = false;
+	rebuildParseHints();
+	syncScopeButtons();
+}
+
 void Panel::refreshAccount() {
 	const auto user = _session->user();
-	if (const auto account = _header->findChild<Ui::FlatLabel*>(u"accountLabel"_q)) {
-		account->setText(Zh("当前号：@%1  ·  ID %2")
-			.arg(user->username().isEmpty() ? user->name() : user->username())
-			.arg(QString::number(user->id.value)));
-	}
-	if (const auto summary = _header->findChild<Ui::FlatLabel*>(u"runSummary"_q)) {
-		summary->setText(Zh("运行中账号: %1/%2")
-			.arg(Registry::Instance().runningCount())
-			.arg(Registry::Instance().loggedInCount()));
-	}
+	_account->setText(Zh("当前号：@%1 · ID %2")
+		.arg(user->username().isEmpty() ? user->name() : user->username())
+		.arg(QString::number(user->id.value)));
+	_runPill->setText(Zh("运行中 %1/%2")
+		.arg(Registry::Instance().runningCount())
+		.arg(Registry::Instance().loggedInCount()));
+	_stopAll->setVisible(Registry::Instance().runningCount() > 0);
 }
 
 void Panel::persistFromUi() {
@@ -431,34 +564,29 @@ void Panel::persistFromUi() {
 		return;
 	}
 	auto &cfg = engine().config();
-	if (const auto follow = _cleanupPage->findChild<Ui::InputField*>(u"cleanerFollow"_q)) {
-		cfg.followTargets = follow->getLastText();
-	}
-	const auto readFolderName = [&](const QString &objectName, const QString &fallback) {
-		if (const auto field = _cleanupPage->findChild<Ui::InputField*>(objectName)) {
-			const auto value = field->getLastText().trimmed();
-			return value.isEmpty() ? fallback : value;
-		}
-		return fallback;
+	cfg.followTargets = _follow->toPlainText();
+	const auto nameOr = [](QLineEdit *field, const QString &fallback) {
+		const auto value = field->text().trimmed();
+		return value.isEmpty() ? fallback : value;
 	};
-	cfg.groupFolderName = readFolderName(u"cleanerGroupFolder"_q, Zh("群"));
-	cfg.channelFolderName = readFolderName(u"cleanerChannelFolder"_q, Zh("频道"));
-	cfg.botFolderName = readFolderName(u"cleanerBotFolder"_q, Zh("机器人"));
-	if (const auto autoFolder = _cleanupPage->findChild<Ui::Checkbox*>(u"cleanerAutoFolder"_q)) {
-		cfg.autoFolder = autoFolder->checked();
-	}
-	if (const auto autoArchive = _cleanupPage->findChild<Ui::Checkbox*>(u"cleanerAutoArchive"_q)) {
-		cfg.autoArchive = autoArchive->checked();
-	}
-	if (const auto keyword = _botPage->findChild<Ui::InputField*>(u"botKeyword"_q)) {
-		cfg.botKeyword = keyword->getLastText();
-	}
-	if (const auto timeout = _botPage->findChild<Ui::InputField*>(u"botTimeout"_q)) {
-		cfg.botTimeoutSec = std::max(1, timeout->getLastText().toInt());
-	}
-	if (const auto interval = _botPage->findChild<Ui::InputField*>(u"botInterval"_q)) {
-		cfg.botIntervalSec = std::max(0.3, interval->getLastText().toDouble());
-	}
+	cfg.groupFolderName = nameOr(_groupFolder, Zh("群组"));
+	cfg.channelFolderName = nameOr(_channelFolder, Zh("频道"));
+	cfg.botFolderName = nameOr(_botFolder, Zh("机器人"));
+	cfg.groupFolderEnabled = _groupFolderOn->isChecked();
+	cfg.groupArchiveEnabled = _groupArchiveOn->isChecked();
+	cfg.channelFolderEnabled = _channelFolderOn->isChecked();
+	cfg.channelArchiveEnabled = _channelArchiveOn->isChecked();
+	cfg.botFolderEnabled = _botFolderOn->isChecked();
+	cfg.botArchiveEnabled = _botArchiveOn->isChecked();
+	cfg.autoFolder = cfg.groupFolderEnabled
+		|| cfg.channelFolderEnabled
+		|| cfg.botFolderEnabled;
+	cfg.autoArchive = cfg.groupArchiveEnabled
+		|| cfg.channelArchiveEnabled
+		|| cfg.botArchiveEnabled;
+	cfg.botKeyword = _keyword->text();
+	cfg.botTimeoutSec = std::max(1, _timeout->value());
+	cfg.botIntervalSec = std::max(0.3, double(_interval->value()));
 	engine().persist();
 	for (const auto &[index, account] : Core::App().domain().accounts()) {
 		if (!account->sessionExists()) {
@@ -469,66 +597,100 @@ void Panel::persistFromUi() {
 }
 
 void Panel::rebuildParseHints() {
-	const auto hints = _cleanupPage->findChild<Ui::FlatLabel*>(u"cleanerHints"_q);
-	const auto follow = _cleanupPage->findChild<Ui::InputField*>(u"cleanerFollow"_q);
-	if (!hints || !follow) {
-		return;
+	auto groups = 0;
+	auto channels = 0;
+	auto bots = 0;
+	for (const auto &target : ParseTargetList(_follow->toPlainText())) {
+		if (target.kind == TargetKind::Invalid) {
+			continue;
+		}
+		if (target.kind == TargetKind::BotStart
+			|| target.badge.contains(Zh("机器人"))) {
+			++bots;
+		} else if (target.badge.contains(Zh("邀请"))
+			|| target.badge.contains(Zh("群"))) {
+			++groups;
+		} else {
+			++channels;
+		}
 	}
-	auto lines = QStringList();
-	for (const auto &target : ParseTargetList(follow->getLastText())) {
-		lines.push_back(target.raw + u"  ·  "_q + target.badge);
-	}
-	hints->setText(lines.isEmpty()
-		? Zh("每行一条：自动识别 @用户名、公开链接、私密邀请链接，以及 ?start= 参数")
-		: lines.join(QChar('\n')));
+	_parsed->setText(Zh("已识别：群 %1 · 频道 %2 · 机器人 %3")
+		.arg(groups)
+		.arg(channels)
+		.arg(bots));
 }
 
 void Panel::rebuildCleanupList() {
-	const auto list = _cleanupPage->findChild<Ui::VerticalLayout*>(u"cleanerList"_q);
-	if (!list) {
+	while (_cleanupList->count() > 1) {
+		const auto item = _cleanupList->takeAt(0);
+		if (item->widget()) {
+			item->widget()->deleteLater();
+		}
+		delete item;
+	}
+	if (!_engine) {
 		return;
 	}
-	list->clear();
 	for (const auto &item : engine().scanItems()) {
-		const auto row = list->add(object_ptr<Ui::RpWidget>(list));
-		row->resize(PanelWidth() - 2 * st::accountCleanerPad, st::accountCleanerRowHeight);
+		const auto row = new QWidget(_cleanupList->parentWidget());
+		const auto layout = new QHBoxLayout(row);
+		layout->setContentsMargins(0, 0, 0, 0);
+		layout->setSpacing(6);
 		if (item.protect == ProtectReason::None) {
-			const auto check = Ui::CreateChild<Ui::Checkbox>(
-				row,
-				item.title + u"  "_q + item.subtitle,
-				item.checked,
-				st::defaultCheckbox);
-			check->move(0, 6);
-			check->checkedChanges() | rpl::on_next([=, id = item.peerId](bool checked) {
-				engine().setItemChecked(id, checked);
-			}, row->lifetime());
+			const auto check = new QCheckBox(item.title, row);
+			check->setChecked(item.checked);
+			const auto peerId = item.peerId;
+			connect(check, &QCheckBox::toggled, this, [=](bool checked) {
+				if (_engine && Registry::Instance().find(_session) == _engine) {
+					engine().setItemChecked(peerId, checked);
+				}
+			});
+			layout->addWidget(check, 1);
 		} else {
-			const auto label = Ui::CreateChild<Ui::FlatLabel>(
-				row,
-				rpl::single(item.title + u"  "_q + item.subtitle
-					+ u"  "_q + ProtectBadge(item.protect)),
-				st::accountCleanerMeta);
-			label->move(0, 8);
+			auto *label = new QLabel(item.title, row);
+			layout->addWidget(label, 1);
 		}
+		const auto handle = new QLabel(item.subtitle, row);
+		handle->setObjectName(u"muted"_q);
+		layout->addWidget(handle);
+		const auto badge = makeChip(
+			row,
+			item.protect == ProtectReason::None
+				? item.subtitle.section(u"  "_q, 0, 0)
+				: ProtectBadge(item.protect),
+			item.protect == ProtectReason::None ? u"chipAll"_q : u"chipOk"_q);
+		layout->addWidget(badge);
+		_cleanupList->insertWidget(_cleanupList->count() - 1, row);
 	}
 }
 
 void Panel::rebuildBotList() {
-	const auto list = _botPage->findChild<Ui::VerticalLayout*>(u"botList"_q);
-	if (!list) {
+	while (_botList->count() > 1) {
+		const auto item = _botList->takeAt(0);
+		if (item->widget()) {
+			item->widget()->deleteLater();
+		}
+		delete item;
+	}
+	if (!_engine) {
 		return;
 	}
-	list->clear();
 	for (const auto &item : engine().botResults()) {
-		const auto row = list->add(object_ptr<Ui::RpWidget>(list));
-		row->resize(PanelWidth() - 2 * st::accountCleanerPad, st::accountCleanerRowHeight);
-		const auto label = Ui::CreateChild<Ui::FlatLabel>(
+		const auto row = new QWidget(_botList->parentWidget());
+		const auto layout = new QHBoxLayout(row);
+		layout->setContentsMargins(0, 0, 0, 0);
+		auto *name = new QLabel(
+			item.title
+				+ (item.username.isEmpty()
+					? QString()
+					: (u"  @"_q + item.username)),
+			row);
+		layout->addWidget(name, 1);
+		layout->addWidget(makeChip(
 			row,
-			rpl::single(item.title
-				+ (item.username.isEmpty() ? QString() : (u"  @"_q + item.username))
-				+ u"    "_q + item.badge),
-			st::accountCleanerMeta);
-		label->move(0, 8);
+			item.badge,
+			item.failed ? u"chipBad"_q : u"chipOk"_q));
+		_botList->insertWidget(_botList->count() - 1, row);
 	}
 }
 
@@ -536,8 +698,21 @@ void Panel::showTab(int tab) {
 	_tab = tab;
 	_cleanupPage->setVisible(tab == 0);
 	_botPage->setVisible(tab == 1);
-	updateGeometry();
+	_tabCleanup->setChecked(tab == 0);
+	_tabBots->setChecked(tab == 1);
+	_preview->setVisible(tab == 0);
+	_copy->setVisible(tab == 1);
 	refresh();
+}
+
+void Panel::syncScopeButtons() {
+	if (!_engine) {
+		return;
+	}
+	const auto scope = engine().config().botScope;
+	_scopeAll->setChecked(scope == BotScope::AllBots);
+	_scopeTargets->setChecked(scope == BotScope::TargetList);
+	_scopeFolder->setChecked(scope == BotScope::Folder);
 }
 
 void Panel::refresh() {
@@ -545,164 +720,32 @@ void Panel::refresh() {
 		return;
 	}
 	refreshAccount();
-	if (const auto stats = _cleanupPage->findChild<Ui::FlatLabel*>(u"cleanerStats"_q)) {
-		stats->setText(Zh("全部对话 %1    待清理 %2    受保护跳过 %3")
-			.arg(engine().totalDialogs())
-			.arg(engine().pendingCleanup())
-			.arg(engine().protectedCount()));
-	}
-	if (const auto botStats = _botPage->findChild<Ui::FlatLabel*>(u"botStats"_q)) {
-		botStats->setText(Zh("已测机器人 %1    在线正常 %2    无回复或异常 %3")
-			.arg(engine().botsTested())
-			.arg(engine().botsOnline())
-			.arg(engine().botsFailed()));
-	}
-	if (const auto status = _footer->findChild<Ui::FlatLabel*>(u"cleanerStatus"_q)) {
-		status->setText(engine().status().isEmpty()
-			? Zh("就绪：可先扫描预览，再一键开始整理")
-			: engine().status());
-	}
-	if (const auto start = _footer->findChild<Ui::RoundButton*>(u"btnStart"_q)) {
-		if (_tab == 1) {
-			start->setText(rpl::single(
-				engine().running() ? Zh("停止") : Zh("一键发送测活")));
-		} else {
-			start->setText(rpl::single(
-				engine().running() ? Zh("停止") : Zh("一键开始整理")));
-		}
-	}
-	if (const auto startAll = _footer->findChild<Ui::RoundButton*>(u"btnStartAll"_q)) {
-		startAll->setText(rpl::single((_tab == 1)
-			? Zh("全部账号一起测活")
-			: Zh("全部账号一起整理")));
+	_statAll->setText(Zh("全部 %1").arg(engine().totalDialogs()));
+	_statPending->setText(Zh("待清理 %1").arg(engine().pendingCleanup()));
+	_statProtected->setText(Zh("受保护 %1").arg(engine().protectedCount()));
+	_botTested->setText(Zh("已测 %1").arg(engine().botsTested()));
+	_botOnline->setText(Zh("正常 %1").arg(engine().botsOnline()));
+	_botFailed->setText(Zh("无回复或异常 %1").arg(engine().botsFailed()));
+	_status->setText(engine().status().isEmpty()
+		? Zh("就绪：可先扫描预览，再一键开始整理")
+		: engine().status());
+	const auto running = engine().running();
+	_start->setObjectName(running ? u"stop"_q : u"primary"_q);
+	_start->style()->unpolish(_start);
+	_start->style()->polish(_start);
+	if (_tab == 1) {
+		_start->setText(running ? Zh("停止") : Zh("开始测活"));
+		_startAll->setText(Zh("全部账号一起测活"));
+	} else {
+		_start->setText(running ? Zh("停止") : Zh("一键开始整理"));
+		_startAll->setText(Zh("全部账号一起整理"));
 	}
 	if (_tab == 0) {
 		rebuildCleanupList();
 	} else {
 		rebuildBotList();
 	}
-	updateGeometry();
-}
-
-void Panel::updateGeometry() {
-	const auto w = width();
-	const auto headerH = st::accountCleanerHeaderHeight;
-	const auto tabH = st::accountCleanerTabHeight;
-	const auto footerH = st::accountCleanerFooterHeight;
-	_header->setGeometry(0, 0, w, headerH);
-	_tabs->setGeometry(0, headerH, w, tabH);
-	_footer->setGeometry(0, height() - footerH, w, footerH);
-	_scroll->setGeometry(0, headerH + tabH, w, height() - headerH - tabH - footerH);
-
-	const auto innerW = w;
-	const auto pad = st::accountCleanerPad;
-	auto y = 8;
-	const auto place = [&](QWidget *widget, int height) {
-		if (!widget) {
-			return;
-		}
-		widget->setGeometry(pad, y, innerW - 2 * pad, height);
-		y += height + 8;
-	};
-
-	if (_tab == 0) {
-		place(_cleanupPage->findChild<Ui::FlatLabel*>(u"cleanerScanTitle"_q), 22);
-		place(_cleanupPage->findChild<Ui::FlatLabel*>(u"cleanerStats"_q), 22);
-		if (const auto list = _cleanupPage->findChild<Ui::VerticalLayout*>(u"cleanerList"_q)) {
-			const auto listH = std::max(
-				st::accountCleanerRowHeight,
-				list->count() * st::accountCleanerRowHeight);
-			place(list, listH);
-		}
-		place(_cleanupPage->findChild<Ui::FlatLabel*>(u"cleanerFollowTitle"_q), 22);
-		if (const auto follow = _cleanupPage->findChild<Ui::InputField*>(u"cleanerFollow"_q)) {
-			place(follow, st::accountCleanerFollowHeight);
-		}
-		if (const auto hints = _cleanupPage->findChild<Ui::FlatLabel*>(u"cleanerHints"_q)) {
-			hints->resizeToWidth(innerW - 2 * pad);
-			place(hints, std::max(36, hints->height()));
-		}
-		place(_cleanupPage->findChild<Ui::FlatLabel*>(u"cleanerFolderTitle"_q), 22);
-		if (const auto row = _cleanupPage->findChild<Ui::RpWidget*>(u"cleanerFolderRow"_q)) {
-			const auto gap = st::accountCleanerFolderGap;
-			const auto rowW = innerW - 2 * pad;
-			const auto fieldW = (rowW - 2 * gap) / 3;
-			const auto group = row->findChild<Ui::InputField*>(u"cleanerGroupFolder"_q);
-			const auto fieldH = group
-				? group->height()
-				: st::accountCleanerFolderRowHeight;
-			place(row, fieldH);
-			if (group) {
-				group->setGeometry(0, 0, fieldW, fieldH);
-			}
-			if (const auto channel = row->findChild<Ui::InputField*>(u"cleanerChannelFolder"_q)) {
-				channel->setGeometry(fieldW + gap, 0, fieldW, fieldH);
-			}
-			if (const auto bot = row->findChild<Ui::InputField*>(u"cleanerBotFolder"_q)) {
-				bot->setGeometry(2 * (fieldW + gap), 0, fieldW, fieldH);
-			}
-		}
-		if (const auto autoFolder = _cleanupPage->findChild<Ui::Checkbox*>(u"cleanerAutoFolder"_q)) {
-			place(autoFolder, autoFolder->height());
-		}
-		if (const auto autoArchive = _cleanupPage->findChild<Ui::Checkbox*>(u"cleanerAutoArchive"_q)) {
-			place(autoArchive, autoArchive->height());
-		}
-		_cleanupPage->setGeometry(0, 0, innerW, y + 8);
-		if (const auto inner = _scroll->widget()) {
-			inner->resize(innerW, y + 8);
-		}
-	} else {
-		if (const auto all = _botPage->findChild<Ui::RoundButton*>(u"scopeAll"_q)) {
-			all->move(pad, 8);
-		}
-		if (const auto targets = _botPage->findChild<Ui::RoundButton*>(u"scopeTargets"_q)) {
-			targets->move(pad + 130, 8);
-		}
-		if (const auto folder = _botPage->findChild<Ui::RoundButton*>(u"scopeFolder"_q)) {
-			folder->move(pad + 230, 8);
-		}
-		y = 48;
-		place(_botPage->findChild<Ui::InputField*>(u"botKeyword"_q), 36);
-		place(_botPage->findChild<Ui::InputField*>(u"botTimeout"_q), 36);
-		place(_botPage->findChild<Ui::InputField*>(u"botInterval"_q), 36);
-		place(_botPage->findChild<Ui::FlatLabel*>(u"botStats"_q), 22);
-		if (const auto list = _botPage->findChild<Ui::VerticalLayout*>(u"botList"_q)) {
-			const auto listH = std::max(
-				st::accountCleanerRowHeight,
-				list->count() * st::accountCleanerRowHeight);
-			place(list, listH);
-		}
-		_botPage->setGeometry(0, 0, innerW, y + 8);
-		if (const auto inner = _scroll->widget()) {
-			inner->resize(innerW, y + 8);
-		}
-	}
-
-	if (const auto status = _footer->findChild<Ui::FlatLabel*>(u"cleanerStatus"_q)) {
-		status->setGeometry(pad, 6, w - 2 * pad, 32);
-	}
-	const auto preview = _footer->findChild<Ui::RoundButton*>(u"btnPreview"_q);
-	const auto start = _footer->findChild<Ui::RoundButton*>(u"btnStart"_q);
-	const auto copy = _footer->findChild<Ui::RoundButton*>(u"btnCopy"_q);
-	const auto startAll = _footer->findChild<Ui::RoundButton*>(u"btnStartAll"_q);
-	if (preview && start && copy && startAll) {
-		preview->setVisible(_tab == 0);
-		copy->setVisible(_tab == 1);
-		const auto by = 40;
-		if (_tab == 0) {
-			preview->move(pad, by);
-			start->move(w - pad - start->width(), by);
-		} else {
-			copy->move(pad, by);
-			start->move(w - pad - start->width(), by);
-		}
-		startAll->move(pad, 80);
-	}
-	if (const auto stopAll = _header->findChild<Ui::RoundButton*>(u"btnStopAll"_q)) {
-		stopAll->setVisible(Registry::Instance().runningCount() > 0);
-		stopAll->moveToRight(st::accountCleanerPad, 52);
-	}
+	syncScopeButtons();
 }
 
 } // namespace Ayu::AccountCleaner

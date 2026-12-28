@@ -15,6 +15,13 @@ namespace {
 	return cWorkingDir() + u"tdata/ayu_account_cleaner.json"_q;
 }
 
+[[nodiscard]] bool ReadFlag(
+		const QJsonObject &obj,
+		const QString &key,
+		bool fallback) {
+	return obj.contains(key) ? obj.value(key).toBool(fallback) : fallback;
+}
+
 } // namespace
 
 QString Zh(const char *utf8) {
@@ -23,7 +30,7 @@ QString Zh(const char *utf8) {
 
 Config LoadConfig() {
 	auto result = Config{
-		.groupFolderName = Zh("群"),
+		.groupFolderName = Zh("群组"),
 		.channelFolderName = Zh("频道"),
 		.botFolderName = Zh("机器人"),
 		.botKeyword = Zh("测试"),
@@ -47,12 +54,35 @@ Config LoadConfig() {
 		u"channelFolderName"_q,
 		result.channelFolderName);
 	result.botFolderName = readName(u"botFolderName"_q, result.botFolderName);
-	if (obj.contains(u"autoFolder"_q)) {
-		result.autoFolder = obj.value(u"autoFolder"_q).toBool(true);
-	}
-	if (obj.contains(u"autoArchive"_q)) {
-		result.autoArchive = obj.value(u"autoArchive"_q).toBool(true);
-	}
+	const auto legacyFolder = ReadFlag(obj, u"autoFolder"_q, true);
+	const auto legacyArchive = ReadFlag(obj, u"autoArchive"_q, true);
+	result.groupFolderEnabled = ReadFlag(
+		obj,
+		u"groupFolderEnabled"_q,
+		legacyFolder);
+	result.channelFolderEnabled = ReadFlag(
+		obj,
+		u"channelFolderEnabled"_q,
+		legacyFolder);
+	result.botFolderEnabled = ReadFlag(obj, u"botFolderEnabled"_q, legacyFolder);
+	result.groupArchiveEnabled = ReadFlag(
+		obj,
+		u"groupArchiveEnabled"_q,
+		legacyArchive);
+	result.channelArchiveEnabled = ReadFlag(
+		obj,
+		u"channelArchiveEnabled"_q,
+		legacyArchive);
+	result.botArchiveEnabled = ReadFlag(
+		obj,
+		u"botArchiveEnabled"_q,
+		legacyArchive);
+	result.autoFolder = result.groupFolderEnabled
+		|| result.channelFolderEnabled
+		|| result.botFolderEnabled;
+	result.autoArchive = result.groupArchiveEnabled
+		|| result.channelArchiveEnabled
+		|| result.botArchiveEnabled;
 	const auto keyword = obj.value(u"botKeyword"_q).toString();
 	if (!keyword.isEmpty()) {
 		result.botKeyword = keyword;
@@ -90,8 +120,22 @@ void SaveConfig(const Config &config) {
 	obj.insert(u"groupFolderName"_q, config.groupFolderName);
 	obj.insert(u"channelFolderName"_q, config.channelFolderName);
 	obj.insert(u"botFolderName"_q, config.botFolderName);
-	obj.insert(u"autoFolder"_q, config.autoFolder);
-	obj.insert(u"autoArchive"_q, config.autoArchive);
+	obj.insert(u"groupFolderEnabled"_q, config.groupFolderEnabled);
+	obj.insert(u"groupArchiveEnabled"_q, config.groupArchiveEnabled);
+	obj.insert(u"channelFolderEnabled"_q, config.channelFolderEnabled);
+	obj.insert(u"channelArchiveEnabled"_q, config.channelArchiveEnabled);
+	obj.insert(u"botFolderEnabled"_q, config.botFolderEnabled);
+	obj.insert(u"botArchiveEnabled"_q, config.botArchiveEnabled);
+	obj.insert(
+		u"autoFolder"_q,
+		config.groupFolderEnabled
+			|| config.channelFolderEnabled
+			|| config.botFolderEnabled);
+	obj.insert(
+		u"autoArchive"_q,
+		config.groupArchiveEnabled
+			|| config.channelArchiveEnabled
+			|| config.botArchiveEnabled);
 	obj.insert(u"botKeyword"_q, config.botKeyword);
 	obj.insert(u"botTimeoutSec"_q, config.botTimeoutSec);
 	obj.insert(u"botIntervalSec"_q, config.botIntervalSec);

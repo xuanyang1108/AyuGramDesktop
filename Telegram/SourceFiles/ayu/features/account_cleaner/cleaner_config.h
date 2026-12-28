@@ -16,6 +16,12 @@ struct Config {
 	QString groupFolderName;
 	QString channelFolderName;
 	QString botFolderName;
+	bool groupFolderEnabled = true;
+	bool groupArchiveEnabled = true;
+	bool channelFolderEnabled = true;
+	bool channelArchiveEnabled = true;
+	bool botFolderEnabled = true;
+	bool botArchiveEnabled = true;
 	bool autoFolder = true;
 	bool autoArchive = true;
 	QString botKeyword;
