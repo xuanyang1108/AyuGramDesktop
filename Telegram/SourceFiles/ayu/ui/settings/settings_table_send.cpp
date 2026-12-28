@@ -241,7 +241,7 @@ void FillTableSendSetup(
 			rpl::single(QString::fromUtf8("选择 Excel 或 CSV")),
 			st::defaultSettingsButton)
 	)->setClickedCallback([=] {
-		FileDialog::GetOpenPath(window->widget(), QString::fromUtf8("导入聊天表格"), QString::fromUtf8("表格 (*.xlsx *.csv *.tsv)"), [=](FileDialog::OpenResult &&result) {
+		FileDialog::GetOpenPath(window->widget().get(), QString::fromUtf8("导入聊天表格"), QString::fromUtf8("表格 (*.xlsx *.csv *.tsv)"), [=](FileDialog::OpenResult &&result) {
 			if (result.paths.isEmpty()) {
 				return;
 			}

@@ -1804,12 +1804,14 @@ public:
 		_header->onReturnSetup([=] { showTable(false); });
 		_header->onTemplate([=] {
 			FileDialog::GetWritePath(
-				_window->widget(),
+				_window->widget().get(),
 				u"下载表格模板"_q,
 				u"CSV (*.csv)"_q,
 				u"聊天表格模板.csv"_q,
 				[=](QString &&path) {
-					TableSend::WriteTemplate(path);
+					if (!TableSend::WriteTemplate(path)) {
+						return;
+					}
 				});
 		});
 		TableSend::Engine::Instance().changes(

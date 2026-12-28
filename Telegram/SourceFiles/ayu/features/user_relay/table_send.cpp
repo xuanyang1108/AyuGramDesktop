@@ -784,7 +784,7 @@ void Engine::sendIndex(int index, std::uint64_t accountId, bool advance) {
 	}
 
 	using Flag = MTPmessages_SendMessage::Flag;
-	auto flags = Flag::f_no_webpage;
+	auto flags = MTPmessages_SendMessage::Flags(Flag::f_no_webpage);
 	auto reply = MTPInputReplyTo();
 	if (_replyEnabled && !item.row.replySeq.isEmpty()) {
 		const auto found = _sentIds.find(item.row.replySeq);
@@ -818,7 +818,7 @@ void Engine::sendIndex(int index, std::uint64_t accountId, bool advance) {
 		MTPInputQuickReplyShortcut(),
 		MTP_long(0),
 		MTP_long(0),
-		Api::SuggestToMTP(Api::SuggestOptions()),
+		Api::SuggestToMTP(SuggestOptions()),
 		MTPInputRichMessage()
 	)).done([=](const MTPUpdates &result) {
 		session->api().applyUpdates(result);
@@ -830,10 +830,14 @@ void Engine::sendIndex(int index, std::uint64_t accountId, bool advance) {
 		}
 	}).fail([=](const MTP::Error &error) {
 		_sending = false;
+		if (index < 0 || index >= int(_queue.size())) {
+			return;
+		}
+		auto &current = _queue[index];
 		const auto type = error.type();
 		if (UserRelay::RpcWaitError(type)) {
-			item.state = RowState::Countdown;
-			item.error = UserRelay::TranslateRpcError(type);
+			current.state = RowState::Countdown;
+			current.error = UserRelay::TranslateRpcError(type);
 			schedule(std::max(UserRelay::RpcWaitSeconds(type), 1));
 			return;
 		}
@@ -843,8 +847,8 @@ void Engine::sendIndex(int index, std::uint64_t accountId, bool advance) {
 			finishRow(index, false, text, 0);
 			return;
 		}
-		item.state = RowState::Error;
-		item.error = text;
+		current.state = RowState::Error;
+		current.error = text;
 		_running = false;
 		_paused = true;
 		bump();
