@@ -564,15 +564,17 @@ void Panel::refresh() {
 	}
 	if (const auto start = _footer->findChild<Ui::RoundButton*>(u"btnStart"_q)) {
 		if (_tab == 1) {
-			start->setText(engine().running() ? Zh("停止") : Zh("一键发送测活"));
+			start->setText(rpl::single(
+				engine().running() ? Zh("停止") : Zh("一键发送测活")));
 		} else {
-			start->setText(engine().running() ? Zh("停止") : Zh("一键开始整理"));
+			start->setText(rpl::single(
+				engine().running() ? Zh("停止") : Zh("一键开始整理")));
 		}
 	}
 	if (const auto startAll = _footer->findChild<Ui::RoundButton*>(u"btnStartAll"_q)) {
-		startAll->setText((_tab == 1)
+		startAll->setText(rpl::single((_tab == 1)
 			? Zh("全部账号一起测活")
-			: Zh("全部账号一起整理"));
+			: Zh("全部账号一起整理")));
 	}
 	if (_tab == 0) {
 		rebuildCleanupList();

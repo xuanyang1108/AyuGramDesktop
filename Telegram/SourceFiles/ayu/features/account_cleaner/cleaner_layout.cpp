@@ -13,11 +13,13 @@
 
 #include <rpl/variable.h>
 
+#include <QtCore/QPointer>
+
 namespace Ayu::AccountCleaner {
 namespace {
 
 rpl::variable<bool> PanelOpenState = false;
-base::weak_ptr<Window::MainWindow> PrimaryWindow;
+QPointer<Window::MainWindow> PrimaryWindow;
 Main::Session *BoundSession = nullptr;
 object_ptr<Panel> BoundPanel = { nullptr };
 
@@ -58,7 +60,7 @@ void ApplyWindowLock(not_null<Window::MainWindow*> window) {
 
 void SetPanelOpen(bool open) {
 	if (PanelOpenState.current() == open) {
-		if (const auto window = PrimaryWindow.get()) {
+		if (const auto window = PrimaryWindow.data()) {
 			ApplyWindowLock(window);
 		}
 		return;
@@ -67,7 +69,7 @@ void SetPanelOpen(bool open) {
 	if (BoundPanel) {
 		BoundPanel->setVisible(open);
 	}
-	if (const auto window = PrimaryWindow.get()) {
+	if (const auto window = PrimaryWindow.data()) {
 		ApplyWindowLock(window);
 		window->updateControlsGeometry();
 	}
@@ -83,7 +85,7 @@ void TogglePanel(Window::SessionController *controller) {
 void BindSession(Main::Session *session) {
 	Registry::Instance().start();
 	BoundSession = session;
-	const auto window = PrimaryWindow.get();
+	const auto window = PrimaryWindow.data();
 	if (!window) {
 		return;
 	}
