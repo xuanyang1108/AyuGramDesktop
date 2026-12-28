@@ -7,11 +7,8 @@
 #pragma once
 
 #include "ui/rp_widget.h"
-
-namespace Ui {
-class InputField;
-class RoundButton;
-} // namespace Ui
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/fields/input_field.h"
 
 namespace Window {
 class SessionController;

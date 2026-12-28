@@ -7,7 +7,6 @@
 #include "ayu/features/observer/observer_logic.h"
 
 #include <QtCore/QDateTime>
-#include <QtCore/QTimeZone>
 
 #include <algorithm>
 
@@ -15,9 +14,7 @@ namespace Ayu::Observer {
 namespace {
 
 [[nodiscard]] QDateTime BeijingDateTime(std::int64_t timestamp) {
-	return QDateTime::fromSecsSinceEpoch(
-		timestamp,
-		QTimeZone::fromSecondsAheadOfUtc(8 * 3600));
+	return QDateTime::fromSecsSinceEpoch(timestamp + 8 * 3600, Qt::UTC);
 }
 
 [[nodiscard]] QString CompactSimilar(const QString &text) {
@@ -47,7 +44,7 @@ QString BeijingStamp(std::int64_t timestamp) {
 
 QString TodayBeijing() {
 	return QDateTime::currentDateTimeUtc()
-		.toTimeZone(QTimeZone::fromSecondsAheadOfUtc(8 * 3600))
+		.addSecs(8 * 3600)
 		.toString(u"yyyy-MM-dd"_q);
 }
 

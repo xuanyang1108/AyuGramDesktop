@@ -9,6 +9,7 @@
 #include "ayu/features/observer/observer_controller.h"
 #include "ayu/features/observer/observer_env.h"
 #include "ayu/features/observer/observer_logic.h"
+#include "ayu/features/observer/observer_store.h"
 #include "ayu/features/observer/observer_window.h"
 #include "boxes/peer_list_box.h"
 #include "boxes/peer_list_controllers.h"
@@ -309,8 +310,8 @@ void Panel::paintCollect(Painter &p) {
 				break;
 			}
 			p.drawText(
-				preview.adjusted(8, 0, -8, 0),
 				QRect(preview.left() + 8, lineY - 12, preview.width() - 16, 16),
+				Qt::AlignLeft | Qt::AlignVCenter,
 				QString::fromStdString(row.time) + "  "
 					+ QString::fromStdString(row.displayName) + "  "
 					+ QString::fromStdString(row.text));

@@ -1478,7 +1478,7 @@ void Controller::sendText(
 		std::int32_t replyTo,
 		bool inForum) {
 	using Flag = MTPmessages_SendMessage::Flag;
-	auto flags = Flag(0);
+	auto flags = MTPmessages_SendMessage::Flags(0);
 	auto reply = MTPInputReplyTo();
 	if (inForum && topicId) {
 		flags |= Flag::f_reply_to;
@@ -1636,7 +1636,7 @@ void Controller::sendCopy(PeerData *forum, const Job &job) {
 			return;
 		}
 		using Flag = MTPmessages_SendMedia::Flag;
-		auto flags = Flag(0);
+		auto flags = MTPmessages_SendMedia::Flags(0);
 		auto reply = MTPInputReplyTo();
 		if (inForum) {
 			flags |= Flag::f_reply_to;
@@ -1713,7 +1713,7 @@ void Controller::sendCopy(PeerData *forum, const Job &job) {
 		return;
 	}
 	using Flag = MTPmessages_SendMultiMedia::Flag;
-	auto flags = Flag(0);
+	auto flags = MTPmessages_SendMultiMedia::Flags(0);
 	auto reply = MTPInputReplyTo();
 	if (inForum) {
 		flags |= Flag::f_reply_to;
