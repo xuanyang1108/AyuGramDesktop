@@ -90,7 +90,12 @@ public:
 		not_null<Main::Session*> session,
 		Fn<void(not_null<PeerData*>)> chosen)
 	: ChatsListBoxController(session)
+	, _session(session)
 	, _chosen(std::move(chosen)) {
+	}
+
+	Main::Session &session() const override {
+		return *_session;
 	}
 
 	void rowClicked(not_null<PeerListRow*> row) override {
@@ -113,6 +118,7 @@ protected:
 	}
 
 private:
+	const not_null<Main::Session*> _session;
 	Fn<void(not_null<PeerData*>)> _chosen;
 
 };
@@ -124,8 +130,13 @@ public:
 		std::int64_t sourceId,
 		Fn<void(not_null<PeerData*>)> chosen)
 	: ChatsListBoxController(session)
+	, _session(session)
 	, _sourceId(sourceId)
 	, _chosen(std::move(chosen)) {
+	}
+
+	Main::Session &session() const override {
+		return *_session;
 	}
 
 	void rowClicked(not_null<PeerListRow*> row) override {
@@ -155,6 +166,7 @@ protected:
 	}
 
 private:
+	const not_null<Main::Session*> _session;
 	std::int64_t _sourceId = 0;
 	Fn<void(not_null<PeerData*>)> _chosen;
 
