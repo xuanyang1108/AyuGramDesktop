@@ -1385,7 +1385,7 @@ void Controller::sendFront() {
 		sendForward(target, job);
 		return;
 	}
-	sendCopy(job.kind == JobKind::Relay ? nullptr : target.get(), job);
+	sendCopy(job.kind == JobKind::Relay ? nullptr : target, job);
 }
 
 void Controller::dropFront() {
@@ -1479,13 +1479,13 @@ void Controller::sendText(
 		std::int32_t replyTo,
 		bool inForum) {
 	using Flag = MTPmessages_SendMessage::Flag;
-	auto flags = Flag(0);
+	auto flags = MTPmessages_SendMessage::Flags();
 	auto reply = MTPInputReplyTo();
 	if (inForum && topicId) {
-		flags = flags | Flag::f_reply_to;
+		flags |= Flag::f_reply_to;
 		reply = ForumReply(topicId);
 	} else if (replyTo) {
-		flags = flags | Flag::f_reply_to;
+		flags |= Flag::f_reply_to;
 		reply = PrivateReply(replyTo);
 	}
 	const auto session = _session;
@@ -1637,13 +1637,13 @@ void Controller::sendCopy(PeerData *forum, const Job &job) {
 			return;
 		}
 		using Flag = MTPmessages_SendMedia::Flag;
-		auto flags = Flag(0);
+		auto flags = MTPmessages_SendMedia::Flags();
 		auto reply = MTPInputReplyTo();
 		if (inForum) {
-			flags = flags | Flag::f_reply_to;
+			flags |= Flag::f_reply_to;
 			reply = ForumReply(job.topicId);
 		} else if (job.replyTo) {
-			flags = flags | Flag::f_reply_to;
+			flags |= Flag::f_reply_to;
 			reply = PrivateReply(job.replyTo);
 		}
 		const auto session = _session;
@@ -1714,13 +1714,13 @@ void Controller::sendCopy(PeerData *forum, const Job &job) {
 		return;
 	}
 	using Flag = MTPmessages_SendMultiMedia::Flag;
-	auto flags = Flag(0);
+	auto flags = MTPmessages_SendMultiMedia::Flags();
 	auto reply = MTPInputReplyTo();
 	if (inForum) {
-		flags = flags | Flag::f_reply_to;
+		flags |= Flag::f_reply_to;
 		reply = ForumReply(job.topicId);
 	} else if (job.replyTo) {
-		flags = flags | Flag::f_reply_to;
+		flags |= Flag::f_reply_to;
 		reply = PrivateReply(job.replyTo);
 	}
 	const auto session = _session;
