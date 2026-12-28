@@ -84,7 +84,7 @@ struct Pending {
 
 [[nodiscard]] QDateTime Beijing(TimeId date) {
 	return QDateTime::fromSecsSinceEpoch(
-		date,
+		static_cast<qint64>(date),
 		Qt::OffsetFromUTC,
 		8 * 3600);
 }
