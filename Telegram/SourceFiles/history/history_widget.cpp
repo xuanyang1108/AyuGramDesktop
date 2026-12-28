@@ -5860,6 +5860,9 @@ void HistoryWidget::send(Api::SendOptions options) {
 			const auto chatId = Mile::BotChatId(_peer);
 			const auto weak = base::make_weak(this);
 			const auto ctrl = controller();
+			const auto originalDraft = _field->getTextWithTags();
+			_field->setTextWithTags({});
+			cancelReply();
 			Mile::Runtime::SendMessage(
 				bot->token,
 				chatId,
@@ -5868,11 +5871,11 @@ void HistoryWidget::send(Api::SendOptions options) {
 				[=](QString error) {
 					if (!error.isEmpty()) {
 						ctrl->showToast(u"机器人发言失败："_q + error);
-						return;
-					}
-					if (const auto strong = weak.get()) {
-						strong->_field->setTextWithTags({});
-						strong->cancelReply();
+						if (const auto strong = weak.get()) {
+							if (strong->_field->getTextWithTags().text.trimmed().isEmpty()) {
+								strong->_field->setTextWithTags(originalDraft);
+							}
+						}
 					}
 				});
 			return;

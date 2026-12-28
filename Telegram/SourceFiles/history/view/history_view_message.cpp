@@ -5858,7 +5858,7 @@ bool Message::hasFromName() const {
 	case Context::ScheduledTopic: {
 		const auto item = data();
 		const auto peer = item->history()->peer;
-		if (hasOutLayout() && !item->from()->isChannel()) {
+		if (hasOutLayout() && item->out() && !item->from()->isChannel()) {
 			if (peer->isSelf()) {
 				if (const auto forwarded = item->Get<HistoryMessageForwarded>()) {
 					return forwarded->savedFromSender
