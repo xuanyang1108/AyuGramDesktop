@@ -5954,6 +5954,8 @@ bool Message::hasOutLayout() const {
 		return true;
 	}
 	if (!item->isPost()
+		&& !item->history()->isForum()
+		&& !item->Has<HistoryMessageForwarded>()
 		&& !item->history()->peer->isUser()
 		&& !item->history()->peer->isBroadcast()) {
 		const auto from = item->from();
