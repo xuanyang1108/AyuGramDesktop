@@ -578,17 +578,29 @@ QString Engine::validate(const QString &id) const {
 	if (!task) {
 		return QString::fromUtf8("找不到这个任务");
 	} else if (task->targets.empty()) {
-		return QString::fromUtf8("请先添加要发到的群");
+		return QString::fromUtf8("请先添加至少 1 个目标群");
 	} else if (task->rows.empty()) {
 		return QString::fromUtf8("请先导入聊天表格");
 	} else if (task->slots.empty()) {
 		return QString::fromUtf8("请至少留一个发送时段");
 	}
-	const auto missing = MissingRoles(*task);
-	if (missing > 0) {
-		return QString::fromUtf8("还有 ")
-			+ QString::number(missing)
-			+ QString::fromUtf8(" 个角色没有分配小号");
+	auto assigned = 0;
+	for (const auto &[accountId, role] : task->accountRole) {
+		if (!role.isEmpty()) {
+			++assigned;
+		}
+	}
+	if (!assigned) {
+		return QString::fromUtf8("请至少给 1 个小号分配表格角色");
+	}
+	auto sendable = 0;
+	for (const auto &row : task->rows) {
+		if (accountForRole(*task, row.role)) {
+			++sendable;
+		}
+	}
+	if (!sendable) {
+		return QString::fromUtf8("当前分配的小号在表格里没有对应的发言行");
 	}
 	return QString();
 }
@@ -803,8 +815,16 @@ void Engine::pump(const QString &id) {
 		+ QString::number(slot->maxSec)
 		+ QString::fromUtf8(" 秒");
 	auto &item = task->queue[task->cursor];
-	item.state = RowState::Countdown;
 	item.accountId = accountForRole(*task, item.row.role);
+	if (!item.accountId) {
+		item.state = RowState::Error;
+		item.error = QString::fromUtf8("未分配小号（已跳过）");
+		++task->cursor;
+		Recount(*task);
+		pump(id);
+		return;
+	}
+	item.state = RowState::Countdown;
 	schedule(id, RandomBetween(slot->minSec, slot->maxSec));
 }
 

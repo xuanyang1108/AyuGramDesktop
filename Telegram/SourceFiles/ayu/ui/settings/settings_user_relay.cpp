@@ -1930,7 +1930,14 @@ private:
 			hint);
 	}
 
+	void restoreScroll(int top) {
+		base::call_delayed(crl::time(0), this, [=] {
+			_scroll->scrollToY(top);
+		});
+	}
+
 	void showTableList() {
+		const auto top = (_tableTab && _tablePage == 0) ? _scroll->scrollTop() : 0;
 		_rulesTab = false;
 		_tableTab = true;
 		_tablePage = 0;
@@ -1946,9 +1953,13 @@ private:
 		_inner = _scroll->setOwnedWidget(std::move(owned));
 		_inner->resizeToWidth(std::max(width(), 1));
 		updateControls();
+		restoreScroll(top);
 	}
 
 	void showTableEdit(const QString &id) {
+		const auto top = (_tableTab && _tablePage == 1 && _tableTaskId == id)
+			? _scroll->scrollTop()
+			: 0;
 		_rulesTab = false;
 		_tableTab = true;
 		_tablePage = 1;
@@ -1965,9 +1976,13 @@ private:
 		_inner = _scroll->setOwnedWidget(std::move(owned));
 		_inner->resizeToWidth(std::max(width(), 1));
 		updateControls();
+		restoreScroll(top);
 	}
 
 	void showTableLive(const QString &id) {
+		const auto top = (_tableTab && _tablePage == 2 && _tableTaskId == id)
+			? _scroll->scrollTop()
+			: 0;
 		_rulesTab = false;
 		_tableTab = true;
 		_tablePage = 2;
@@ -1979,6 +1994,7 @@ private:
 		_inner = _scroll->setOwnedWidget(std::move(owned));
 		_inner->resizeToWidth(std::max(width(), 1));
 		updateControls();
+		restoreScroll(top);
 	}
 
 	void setAllEnabled(bool enabled) {
@@ -1996,6 +2012,7 @@ private:
 	}
 
 	void showOverview() {
+		const auto top = (!_rulesTab && !_tableTab) ? _scroll->scrollTop() : 0;
 		_rulesTab = false;
 		_tableTab = false;
 		_save = nullptr;
@@ -2035,6 +2052,7 @@ private:
 		_summary->update();
 		resizeToWidth(width());
 		updateControls();
+		restoreScroll(top);
 	}
 
 	void showRules(Main::Session *session) {

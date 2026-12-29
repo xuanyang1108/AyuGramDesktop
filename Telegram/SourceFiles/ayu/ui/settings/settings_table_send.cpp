@@ -41,11 +41,13 @@
 #include "window/window_controller.h"
 
 #include <QtCore/QObject>
+
+#include <map>
+#include <memory>
 #include <QtGui/QFontMetrics>
+#include <QtGui/QResizeEvent>
 #include <QtWidgets/QComboBox>
-#include <QtWidgets/QFrame>
 #include <QtWidgets/QLineEdit>
-#include <QtWidgets/QScrollArea>
 
 namespace Settings {
 namespace {
@@ -622,8 +624,13 @@ public:
 
 protected:
 	int resizeGetHeight(int newWidth) override {
-		_combo->setGeometry(newWidth - 136, 6, 128, 28);
+		placeCombo(newWidth);
 		return 40;
+	}
+
+	void resizeEvent(QResizeEvent *e) override {
+		RpWidget::resizeEvent(e);
+		placeCombo(width());
 	}
 
 	void paintEvent(QPaintEvent *) override {
@@ -639,7 +646,7 @@ protected:
 		p.setFont(st::semiboldFont);
 		p.drawText(QRect(8, 8, 24, 24), Qt::AlignCenter, FirstChar(_name));
 		auto left = 40;
-		const auto limit = width() - 144;
+		const auto limit = width() - 128 - 18;
 		p.setPen(QColor(17, 24, 39));
 		const auto name = Elide(_name, st::semiboldFont, std::max(limit - left, 24));
 		p.drawText(left, 25, name);
@@ -670,6 +677,15 @@ protected:
 	}
 
 private:
+	void placeCombo(int newWidth) {
+		constexpr auto kComboWidth = 128;
+		constexpr auto kComboHeight = 28;
+		const auto x = std::max(0, newWidth - kComboWidth - 8);
+		const auto y = (height() - kComboHeight) / 2;
+		_combo->setFixedSize(kComboWidth, kComboHeight);
+		_combo->setGeometry(x, y, kComboWidth, kComboHeight);
+	}
+
 	QString _name;
 	QString _remark;
 	bool _muted = false;
@@ -1071,12 +1087,9 @@ void FillTableSendList(
 		inner->add(object_ptr<GrayLine>(inner, groups), style::margins(0, 4, 0, 0));
 		auto people = QString::fromUtf8("参与小号：");
 		const auto missing = TableSend::MissingRoles(task);
-		if (missing > 0) {
-			people += QString::fromUtf8("未分配完（还差 ")
-				+ QString::number(missing)
-				+ QString::fromUtf8(" 个角色）");
-		} else {
+		{
 			auto first = true;
+			auto assigned = 0;
 			for (const auto &account : Core::App().domain().orderedAccounts()) {
 				if (!account->sessionExists()) {
 					continue;
@@ -1090,10 +1103,16 @@ void FillTableSendList(
 					people += QString::fromUtf8("、");
 				}
 				first = false;
+				++assigned;
 				people += account->session().user()->name()
 					+ QString::fromUtf8("(")
 					+ mapped->second
 					+ QString::fromUtf8(")");
+			}
+			if (!assigned) {
+				people += QString::fromUtf8("还没分配");
+			} else if (missing > 0) {
+				people += QString::fromUtf8(" · 其余角色将跳过");
 			}
 			if (task.status == TableSend::TaskStatus::Running) {
 				people += QString::fromUtf8(" · 下句 ")
@@ -1121,12 +1140,13 @@ void FillTableSendList(
 			buttons.push_back(Ui::CreateChild<SoftPillButton>(
 				actions, QString::fromUtf8("开始"), PillTone::Green));
 			buttons.back()->setClickedCallback([=] {
-				TableSend::Engine::Instance().start(id);
-				if (TableSend::Engine::Instance().validate(id).isEmpty()) {
-					openLive(id);
-				} else {
-					refresh();
+				const auto err = TableSend::Engine::Instance().validate(id);
+				if (!err.isEmpty()) {
+					window->uiShow()->showToast(err);
+					return;
 				}
+				TableSend::Engine::Instance().start(id);
+				openLive(id);
 			});
 		}
 		if (!task.queue.empty()) {
@@ -1340,17 +1360,7 @@ void FillTableSendEdit(
 		refresh();
 	});
 
-	const auto scrollHost = roleInner->add(
-		object_ptr<Ui::RpWidget>(roleInner),
-		style::margins(0, 8, 0, 0));
-	const auto scroll = Ui::CreateChild<QScrollArea>(scrollHost);
-	scroll->setFrameShape(QFrame::NoFrame);
-	scroll->setWidgetResizable(true);
-	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	scroll->setStyleSheet(QString::fromUtf8("QScrollArea { background: transparent; border: none; }"));
-	const auto body = new Ui::RpWidget(scroll);
-	scroll->setWidget(body);
-	auto accountRows = std::vector<AccountRow*>();
+	auto combos = std::make_shared<std::map<std::uint64_t, QComboBox*>>();
 	auto accountIndex = 0;
 	for (const auto &account : Core::App().domain().orderedAccounts()) {
 		if (!account->sessionExists()) {
@@ -1366,14 +1376,15 @@ void FillTableSendEdit(
 			}
 		}
 		const auto busy = TableSend::Engine::Instance().accountBusyTask(accountId, taskId);
-		const auto row = Ui::CreateChild<AccountRow>(
-			body,
-			session->user()->name(),
-			ReadRemark(session->userId()),
-			muted,
-			busy.isEmpty() ? QString() : (busy + QString::fromUtf8("占用")),
-			accountIndex++);
-		row->show();
+		const auto row = roleInner->add(
+			object_ptr<AccountRow>(
+				roleInner,
+				session->user()->name(),
+				ReadRemark(session->userId()),
+				muted,
+				busy.isEmpty() ? QString() : (busy + QString::fromUtf8("占用")),
+				accountIndex++),
+			style::margins(0, 6, 0, 0));
 		auto *combo = row->combo();
 		combo->addItem(QString::fromUtf8("不参与"));
 		auto selected = 0;
@@ -1386,6 +1397,7 @@ void FillTableSendEdit(
 		}
 		combo->setCurrentIndex(selected);
 		combo->setStyleSheet(ComboStyle(selected > 0));
+		(*combos)[accountId] = combo;
 		QObject::connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), [=](int index) {
 			auto *current = TableSend::Engine::Instance().task(taskId);
 			if (!current) {
@@ -1398,6 +1410,13 @@ void FillTableSendEdit(
 				for (auto &[otherId, otherRole] : current->accountRole) {
 					if (otherId != accountId && otherRole == role) {
 						otherRole = QString();
+						const auto other = combos->find(otherId);
+						if (other != combos->end() && other->second) {
+							const auto blocked = other->second->blockSignals(true);
+							other->second->setCurrentIndex(0);
+							other->second->setStyleSheet(ComboStyle(false));
+							other->second->blockSignals(blocked);
+						}
 					}
 				}
 				current->accountRole[accountId] = role;
@@ -1405,21 +1424,7 @@ void FillTableSendEdit(
 			combo->setStyleSheet(ComboStyle(index > 0));
 			TableSend::Engine::Instance().saveTask(*current);
 		});
-		accountRows.push_back(row);
 	}
-	const auto rowCount = int(accountRows.size());
-	const auto contentHeight = rowCount * 46;
-	const auto viewHeight = (rowCount > 6) ? 264 : std::max(contentHeight, 1);
-	scrollHost->resize(1, viewHeight);
-	scrollHost->widthValue() | rpl::on_next([=](int width) {
-		scroll->setGeometry(0, 0, width, viewHeight);
-		body->resize(width, std::max(contentHeight, viewHeight));
-		auto top = 0;
-		for (const auto row : accountRows) {
-			row->setGeometry(0, top, width, 40);
-			top += 46;
-		}
-	}, scrollHost->lifetime());
 
 	const auto slotCard = layout->add(
 		object_ptr<Card>(layout),
@@ -1526,12 +1531,13 @@ void FillTableSendEdit(
 			current->name = QString::fromUtf8("未命名任务");
 		}
 		TableSend::Engine::Instance().saveTask(*current);
-		TableSend::Engine::Instance().start(taskId);
-		if (TableSend::Engine::Instance().validate(taskId).isEmpty()) {
-			openLive(taskId);
-		} else {
-			refresh();
+		const auto err = TableSend::Engine::Instance().validate(taskId);
+		if (!err.isEmpty()) {
+			window->uiShow()->showToast(err);
+			return;
 		}
+		TableSend::Engine::Instance().start(taskId);
+		openLive(taskId);
 	});
 }
 
