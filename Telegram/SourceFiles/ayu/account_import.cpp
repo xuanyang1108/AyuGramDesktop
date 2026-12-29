@@ -13,8 +13,14 @@
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "mtproto/mtproto_auth_key.h"
+#include "config.h"
+#include "storage/details/storage_file_utilities.h"
+#include "storage/details/storage_settings_scheme.h"
+#include "storage/serialize_common.h"
 #include "storage/storage_account.h"
 #include "window/window_session_controller.h"
+
+#include <QtCore/QCryptographicHash>
 
 #include <QtCore/QDataStream>
 #include <QtCore/QDir>
@@ -38,6 +44,8 @@
 #include <QtWidgets/QVBoxLayout>
 
 #include <minizip/unzip.h>
+
+#include <cstring>
 
 namespace Ayu {
 namespace {
@@ -237,9 +245,102 @@ void CollectPath(const QString &path, std::vector<FoundAccount> &found) {
 	}
 }
 
+[[nodiscard]] quint64 DataNameKey(const QString &dataName) {
+	const auto hash = QCryptographicHash::hash(
+		dataName.toUtf8(),
+		QCryptographicHash::Md5);
+	auto key = quint64(0);
+	memcpy(&key, hash.constData(), sizeof(key));
+	return key;
+}
+
+[[nodiscard]] QString ComposeDataName(int index) {
+	return (index > 0)
+		? u"#"_q + QString::number(index + 1)
+		: QString();
+}
+
+[[nodiscard]] std::vector<QByteArray> ReadTdataAuth(const QString &tdataPath) {
+	auto result = std::vector<QByteArray>();
+	auto base = tdataPath;
+	if (!base.endsWith(u'/')) {
+		base += u'/';
+	}
+	using namespace Storage::details;
+	FileReadDescriptor keyData;
+	if (!ReadFile(keyData, u"key_data"_q, base)) {
+		return result;
+	}
+	QByteArray salt, keyEncrypted, infoEncrypted;
+	keyData.stream >> salt >> keyEncrypted >> infoEncrypted;
+	if (salt.size() != LocalEncryptSaltSize) {
+		return result;
+	}
+	const auto passKey = CreateLocalKey(QByteArray(), salt);
+	EncryptedDescriptor keyInner, info;
+	if (!DecryptLocal(keyInner, keyEncrypted, passKey)) {
+		return result;
+	}
+	const auto keyBytes = Serialize::read<MTP::AuthKey::Data>(keyInner.stream);
+	const auto localKey = std::make_shared<MTP::AuthKey>(keyBytes);
+	if (!DecryptLocal(info, infoEncrypted, localKey)) {
+		return result;
+	}
+	auto count = qint32(0);
+	info.stream >> count;
+	if (count <= 0 || count > 200) {
+		return result;
+	}
+	for (auto i = 0; i != count; ++i) {
+		auto index = qint32(0);
+		info.stream >> index;
+		if (index < 0) {
+			continue;
+		}
+		FileReadDescriptor mtp;
+		const auto name = ToFilePart(DataNameKey(ComposeDataName(index)));
+		if (!ReadEncryptedFile(mtp, name, base, localKey)) {
+			continue;
+		}
+		while (!mtp.stream.atEnd()) {
+			quint32 blockId = 0;
+			mtp.stream >> blockId;
+			if (blockId == quint32(dbiMtpAuthorization)) {
+				auto serialized = QByteArray();
+				mtp.stream >> serialized;
+				if (!serialized.isEmpty()) {
+					result.push_back(serialized);
+				}
+				break;
+			}
+			break;
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] QString ImportSerialized(const QByteArray &serialized) {
+	if (serialized.isEmpty()) {
+		return u"失败（授权数据为空）"_q;
+	}
+	if (AlreadyLoggedIn(0, serialized.mid(20, MTP::AuthKey::kSize))) {
+		return u"跳过（已登录）"_q;
+	}
+	const auto account = Core::App().domain().addImported(serialized);
+	return account ? u"成功"_q : u"失败（账号数量已达上限）"_q;
+}
+
 [[nodiscard]] QString ImportOne(const FoundAccount &item) {
 	if (!item.tdataPath.isEmpty()) {
-		return u"失败（已识别 tdata，当前导入需要可读取的授权；请同时提供 .session）"_q;
+		const auto auths = ReadTdataAuth(item.tdataPath);
+		if (auths.empty()) {
+			return u"失败（无法读取 tdata 授权，可能设置了本地密码）"_q;
+		}
+		auto notes = QStringList();
+		for (const auto &auth : auths) {
+			notes.push_back(ImportSerialized(auth));
+		}
+		return notes.join(u"，"_q);
 	}
 	auto dcId = qint32(0);
 	auto userId = quint64(0);
