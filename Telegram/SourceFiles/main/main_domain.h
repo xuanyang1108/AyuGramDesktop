@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/weak_ptr.h"
 
+#include <QtCore/QString>
+
 namespace Storage {
 class Domain;
 enum class StartResult : uchar;
@@ -70,7 +72,9 @@ public:
 	void notifyUnreadBadgeChanged();
 
 	[[nodiscard]] not_null<Main::Account*> add(MTP::Environment environment);
-	[[nodiscard]] Account *addImported(const QByteArray &serialized);
+	[[nodiscard]] Account *addImported(
+		const QByteArray &serialized,
+		QString *error = nullptr);
 	void maybeActivate(not_null<Main::Account*> account);
 	void activate(not_null<Main::Account*> account);
 	void addActivated(MTP::Environment environment, bool newWindow = false);

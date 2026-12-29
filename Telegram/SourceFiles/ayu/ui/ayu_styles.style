@@ -155,3 +155,13 @@ collectSearchButton: RoundButton(defaultActiveButton) {
 		font: font(13px semibold);
 	}
 }
+
+accountRemarkGap: 1px;
+accountRemarkBottom: 2px;
+accountRemarkLabel: FlatLabel(defaultFlatLabel) {
+	align: align(left);
+	textFg: windowSubTextFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(11px);
+	}
+}

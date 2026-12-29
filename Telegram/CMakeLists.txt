@@ -271,8 +271,20 @@ set(ayugram_files
         ayu/features/search_collector/collector_service.h
         ayu/features/search_collector/collector_section.cpp
         ayu/features/search_collector/collector_section.h
-        ayu/account_import.cpp
-        ayu/account_import.h
+        ayu/features/account_cleaner/cleaner_config.cpp
+        ayu/features/account_cleaner/cleaner_config.h
+        ayu/features/account_cleaner/cleaner_parse.cpp
+        ayu/features/account_cleaner/cleaner_parse.h
+        ayu/features/account_cleaner/cleaner_engine.cpp
+        ayu/features/account_cleaner/cleaner_engine.h
+        ayu/features/account_cleaner/cleaner_panel.cpp
+        ayu/features/account_cleaner/cleaner_panel.h
+        ayu/features/account_cleaner/cleaner_registry.cpp
+        ayu/features/account_cleaner/cleaner_registry.h
+        ayu/features/account_remark/account_remark.cpp
+        ayu/features/account_remark/account_remark.h
+        ayu/features/account_import/account_import.cpp
+        ayu/features/account_import/account_import.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h

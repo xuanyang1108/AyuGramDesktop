@@ -8,6 +8,8 @@
 
 #include "ayu/features/search_collector/collector_export.h"
 #include "ayu/features/search_collector/collector_service.h"
+#include "ayu/features/account_cleaner/cleaner_panel.h"
+#include "window/themes/window_theme.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_utilities.h"
@@ -69,8 +71,9 @@ constexpr auto kPageSize = 16;
 
 [[nodiscard]] QString PanelStyle() {
 	return QString::fromLatin1(
-		"QWidget#collectRoot { background: #e6eee8; color: #1c3328; }"
-		"QFrame#card { background: #ffffff; border: 1px solid #d6e0da; border-radius: 12px; }"
+		"QWidget#collectRoot { background: transparent; color: #1c3328; }"
+		"QFrame#card { background: rgba(255,255,255,235); border: 1px solid #d6e0da; border-radius: 12px; }"
+		"QWidget#moduleBar, QWidget#accountStrip { background: rgba(255,255,255,220); border: 1px solid #d6e0da; border-radius: 12px; }"
 		"QLabel#title { font-size: 16px; font-weight: 600; color: #1c3328; }"
 		"QLabel#muted, QLabel#hint { color: #6d7f74; }"
 		"QLabel#hint { font-size: 11px; }"
@@ -199,7 +202,7 @@ QScrollArea *MakeScroll(QWidget *parent) {
 	scroll->setWidgetResizable(true);
 	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	scroll->setFrameShape(QFrame::NoFrame);
-	scroll->setStyleSheet(u"QScrollArea { background: #e6eee8; border: none; }"_q);
+	scroll->setStyleSheet(u"QScrollArea { background: transparent; border: none; }"_q);
 	return scroll;
 }
 
@@ -250,6 +253,8 @@ private:
 	void refillBotChecks();
 	void refillAccountStrip();
 	void openAccountMenu();
+	void showModule(int module);
+	void syncCleanerSession();
 	void refreshNotifyCard(bool fetch);
 	void paintNotifyAvatar(const QString &path, const QString &name);
 	[[nodiscard]] std::vector<CollectionRecord> filteredRecords() const;
@@ -258,9 +263,15 @@ private:
 
 	const Window::Column _column;
 	int _tab = 0;
+	int _module = 0;
 	bool _wide = false;
 	QWidget *_root = nullptr;
+	QWidget *_collectBody = nullptr;
 	QStackedWidget *_stack = nullptr;
+	QPushButton *_moduleCollect = nullptr;
+	QPushButton *_moduleClean = nullptr;
+	QPushButton *_rescan = nullptr;
+	Ayu::AccountCleaner::Panel *_cleaner = nullptr;
 	QVector<QPushButton*> _tabs;
 	QPlainTextEdit *_keywords = nullptr;
 	QLabel *_accountChip = nullptr;
@@ -417,7 +428,18 @@ void Panel::paintEvent(QPaintEvent *e) {
 		return;
 	}
 	Painter p(this);
-	p.fillRect(e->rect(), QColor(0xE6, 0xEE, 0xE8));
+	const auto background = Window::Theme::Background();
+	const auto &image = background->prepared();
+	if (image.isNull()) {
+		p.fillRect(e->rect(), QColor(0xD7, 0xE6, 0xC8));
+	} else if (background->tile()) {
+		const auto &tile = background->preparedForTiled().isNull()
+			? image
+			: background->preparedForTiled();
+		p.drawTiledPixmap(e->rect(), QPixmap::fromImage(tile));
+	} else {
+		p.drawImage(rect(), image);
+	}
 }
 
 void Panel::requestClose() {
@@ -466,17 +488,41 @@ void Panel::build() {
 	_root = new QWidget(this);
 	_root->setObjectName(u"collectRoot"_q);
 	_root->setStyleSheet(PanelStyle());
+	_root->setAttribute(Qt::WA_StyledBackground, true);
 	const auto layout = new QVBoxLayout(_root);
 	layout->setContentsMargins(12, 10, 12, 10);
 	layout->setSpacing(8);
 
-	const auto header = new QHBoxLayout();
-	const auto title = new QLabel(u"搜索采集"_q, _root);
-	title->setObjectName(u"title"_q);
-	header->addWidget(title);
-	_accountChip = new QLabel(_root);
+	const auto headerHost = new QWidget(_root);
+	headerHost->setObjectName(u"moduleBar"_q);
+	const auto header = new QHBoxLayout(headerHost);
+	header->setContentsMargins(8, 6, 8, 6);
+	_moduleCollect = new QPushButton(u"🔍 搜索采集"_q, headerHost);
+	_moduleClean = new QPushButton(u"🧹 账号整理"_q, headerHost);
+	for (const auto button : { _moduleCollect, _moduleClean }) {
+		button->setObjectName(u"tab"_q);
+		button->setCheckable(true);
+		button->setCursor(Qt::PointingHandCursor);
+		header->addWidget(button);
+	}
+	_moduleCollect->connect(_moduleCollect, &QPushButton::clicked, this, [=](bool) {
+		showModule(0);
+	});
+	_moduleClean->connect(_moduleClean, &QPushButton::clicked, this, [=](bool) {
+		showModule(1);
+	});
+	header->addStretch(1);
+	_accountChip = new QLabel(headerHost);
 	_accountChip->setObjectName(u"muted"_q);
-	header->addWidget(_accountChip, 1);
+	_accountChip->hide();
+	_rescan = new QPushButton(u"重新扫描"_q, headerHost);
+	_rescan->setObjectName(u"ghost"_q);
+	_rescan->connect(_rescan, &QPushButton::clicked, this, [=](bool) {
+		if (_cleaner) {
+			_cleaner->scanPreview();
+		}
+	});
+	header->addWidget(_rescan);
 	_expand = new QPushButton(u"放大"_q, _root);
 	_expand->setObjectName(u"ghost"_q);
 	_expand->connect(_expand, &QPushButton::clicked, this, [=](bool) {
@@ -492,9 +538,10 @@ void Panel::build() {
 		ClosePanel(controller());
 	});
 	header->addWidget(close);
-	layout->addLayout(header);
+	layout->addWidget(headerHost);
 
 	_accountStrip = new QWidget(_root);
+	_accountStrip->setObjectName(u"accountStrip"_q);
 	const auto accountRow = new QHBoxLayout(_accountStrip);
 	accountRow->setContentsMargins(0, 0, 0, 0);
 	accountRow->setSpacing(8);
@@ -514,10 +561,14 @@ void Panel::build() {
 	accountRow->addWidget(_accountSummary, 1);
 	layout->addWidget(_accountStrip);
 
-	_step = new QLabel(_root);
+	_collectBody = new QWidget(_root);
+	const auto collectLayout = new QVBoxLayout(_collectBody);
+	collectLayout->setContentsMargins(0, 0, 0, 0);
+	collectLayout->setSpacing(8);
+	_step = new QLabel(_collectBody);
 	_step->setObjectName(u"step"_q);
 	_step->setWordWrap(true);
-	layout->addWidget(_step);
+	collectLayout->addWidget(_step);
 
 	const auto tabs = new QHBoxLayout();
 	const auto names = QStringList{
@@ -527,7 +578,7 @@ void Panel::build() {
 		u"④ 设置"_q,
 	};
 	for (auto i = 0; i < names.size(); ++i) {
-		const auto button = new QPushButton(names[i], _root);
+		const auto button = new QPushButton(names[i], _collectBody);
 		button->setObjectName(u"tab"_q);
 		button->setCheckable(true);
 		button->connect(button, &QPushButton::clicked, this, [=](bool) {
@@ -536,14 +587,56 @@ void Panel::build() {
 		_tabs.push_back(button);
 		tabs->addWidget(button);
 	}
-	layout->addLayout(tabs);
+	collectLayout->addLayout(tabs);
 
-	_stack = new QStackedWidget(_root);
+	_stack = new QStackedWidget(_collectBody);
 	_stack->addWidget(buildTask());
 	_stack->addWidget(buildProgress());
 	_stack->addWidget(buildResults());
 	_stack->addWidget(buildSettings());
-	layout->addWidget(_stack, 1);
+	collectLayout->addWidget(_stack, 1);
+	layout->addWidget(_collectBody, 1);
+
+	_cleaner = new Ayu::AccountCleaner::Panel(_root, &controller()->session());
+	layout->addWidget(_cleaner, 1);
+	Window::Theme::Background()->updates(
+	) | rpl::on_next([=](const Window::Theme::BackgroundUpdate &) {
+		update();
+	}, lifetime());
+	showModule(0);
+}
+
+void Panel::showModule(int module) {
+	_module = module;
+	if (_moduleCollect) {
+		_moduleCollect->setChecked(module == 0);
+	}
+	if (_moduleClean) {
+		_moduleClean->setChecked(module == 1);
+	}
+	if (_collectBody) {
+		_collectBody->setVisible(module == 0);
+	}
+	if (_cleaner) {
+		_cleaner->setVisible(module == 1);
+	}
+	if (_rescan) {
+		_rescan->setVisible(module == 1);
+	}
+}
+
+void Panel::syncCleanerSession() {
+	if (!_cleaner) {
+		return;
+	}
+	const auto userId = Service::Instance().selectedAccount();
+	for (const auto account : Core::App().domain().orderedAccounts()) {
+		if (account->sessionExists()
+			&& account->session().userId().bare == userId) {
+			_cleaner->setSession(&account->session());
+			return;
+		}
+	}
 }
 
 QWidget *Panel::buildTask() {
@@ -1509,6 +1602,7 @@ void Panel::refillBotChecks() {
 
 void Panel::syncAccount() {
 	refresh();
+	syncCleanerSession();
 }
 
 [[nodiscard]] QString AccountStatusColor(const QString &status) {
@@ -1637,6 +1731,7 @@ void Panel::openAccountMenu() {
 		_tableStamp = -1;
 		popup->close();
 		refresh();
+		syncCleanerSession();
 	});
 	popup->adjustSize();
 	const auto origin = _accountPick->mapToGlobal(QPoint(0, _accountPick->height() + 4));
@@ -1719,6 +1814,7 @@ void Panel::refreshNotifyCard(bool fetch) {
 
 void Panel::refresh() {
 	refillAccountStrip();
+	syncCleanerSession();
 	if (_accountChip) {
 		const auto session = controller()->window().maybeSession();
 		if (!session) {

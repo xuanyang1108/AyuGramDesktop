@@ -315,8 +315,17 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 	return account;
 }
 
-Account *Domain::addImported(const QByteArray &serialized) {
-	if (!started() || _accounts.size() >= size_t(maxAccounts())) {
+Account *Domain::addImported(const QByteArray &serialized, QString *error) {
+	if (!started()) {
+		if (error) {
+			*error = u"客户端尚未完成启动"_q;
+		}
+		return nullptr;
+	}
+	if (_accounts.size() >= size_t(maxAccounts())) {
+		if (error) {
+			*error = u"已达到账号数量上限"_q;
+		}
 		return nullptr;
 	}
 	auto index = 0;
@@ -546,7 +555,9 @@ int Domain::maxAccounts() const {
 			&& (d.account->session().premium()
 				|| d.account->session().isTestMode());
 	});
-	return std::min(int(premiumCount) + kMaxAccounts, kPremiumMaxAccounts);
+	return std::min(
+		std::max(kMaxAccounts, int(premiumCount) + kMaxAccounts),
+		kPremiumMaxAccounts);
 }
 
 rpl::producer<int> Domain::maxAccountsChanges() const {
