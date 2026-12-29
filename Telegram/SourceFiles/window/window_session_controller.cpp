@@ -132,6 +132,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/features/account_cleaner/cleaner_layout.h"
+#include "styles/style_ayu_styles.h"
 
 
 namespace Window {
@@ -2657,23 +2659,11 @@ auto SessionController::computeColumnLayout() const -> ColumnLayout {
 
 	if (useOneColumnLayout()) {
 		dialogsWidth = chatWidth = bodyWidth;
-	} else if (useNormalLayout()) {
+	} else {
 		layout = Adaptive::WindowLayout::Normal;
-		dialogsWidth = countDialogsWidthFromRatio(bodyWidth);
+		dialogsWidth = st::columnMinimalWidthLeft;
 		accumulate_min(dialogsWidth, bodyWidth - st::columnMinimalWidthMain);
 		chatWidth = bodyWidth - dialogsWidth;
-	} else {
-		layout = Adaptive::WindowLayout::ThreeColumn;
-		dialogsWidth = countDialogsWidthFromRatio(bodyWidth);
-		thirdWidth = countThirdColumnWidthFromRatio(bodyWidth);
-		auto shrink = shrinkDialogsAndThirdColumns(
-			dialogsWidth,
-			thirdWidth,
-			bodyWidth);
-		dialogsWidth = shrink.dialogsWidth;
-		thirdWidth = shrink.thirdWidth;
-
-		chatWidth = bodyWidth - dialogsWidth - thirdWidth;
 	}
 	return { bodyWidth, dialogsWidth, chatWidth, thirdWidth, layout };
 }
@@ -2683,10 +2673,9 @@ int SessionController::countDialogsWidthFromRatio(int bodyWidth) const {
 		return 0;
 	}
 	const auto nochat = !mainSectionShown();
-	const auto width = bodyWidth
-		* Core::App().settings().dialogsWidthRatio(nochat);
-	auto result = int(base::SafeRound(width));
+	auto result = st::columnMinimalWidthLeft;
 	accumulate_max(result, st::columnMinimalWidthLeft);
+	accumulate_min(result, std::max(bodyWidth - st::columnMinimalWidthMain, st::columnMinimalWidthLeft));
 //	accumulate_min(result, st::columnMaximalWidthLeft);
 	return result;
 }
@@ -3297,7 +3286,8 @@ int SessionController::filtersWidth() const {
 }
 
 bool SessionController::enoughSpaceForFilters() const {
-	return widget()->width() >= widget()->minimumWidth() + st::windowFiltersWidth;
+	return widget()->width()
+		>= (st::columnMinimalWidthLeft + st::columnMinimalWidthMain);
 }
 
 rpl::producer<bool> SessionController::enoughSpaceForFiltersValue() const {

@@ -88,6 +88,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang_auto.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "styles/style_info.h"
+#include "ayu/features/account_cleaner/cleaner_config.h"
+#include "ayu/features/account_cleaner/cleaner_layout.h"
+#include "ayu/features/account_import/account_import.h"
 
 
 namespace Window {
@@ -111,9 +114,7 @@ constexpr auto kPlayStatusLimit = 12;
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
-	return tr::ayu_AyuPreferences() | rpl::map([](const QString& text) {
-		return tr::link(text);
-	});
+	return rpl::single(tr::link(Ayu::AccountCleaner::Zh("导入账号")));
 }
 
 } // namespace
@@ -670,7 +671,7 @@ void MainMenu::setupAccountsToggle() {
 
 void MainMenu::setupSetEmojiStatus() {
 	_setEmojiStatus->overrideLinkClickHandler([=] {
-		_controller->showSettings(Settings::AyuMain::Id());
+		Ayu::AccountImport::ShowImportDialog(this);
 	});
 }
 
@@ -839,6 +840,12 @@ void MainMenu::setupMenu() {
 			_controller->session().supportTemplates().reload();
 		});
 	}
+	addAction(
+		rpl::single(Ayu::AccountCleaner::Zh("账号整理")),
+		{ &st::menuIconSettings }
+	)->setClickedCallback([=] {
+		Ayu::AccountCleaner::TogglePanel(controller);
+	});
 	addAction(
 		tr::lng_menu_settings(),
 		{ &st::menuIconSettings }

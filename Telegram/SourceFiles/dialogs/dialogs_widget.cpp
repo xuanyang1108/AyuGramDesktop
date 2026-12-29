@@ -103,6 +103,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_window.h"
 #include "base/qt/qt_common_adapters.h"
 
+#include <optional>
+
 #include <QtCore/QMimeData>
 #include <QtGui/QTextBlock>
 #include <QtWidgets/QScrollBar>
@@ -111,6 +113,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
+#include "ayu/features/account_cleaner/cleaner_config.h"
+#include "ayu/features/account_cleaner/cleaner_layout.h"
+#include "styles/style_ayu_styles.h"
 #include "base/platform/base_platform_haptic.h"
 
 
@@ -472,6 +477,10 @@ Widget::Widget(
 })
 , _searchForNarrowLayout(_searchControls, st::dialogsSearchForNarrowFilters)
 , _search(_searchControls, st::dialogsFilter, tr::lng_dlg_filter())
+, _cleanerSearch(
+	_searchControls,
+	rpl::single(Ayu::AccountCleaner::Zh("整理")),
+	st::accountCleanerSearchButton)
 , _chooseFromUser(
 	_searchControls,
 	object_ptr<Ui::IconButton>(this, st::dialogsSearchFrom))
@@ -755,6 +764,22 @@ Widget::Widget(
 	if (_stories) {
 		setupStories();
 	}
+
+	_cleanerSearch->setClickedCallback([=] {
+		Ayu::AccountCleaner::TogglePanel(controller);
+	});
+	_cleanerSearch->setAccessibleName(Ayu::AccountCleaner::Zh("整理"));
+	const auto refreshCleanerButton = [=] {
+		const auto open = Ayu::AccountCleaner::PanelOpen();
+		_cleanerSearch->setBrushOverride(std::optional<QBrush>(QBrush(open
+			? QColor(0x1f, 0x6e, 0x43)
+			: QColor(0x2e, 0x7d, 0x5a))));
+		_cleanerSearch->setTextFgOverride(std::optional<QColor>(QColor(0xff, 0xff, 0xff)));
+	};
+	refreshCleanerButton();
+	Ayu::AccountCleaner::PanelOpenValue() | rpl::on_next([=](bool) {
+		refreshCleanerButton();
+	}, _cleanerSearch->lifetime());
 
 	_searchForNarrowLayout->setAccessibleName(tr::lng_dlg_filter(tr::now));
 	_searchForNarrowLayout->setClickedCallback([=] {
@@ -4123,6 +4148,9 @@ void Widget::openChildList(
 		update();
 		_inner->update();
 		_search->setVisible(value < 1.);
+		if (_cleanerSearch) {
+			_cleanerSearch->setVisible(value < 1.);
+		}
 		if (!value && _childListShadow.get() != shadow) {
 			delete shadow;
 		}
@@ -4660,9 +4688,12 @@ void Widget::updateControlsGeometry() {
 		+ st::dialogsFilterPadding.x();
 	const auto filterRight = st::dialogsFilterSkip
 		+ st::dialogsFilterPadding.x();
-	const auto filterWidth = std::max(ratiow, smallw)
-		- filterLeft
-		- filterRight;
+	const auto cleanerWidth = (_cleanerSearch && _layout != Layout::Child)
+		? (_cleanerSearch->width() + st::accountCleanerSearchSkip)
+		: 0;
+	const auto filterWidth = std::max(
+		0,
+		std::max(ratiow, smallw) - filterLeft - filterRight - cleanerWidth);
 	const auto filterAreaHeight = st::topBarHeight;
 	_searchControls->setGeometry(0, filterAreaTop, ratiow, filterAreaHeight);
 	if (_subsectionTopBar) {
@@ -4679,6 +4710,17 @@ void Widget::updateControlsGeometry() {
 		filterTop,
 		filterWidth,
 		_search->height());
+	if (_cleanerSearch) {
+		const auto cleanerVisible = (_layout != Layout::Child)
+			&& (narrowRatio < 1.)
+			&& _search->isVisible();
+		_cleanerSearch->setVisible(cleanerVisible);
+		if (cleanerVisible) {
+			_cleanerSearch->moveToLeft(
+				filterLeft + filterWidth + st::accountCleanerSearchSkip,
+				filterTop + (_search->height() - _cleanerSearch->height()) / 2);
+		}
+	}
 
 	auto mainMenuLeft = anim::interpolate(
 		st::dialogsFilterPadding.x(),
