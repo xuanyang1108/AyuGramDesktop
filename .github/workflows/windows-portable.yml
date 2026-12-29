@@ -98,8 +98,7 @@ jobs:
             echo vcvars 14.44 failed. AyuGram's Windows instructions require MSVC 14.44 from docs/building-win.md.
             exit /b 1
           )
-          rem 64-bit cl.exe. A full parallel compile on this runner can
-          rem exhaust the precompiled-header heap.
+          rem 64-bit cl.exe. Two compiler processes can exhaust this runner.
           set PreferredToolArchitecture=x64
           rem Qt's parallel install has died on this runner with no error,
           rem after flooding the log. Keep that output in a file.
@@ -127,11 +126,11 @@ jobs:
           )
           call configure.bat x64 -C "%TDESKTOP_API_CACHE%"
           if errorlevel 1 exit /b 1
-          set "_CL_=/MP2 /Zm200"
+          set "_CL_=/MP1 /Zm400"
           if exist ..\out (
-            cmake --build ..\out --config Release --target Telegram -- /m:2 /nodeReuse:false
+            cmake --build ..\out --config Release --target Telegram -- /m:1 /nodeReuse:false
           ) else (
-            cmake --build out --config Release --target Telegram -- /m:2 /nodeReuse:false
+            cmake --build out --config Release --target Telegram -- /m:1 /nodeReuse:false
           )
           if errorlevel 1 (
             echo Retrying Telegram with one compiler process.
