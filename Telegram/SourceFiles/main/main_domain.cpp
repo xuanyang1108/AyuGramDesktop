@@ -315,6 +315,30 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 	return account;
 }
 
+Account *Domain::addImported(const QByteArray &serialized) {
+	if (!started() || _accounts.size() >= size_t(maxAccounts())) {
+		return nullptr;
+	}
+	auto index = 0;
+	while (ranges::contains(_accounts, index, &AccountWithIndex::index)) {
+		++index;
+	}
+	_accounts.push_back(AccountWithIndex{
+		.index = index,
+		.account = std::make_unique<Account>(this, _dataName, index)
+	});
+	const auto account = _accounts.back().account.get();
+	account->prepareToStartAdded(_local->localKey());
+	account->setMtpAuthorization(serialized);
+	account->local().writeMtpData();
+	account->start(std::make_unique<MTP::Config>(
+		MTP::Config(Core::App().fallbackProductionConfig())));
+	watchSession(account);
+	_accountsChanges.fire({});
+	_local->writeAccounts();
+	return account;
+}
+
 void Domain::addActivated(MTP::Environment environment, bool newWindow) {
 	const auto added = [&](not_null<Main::Account*> account) {
 		if (newWindow) {

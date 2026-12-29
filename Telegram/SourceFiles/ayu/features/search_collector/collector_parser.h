@@ -28,8 +28,10 @@ struct MarkupButton {
 	int column = 0;
 	QString text;
 	QByteArray data;
+	QString url;
+	uint64 iconId = 0;
 	bool callback = false;
-	bool url = false;
+	bool urlButton = false;
 };
 
 struct CategoryHit {
@@ -72,5 +74,14 @@ struct CaptchaSolve {
 	MarkupButton button;
 };
 [[nodiscard]] CaptchaSolve SolveCaptcha(not_null<HistoryItem*> item);
+
+struct UrlVerify {
+	bool found = false;
+	QString bot;
+	QString param;
+};
+[[nodiscard]] UrlVerify FindUrlVerify(not_null<HistoryItem*> item);
+[[nodiscard]] std::optional<MarkupButton> FindConfirmButton(
+	const std::vector<MarkupButton> &buttons);
 
 } // namespace Ayu::SearchCollect

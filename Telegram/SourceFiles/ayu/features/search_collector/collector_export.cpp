@@ -309,7 +309,8 @@ QString ExportFileName(
 		const std::vector<ResultRow> &rows,
 		const QString &keywordHint,
 		const QString &extension,
-		const QString &accountName) {
+		const QString &accountName,
+		int skipCount) {
 	auto groups = 0;
 	auto channels = 0;
 	for (const auto &row : rows) {
@@ -332,8 +333,13 @@ QString ExportFileName(
 		+ u"_群"_q
 		+ QString::number(groups)
 		+ u"_频道"_q
-		+ QString::number(channels)
-		+ extension;
+		+ QString::number(channels);
+	if (skipCount > 0 && groups == 0 && channels == 0) {
+		name += u"_全跳验证"_q;
+	} else if (skipCount > 0) {
+		name += u"_"_q + QString::number(skipCount) + u"跳验证"_q;
+	}
+	name += extension;
 	return SanitizeFilePart(name.left(name.size() - extension.size()))
 		+ extension;
 }
@@ -341,7 +347,8 @@ QString ExportFileName(
 QByteArray BuildXlsx(
 		const std::vector<ResultRow> &rows,
 		int,
-		bool) {
+		bool,
+		const std::vector<CaptchaSkip> &skips) {
 	auto latestByKeyword = QHash<QString, int>();
 	auto firstByKeyword = QHash<QString, int>();
 	for (const auto &row : rows) {
@@ -469,6 +476,31 @@ QByteArray BuildXlsx(
 				others,
 				{ 8, 10, 32, 38, 12, 16, 16, 12, 18 },
 				otherFresh),
+		});
+	}
+	if (!skips.empty()) {
+		auto body = std::vector<QStringList>();
+		for (const auto &skip : skips) {
+			body.push_back({
+				skip.keyword,
+				skip.bot,
+				u"⚠️ 跳验证"_q,
+				skip.reason,
+				skip.time,
+			});
+		}
+		sheets.push_back({
+			u"跳验证记录"_q,
+			SheetXml(
+				{
+					u"关键词"_q,
+					u"机器人"_q,
+					u"状态"_q,
+					u"说明"_q,
+					u"触发时间"_q,
+				},
+				body,
+				{ 16, 16, 14, 28, 22 }),
 		});
 	}
 	if (sheets.empty()) {

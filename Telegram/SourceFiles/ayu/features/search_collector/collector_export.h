@@ -14,12 +14,14 @@ namespace Ayu::SearchCollect {
 [[nodiscard]] QByteArray BuildXlsx(
 	const std::vector<ResultRow> &rows,
 	int latestRunId = 0,
-	bool highlightLatest = false);
+	bool highlightLatest = false,
+	const std::vector<CaptchaSkip> &skips = {});
 [[nodiscard]] QString ExportFileName(
 	const std::vector<ResultRow> &rows,
 	const QString &keywordHint = QString(),
 	const QString &extension = u".xlsx"_q,
-	const QString &accountName = QString());
+	const QString &accountName = QString(),
+	int skipCount = 0);
 [[nodiscard]] bool WriteExportFile(
 	const QString &path,
 	const QByteArray &bytes);

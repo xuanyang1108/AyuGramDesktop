@@ -100,6 +100,17 @@ struct CollectionRecord {
 	int groupCount = 0;
 	int channelCount = 0;
 	int totalCount = 0;
+	int skipCount = 0;
+	QString skipDetail;
+	bool allSkipped = false;
+};
+
+struct CaptchaSkip {
+	QString keyword;
+	QString bot;
+	QString reason;
+	QString time;
+	int runId = 0;
 };
 
 struct ResultRow {

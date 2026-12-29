@@ -217,6 +217,7 @@ AccountJob::AccountJob(uint64 userId, not_null<Service*> owner)
 	const auto saved = LoadCollector(userId);
 	_records = saved.records;
 	_results = saved.items;
+	_skips = saved.skips;
 	_timer.setCallback([=] { onTimer(); });
 	_quiet.setCallback([=] { onQuiet(); });
 	rebuildLinkIndex();
@@ -230,7 +231,7 @@ AccountJob::AccountJob(uint64 userId, not_null<Service*> owner)
 
 void AccountJob::persist() {
 	recountRecords();
-	SaveCollector(_ownerUserId, { _records, _results });
+	SaveCollector(_ownerUserId, { _records, _results, _skips });
 }
 
 QString AccountJob::statusLabel() const {
@@ -301,6 +302,19 @@ std::vector<ResultRow> AccountJob::resultsForKeyword(const QString &keyword) con
 	return rows;
 }
 
+std::vector<CaptchaSkip> AccountJob::skipsForKeyword(const QString &keyword) const {
+	auto result = std::vector<CaptchaSkip>();
+	for (const auto &skip : _skips) {
+		if (keyword.trimmed().isEmpty()
+			|| skip.keyword.trimmed().compare(
+				keyword.trimmed(),
+				Qt::CaseInsensitive) == 0) {
+			result.push_back(skip);
+		}
+	}
+	return result;
+}
+
 std::vector<CollectionRecord> AccountJob::keywordRecords() const {
 	struct Bucket {
 		CollectionRecord record;
@@ -355,6 +369,53 @@ std::vector<CollectionRecord> AccountJob::keywordRecords() const {
 			: u"首采"_q;
 		result.push_back(bucket.record);
 	}
+	for (const auto &skip : _skips) {
+		const auto key = skip.keyword.trimmed().toLower();
+		if (key.isEmpty()) {
+			continue;
+		}
+		auto found = false;
+		for (auto &record : result) {
+			if (record.keywords.trimmed().toLower() == key) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			auto record = CollectionRecord();
+			record.keywords = skip.keyword.trimmed();
+			record.startedAt = QDateTime::currentSecsSinceEpoch();
+			record.status = u"首采"_q;
+			result.push_back(record);
+		}
+	}
+	for (auto &record : result) {
+		auto bots = QStringList();
+		auto detail = QStringList();
+		for (const auto &skip : _skips) {
+			if (skip.keyword.trimmed().compare(
+					record.keywords.trimmed(),
+					Qt::CaseInsensitive) != 0) {
+				continue;
+			}
+			++record.skipCount;
+			if (!bots.contains(skip.bot, Qt::CaseInsensitive)) {
+				bots.push_back(skip.bot);
+			}
+			detail.push_back(u"⚠️ @"_q + skip.bot + u" · "_q + skip.reason);
+		}
+		record.skipDetail = detail.join(u"\n"_q);
+		record.allSkipped = record.skipCount > 0
+			&& record.groupCount == 0
+			&& record.channelCount == 0;
+		if (record.allSkipped) {
+			record.status = u"⚠️ 跳验证"_q;
+		} else if (record.skipCount > 0) {
+			record.status += u" ⚠️ "_q
+				+ QString::number(record.skipCount)
+				+ u"跳验证"_q;
+		}
+	}
 	std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
 		return a.startedAt > b.startedAt;
 	});
@@ -383,7 +444,8 @@ void AccountJob::exportFinishedKeywords() {
 		}
 		seen.insert(key);
 		const auto rows = resultsForKeyword(keyword);
-		if (rows.empty()) {
+		const auto skips = skipsForKeyword(keyword);
+		if (rows.empty() && skips.empty()) {
 			continue;
 		}
 		auto latest = 0;
@@ -396,11 +458,12 @@ void AccountJob::exportFinishedKeywords() {
 			rows,
 			keyword,
 			u".xlsx"_q,
-			accountLabel(_ownerUserId));
+			accountLabel(_ownerUserId),
+			int(skips.size()));
 		const auto path = QDir(dirPath).filePath(name);
 		if (WriteExportFile(
 				path,
-				BuildXlsx(rows, latest, runs.size() > 1))) {
+				BuildXlsx(rows, latest, runs.size() > 1, skips))) {
 			log(u"已自动保存 "_q + path);
 		} else {
 			log(u"自动保存失败："_q + path);
@@ -415,6 +478,11 @@ void AccountJob::deleteKeyword(const QString &keyword) {
 			return row.keyword.trimmed().compare(key, Qt::CaseInsensitive) == 0;
 		}),
 		_results.end());
+	_skips.erase(
+		std::remove_if(_skips.begin(), _skips.end(), [&](const CaptchaSkip &skip) {
+			return skip.keyword.trimmed().compare(key, Qt::CaseInsensitive) == 0;
+		}),
+		_skips.end());
 	rebuildLinkIndex();
 	persist();
 	publish();
@@ -456,6 +524,7 @@ void AccountJob::resetSettings() {
 void AccountJob::clearResults() {
 	_results.clear();
 	_records.clear();
+	_skips.clear();
 	_links.clear();
 	_nextId = 0;
 	_nextRunId = 0;
@@ -534,23 +603,54 @@ void AccountJob::publish() {
 		const auto finished = ranges::contains(
 			_finishedBots,
 			_bots[i].username);
-		if (ranges::contains(_captchaSkippedBots, _bots[i].username)
-			&& !ranges::contains(_finishedBots, _bots[i].username)
-			&& !(_running && i == _botIndex)) {
+		const auto skippedNow = ranges::contains(
+			_captchaSkippedBots,
+			_bots[i].username);
+		const auto skippedList = _botSkippedKeywords.value(_bots[i].username);
+		const auto doneCount = _botDoneKeywords.value(_bots[i].username);
+		if ((skippedNow || !skippedList.isEmpty())
+			&& !(_running && i == _botIndex && !skippedNow)) {
 			status.state = u"⚠️"_q;
-			status.detail = u"跳验证"_q;
+			if (_keywords.size() <= 1) {
+				status.detail = u"跳验证"_q;
+			} else if (doneCount > 0) {
+				status.detail = u"完成 %1 词 / 跳验证 %2 词（%3）"_q
+					.arg(doneCount)
+					.arg(skippedList.size())
+					.arg(skippedList.join(u"、"_q));
+			} else if (skippedList.size() > 1) {
+				status.detail = u"跳验证（%1）"_q.arg(skippedList.join(u"、"_q));
+			} else {
+				status.detail = u"跳验证"_q;
+			}
 		} else if (!_running && _progress.completed) {
 			auto groups = 0;
 			auto channels = 0;
 			countRunItems(_bots[i].username, QString(), groups, channels);
 			status.state = u"✅"_q;
-			status.detail = _progress.hasHistoryContext
-				? u"已完成（去重后新增 群 %1 / 频道 %2）"_q
-					.arg(groups)
-					.arg(channels)
-				: u"已完成（群 %1 / 频道 %2）"_q
+			if (_keywords.size() > 1) {
+				status.detail = u"已完成 %1 词（群 %2 / 频道 %3）"_q
+					.arg(std::max(doneCount, int(_keywords.size())))
 					.arg(groups)
 					.arg(channels);
+			} else {
+				status.detail = _progress.hasHistoryContext
+					? u"已完成（去重后新增 群 %1 / 频道 %2）"_q
+						.arg(groups)
+						.arg(channels)
+					: u"已完成（群 %1 / 频道 %2）"_q
+						.arg(groups)
+						.arg(channels);
+			}
+		} else if ((finished || doneCount > 0) && _running && _keywords.size() > 1) {
+			auto groups = 0;
+			auto channels = 0;
+			countRunItems(_bots[i].username, QString(), groups, channels);
+			status.state = u"✅"_q;
+			status.detail = u"已完成 %1 词（群 %2 / 频道 %3）"_q
+				.arg(std::max(doneCount, 1))
+				.arg(groups)
+				.arg(channels);
 		} else if (finished && _running) {
 			auto groups = 0;
 			auto channels = 0;
@@ -1160,7 +1260,7 @@ void AccountJob::onMessage(not_null<HistoryItem*> item) {
 			return;
 		}
 		const auto text = item->originalText().text;
-		if (SolveCaptcha(item).captcha) {
+		if (SolveCaptcha(item).captcha || FindUrlVerify(item).found) {
 			_resultId = item->id;
 			handleCaptcha(item);
 			return;
@@ -1198,8 +1298,14 @@ void AccountJob::resolveBot() {
 		return;
 	}
 	const auto username = CleanUsername(_bots[_botIndex].username);
+	if (_captchaStreak.value(username) >= 2) {
+		noteCaptchaSkip(u"连续验证失败，本批后续关键词跳过"_q);
+		finishBotKeyword(false);
+		return;
+	}
 	_captchaTries = 0;
 	_captchaPending = false;
+	_urlVerify = false;
 	_progress.headline = u"@%1 准备搜索"_q.arg(username);
 	log(u"解析 @%1"_q.arg(username));
 	publish();
@@ -1798,6 +1904,9 @@ void AccountJob::noteBotKeywordDone() {
 	if (!ranges::contains(_finishedBots, _bots[_botIndex].username)) {
 		_finishedBots.push_back(_bots[_botIndex].username);
 	}
+	const auto username = _bots[_botIndex].username;
+	_botDoneKeywords[username] = _botDoneKeywords.value(username) + 1;
+	_captchaStreak[username] = 0;
 }
 
 void AccountJob::noteSearchStageDone() {
@@ -1823,15 +1932,37 @@ void AccountJob::advanceCategory() {
 	resetHomeNav();
 }
 
-void AccountJob::skipCaptcha() {
-	if (_botIndex >= 0 && _botIndex < int(_bots.size())) {
-		const auto username = _bots[_botIndex].username;
-		if (!ranges::contains(_captchaSkippedBots, username)) {
-			_captchaSkippedBots.push_back(username);
-		}
-		log(u"@%1 跳验证"_q.arg(username));
+void AccountJob::noteCaptchaSkip(const QString &reason) {
+	if (_botIndex < 0 || _botIndex >= int(_bots.size())) {
+		return;
 	}
+	const auto username = _bots[_botIndex].username;
+	const auto keyword = (_keywordIndex >= 0 && _keywordIndex < int(_keywords.size()))
+		? _keywords[_keywordIndex]
+		: QString();
+	if (!ranges::contains(_captchaSkippedBots, username)) {
+		_captchaSkippedBots.push_back(username);
+	}
+	auto &list = _botSkippedKeywords[username];
+	if (!keyword.isEmpty() && !list.contains(keyword)) {
+		list.push_back(keyword);
+	}
+	_captchaStreak[username] = _captchaStreak.value(username) + 1;
+	auto skip = CaptchaSkip();
+	skip.keyword = keyword;
+	skip.bot = username;
+	skip.reason = reason;
+	skip.time = QDateTime::currentDateTime().toString(u"yyyy-MM-dd HH:mm:ss"_q);
+	skip.runId = _currentRunId;
+	_skips.push_back(std::move(skip));
+	persist();
+	log(u"@%1 跳验证"_q.arg(username));
+}
+
+void AccountJob::skipCaptcha() {
+	noteCaptchaSkip(u"触发跳转验证未自动通过"_q);
 	_captchaPending = false;
+	_urlVerify = false;
 	finishBotKeyword(false);
 }
 
@@ -1872,8 +2003,112 @@ void AccountJob::afterCaptchaClick() {
 	skipCaptcha();
 }
 
+void AccountJob::finishUrlVerify(bool ok) {
+	_urlVerify = false;
+	_captchaPending = false;
+	if (_searchPeerId) {
+		_peerId = _searchPeerId;
+	}
+	if (!ok) {
+		skipCaptcha();
+		return;
+	}
+	log(u"跳转验证已处理，重新发送关键词"_q);
+	enter(Phase::SendKeyword);
+}
+
+void AccountJob::beginUrlVerify(const UrlVerify &verify) {
+	if (!_bind || _captchaPending) {
+		return;
+	}
+	_captchaPending = true;
+	_urlVerify = true;
+	_searchPeerId = _peerId;
+	_verifyBot = verify.bot;
+	_verifyParam = verify.param;
+	log(u"开始跳转验证 @%1"_q.arg(verify.bot));
+	const auto session = _bind->session;
+	const auto adopt = [=](not_null<PeerData*> peer) {
+		if (!peer->isUser() || !peer->asUser()->isBot()) {
+			finishUrlVerify(false);
+			return;
+		}
+		_verifyPeerId = peer->id;
+		const auto history = session->data().history(peer);
+		auto action = Api::SendAction(history);
+		action.clearDraft = false;
+		auto message = Api::MessageToSend(std::move(action));
+		message.textWithTags = { u"/start "_q + _verifyParam };
+		session->api().sendMessage(std::move(message));
+		arm(crl::time(3000), [=] {
+			if (!_urlVerify || !_bind) {
+				return;
+			}
+			const auto verifyPeer = _bind->session->data().peerLoaded(_verifyPeerId);
+			if (!verifyPeer) {
+				finishUrlVerify(false);
+				return;
+			}
+			const auto history = _bind->session->data().history(verifyPeer);
+			const auto last = history->lastMessage();
+			if (!last) {
+				finishUrlVerify(false);
+				return;
+			}
+			const auto confirm = FindConfirmButton(ReadButtons(last));
+			if (!confirm) {
+				finishUrlVerify(true);
+				return;
+			}
+			_bind->api.request(MTPmessages_GetBotCallbackAnswer(
+				MTP_flags(MTPmessages_GetBotCallbackAnswer::Flag::f_data),
+				verifyPeer->input(),
+				MTP_int(last->id),
+				MTP_bytes(confirm->data),
+				MTP_inputCheckPasswordEmpty()
+			)).send();
+			arm(crl::time(2500), [=] { finishUrlVerify(true); });
+		});
+	};
+	if (const auto peer = session->data().peerByUsername(verify.bot)) {
+		adopt(peer);
+		return;
+	}
+	using Flag = MTPcontacts_ResolveUsername::Flag;
+	_bind->api.request(MTPcontacts_ResolveUsername(
+		MTP_flags(Flag()),
+		MTP_string(verify.bot),
+		MTP_string(QString())
+	)).done([=](const MTPcontacts_ResolvedPeer &result) {
+		result.match([&](const MTPDcontacts_resolvedPeer &data) {
+			session->data().processUsers(data.vusers());
+			session->data().processChats(data.vchats());
+			const auto peerId = peerFromMTP(data.vpeer());
+			if (const auto peer = session->data().peerLoaded(peerId)) {
+				adopt(peer);
+			} else {
+				finishUrlVerify(false);
+			}
+		});
+	}).fail([=](const MTP::Error &) {
+		finishUrlVerify(false);
+	}).send();
+}
+
 void AccountJob::handleCaptcha(not_null<HistoryItem*> item) {
 	if (_captchaPending) {
+		return;
+	}
+	const auto username = (_botIndex >= 0 && _botIndex < int(_bots.size()))
+		? _bots[_botIndex].username
+		: QString();
+	if (!username.isEmpty() && _captchaStreak.value(username) >= 2) {
+		skipCaptcha();
+		return;
+	}
+	const auto urlVerify = FindUrlVerify(item);
+	if (urlVerify.found) {
+		beginUrlVerify(urlVerify);
 		return;
 	}
 	const auto solved = SolveCaptcha(item);
@@ -2406,6 +2641,9 @@ void AccountJob::start(
 	_searchStageLogged = false;
 	_finishedBots.clear();
 	_captchaSkippedBots.clear();
+	_botSkippedKeywords.clear();
+	_botDoneKeywords.clear();
+	_captchaStreak.clear();
 	_progress.completed = false;
 	persist();
 	_botIndex = 0;
@@ -2557,15 +2795,22 @@ void AccountJob::sendFinishedExcel(Main::Session *session) {
 		return;
 	}
 	auto rows = resultsForRun(_countRunId);
-	if (rows.empty()) {
+	auto skips = std::vector<CaptchaSkip>();
+	for (const auto &skip : _skips) {
+		if (!_countRunId || skip.runId == _countRunId) {
+			skips.push_back(skip);
+		}
+	}
+	if (rows.empty() && skips.empty()) {
 		return;
 	}
 	const auto filename = ExportFileName(
 		rows,
 		QString(),
 		u".xlsx"_q,
-		accountLabel(_ownerUserId));
-	const auto bytes = BuildXlsx(rows);
+		accountLabel(_ownerUserId),
+		int(skips.size()));
+	const auto bytes = BuildXlsx(rows, 0, false, skips);
 	const auto caption = (_progress.hasHistoryContext
 		? u"【搜索采集】结果表格\n关键词：%1\n完成时间：%2\n群组：已采集 %3 / 去重 %4 / 去重后新增 %5\n频道：已采集 %6 / 去重 %7 / 去重后新增 %8\n与历史对照去重后新增\n工作号：%9\n剩余备用号：%10"_q
 		: u"【搜索采集】结果表格\n关键词：%1\n完成时间：%2\n群组：已采集 %3 / 去重 %4 / 最终 %5\n频道：已采集 %6 / 去重 %7 / 最终 %8\n工作号：%9\n剩余备用号：%10"_q)
@@ -2714,6 +2959,10 @@ std::vector<ResultRow> Service::resultsForKeyword(const QString &keyword) const 
 
 std::vector<CollectionRecord> Service::keywordRecords() const {
 	return const_cast<Service*>(this)->selectedJob().keywordRecords();
+}
+
+std::vector<CaptchaSkip> Service::skipsForKeyword(const QString &keyword) const {
+	return const_cast<Service*>(this)->selectedJob().skipsForKeyword(keyword);
 }
 
 void Service::setExportDir(const QString &path) {

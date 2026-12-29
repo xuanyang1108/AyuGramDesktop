@@ -255,7 +255,8 @@ struct LineSpan {
 		|| data.contains(u"buy"_q)) {
 		return std::nullopt;
 	}
-	if (ContainsAny(data, { u"channel"_q }) && !data.contains(u"group"_q)) {
+	if (ContainsAny(data, { u"channel"_q, u"pindao"_q })
+		&& !data.contains(u"group"_q)) {
 		return Category::Channel;
 	}
 	if (ContainsAny(data, { u"video"_q })) {
@@ -276,7 +277,8 @@ struct LineSpan {
 	if (ContainsAny(data, { u"file"_q, u"doc"_q, u"document"_q })) {
 		return Category::File;
 	}
-	if (ContainsAny(data, { u"group"_q }) && !data.contains(u"channel"_q)) {
+	if (ContainsAny(data, { u"group"_q, u"supergroup"_q, u"qun"_q })
+		&& !data.contains(u"channel"_q)) {
 		return Category::Group;
 	}
 	return std::nullopt;
@@ -671,8 +673,12 @@ std::vector<MarkupButton> ReadButtons(not_null<HistoryItem*> item) {
 			entry.column = column;
 			entry.text = button.text;
 			entry.data = button.data;
+			entry.iconId = button.visual.iconId;
 			entry.callback = (button.type == Type::Callback);
-			entry.url = (button.type == Type::Url);
+			entry.urlButton = (button.type == Type::Url);
+			if (entry.urlButton) {
+				entry.url = QString::fromUtf8(button.data);
+			}
 			result.push_back(std::move(entry));
 		}
 	}
@@ -707,6 +713,43 @@ std::vector<CategoryHit> FindCategoryButtons(
 			button.column,
 			button.data,
 			button.text,
+		});
+	}
+	if (!result.empty()) {
+		return result;
+	}
+	auto firstRow = std::vector<MarkupButton>();
+	for (const auto &button : buttons) {
+		if (button.row == 0 && button.callback && !button.data.isEmpty()) {
+			firstRow.push_back(button);
+		}
+	}
+	if (firstRow.size() < 3) {
+		return result;
+	}
+	for (const auto &button : firstRow) {
+		const auto folded = FoldButton(button.text);
+		if (!folded.isEmpty() && folded.size() > 2) {
+			return result;
+		}
+	}
+	const Category order[] = {
+		Category::Group,
+		Category::Channel,
+		Category::Video,
+		Category::File,
+		Category::Image,
+		Category::Audio,
+		Category::Text,
+		Category::Bot,
+	};
+	for (auto i = 0; i < int(firstRow.size()) && i < 8; ++i) {
+		result.push_back({
+			order[i],
+			firstRow[i].row,
+			firstRow[i].column,
+			firstRow[i].data,
+			firstRow[i].text,
 		});
 	}
 	return result;
@@ -858,7 +901,10 @@ std::vector<ParsedRow> ParseResultMessage(
 		}
 		auto category = CategoryFromLine(trimmed);
 		const auto ad = IsAdLine(trimmed);
-		if (!category && !ad && activeCategory && !link.isEmpty()) {
+		const auto membersHint = SplitMembers(trimmed);
+		if (!category && !ad && activeCategory && !link.isEmpty()
+			&& (!membersHint.members.isEmpty()
+				|| trimmed.contains(u"t.me/"_q, Qt::CaseInsensitive))) {
 			category = activeCategory;
 		}
 		if (!category && !ad) {
@@ -1033,6 +1079,55 @@ CaptchaSolve SolveCaptcha(not_null<HistoryItem*> item) {
 		}
 	}
 	return result;
+}
+
+UrlVerify FindUrlVerify(not_null<HistoryItem*> item) {
+	auto result = UrlVerify();
+	const auto text = item->originalText().text;
+	const auto buttons = ReadButtons(item);
+	static const auto kLink = QRegularExpression(
+		uR"((?:https?://)?t\.me/([A-Za-z0-9_]{4,})\?start=([A-Za-z0-9_\-]+))"_q,
+		QRegularExpression::CaseInsensitiveOption);
+	const auto consider = [&](const QString &url) {
+		const auto match = kLink.match(url);
+		if (!match.hasMatch()) {
+			return false;
+		}
+		result.found = true;
+		result.bot = match.captured(1);
+		result.param = match.captured(2);
+		return true;
+	};
+	for (const auto &button : buttons) {
+		if (button.urlButton && consider(button.url)) {
+			return result;
+		}
+	}
+	const auto prompt = text.contains(u"验证"_q)
+		|| text.contains(u"点我启动"_q)
+		|| text.contains(u"完成验证"_q);
+	if (prompt) {
+		consider(text);
+	}
+	return result;
+}
+
+std::optional<MarkupButton> FindConfirmButton(
+		const std::vector<MarkupButton> &buttons) {
+	for (const auto &button : buttons) {
+		if (!button.callback || button.data.isEmpty()) {
+			continue;
+		}
+		const auto folded = button.text.trimmed().toLower();
+		if (folded.contains(u"验证"_q)
+			|| folded.contains(u"确认"_q)
+			|| folded.contains(u"开始验证"_q)
+			|| folded.contains(u"我不是机器人"_q)
+			|| folded.contains(u"通过"_q)) {
+			return button;
+		}
+	}
+	return std::nullopt;
 }
 
 } // namespace Ayu::SearchCollect

@@ -35,6 +35,9 @@ public:
 	void startAdded(
 		not_null<Main::Account*> account,
 		std::unique_ptr<MTP::Config> config);
+	[[nodiscard]] MTP::AuthKeyPtr localKey() const {
+		return _localKey;
+	}
 	void writeAccounts();
 	void startFromScratch();
 

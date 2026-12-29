@@ -709,7 +709,10 @@ void Panel::exportRows(
 		rows,
 		keyword,
 		asXlsx ? u".xlsx"_q : u".csv"_q,
-		Service::Instance().exportAccountName());
+		Service::Instance().exportAccountName(),
+		keyword.trimmed().isEmpty()
+			? 0
+			: int(Service::Instance().skipsForKeyword(keyword).size()));
 	FileDialog::GetWritePath(
 		this,
 		asXlsx ? u"导出 Excel"_q : u"导出 CSV"_q,
@@ -719,7 +722,13 @@ void Panel::exportRows(
 			if (path.isEmpty()) {
 				return;
 			}
-			const auto bytes = asXlsx ? BuildXlsx(rows) : BuildCsv(rows);
+			const auto bytes = asXlsx
+				? BuildXlsx(
+					rows,
+					0,
+					false,
+					Service::Instance().skipsForKeyword(keyword))
+				: BuildCsv(rows);
 			if (!WriteExportFile(path, bytes)) {
 				return;
 			}
@@ -786,15 +795,29 @@ void Panel::refillTable() {
 		time->setData(Qt::UserRole, record.keywords);
 		time->setToolTip(record.status);
 		_table->setItem(index, 0, time);
-		const auto updated = (record.status == u"更新"_q);
+		const auto updated = record.status.contains(u"更新"_q);
 		const auto badge = new QLabel(record.status, _table);
 		badge->setAlignment(Qt::AlignCenter);
-		badge->setStyleSheet(updated
-			? u"background:#E8F5EE; color:#1A7A4A; border-radius:8px; padding:2px 6px;"_q
-			: u"background:#EBF2FC; color:#2663C4; border-radius:8px; padding:2px 6px;"_q);
+		badge->setWordWrap(true);
+		if (record.allSkipped) {
+			badge->setStyleSheet(
+				u"background:#FDE8D0; color:#9A3412; border-radius:8px; padding:2px 6px;"_q);
+		} else if (record.skipCount > 0) {
+			badge->setStyleSheet(
+				u"background:#FFF6E8; color:#B45309; border-radius:8px; padding:2px 6px;"_q);
+		} else {
+			badge->setStyleSheet(updated
+				? u"background:#E8F5EE; color:#1A7A4A; border-radius:8px; padding:2px 6px;"_q
+				: u"background:#EBF2FC; color:#2663C4; border-radius:8px; padding:2px 6px;"_q);
+		}
+		if (!record.skipDetail.isEmpty()) {
+			badge->setToolTip(record.skipDetail);
+		}
 		_table->setCellWidget(index, 1, badge);
 		const auto keywords = new QTableWidgetItem(record.keywords);
-		keywords->setToolTip(record.keywords);
+		keywords->setToolTip(record.skipDetail.isEmpty()
+			? record.keywords
+			: record.skipDetail);
 		_table->setItem(index, 2, keywords);
 		const auto bots = new QTableWidgetItem(record.bots);
 		bots->setToolTip(record.bots);

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "ayu/features/search_collector/collector_notify.h"
+#include "ayu/features/search_collector/collector_parser.h"
 #include "ayu/features/search_collector/collector_types.h"
 #include "base/timer.h"
 #include "base/weak_ptr.h"
@@ -50,6 +51,8 @@ public:
 	[[nodiscard]] std::vector<ResultRow> resultsForKeyword(
 		const QString &keyword) const;
 	[[nodiscard]] std::vector<CollectionRecord> keywordRecords() const;
+	[[nodiscard]] std::vector<CaptchaSkip> skipsForKeyword(
+		const QString &keyword) const;
 	void setExportDir(const QString &path);
 	void exportFinishedKeywords();
 	void clearResults();
@@ -156,6 +159,9 @@ private:
 	void handleCaptcha(not_null<HistoryItem*> item);
 	void afterCaptchaClick();
 	void skipCaptcha();
+	void beginUrlVerify(const UrlVerify &verify);
+	void finishUrlVerify(bool ok);
+	void noteCaptchaSkip(const QString &reason);
 	void advanceCategory();
 	void resetHomeNav();
 	[[nodiscard]] bool searchReplyReady() const;
@@ -193,8 +199,17 @@ private:
 	bool _searchStageLogged = false;
 	std::vector<QString> _finishedBots;
 	std::vector<QString> _captchaSkippedBots;
+	std::vector<CaptchaSkip> _skips;
+	QHash<QString, int> _captchaStreak;
+	QHash<QString, QStringList> _botSkippedKeywords;
+	QHash<QString, int> _botDoneKeywords;
 	int _captchaTries = 0;
 	bool _captchaPending = false;
+	bool _urlVerify = false;
+	QString _verifyBot;
+	QString _verifyParam;
+	PeerId _searchPeerId = 0;
+	PeerId _verifyPeerId = 0;
 	QSet<QString> _links;
 	QSet<QString> _historyLinks;
 	int _nextId = 0;
@@ -270,6 +285,8 @@ public:
 	[[nodiscard]] std::vector<ResultRow> resultsForKeyword(
 		const QString &keyword) const;
 	[[nodiscard]] std::vector<CollectionRecord> keywordRecords() const;
+	[[nodiscard]] std::vector<CaptchaSkip> skipsForKeyword(
+		const QString &keyword) const;
 	void setExportDir(const QString &path);
 	void clearResults();
 	void deleteKeyword(const QString &keyword);

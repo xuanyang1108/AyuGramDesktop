@@ -271,6 +271,8 @@ set(ayugram_files
         ayu/features/search_collector/collector_service.h
         ayu/features/search_collector/collector_section.cpp
         ayu/features/search_collector/collector_section.h
+        ayu/account_import.cpp
+        ayu/account_import.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h

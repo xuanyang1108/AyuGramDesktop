@@ -16,6 +16,7 @@ void SaveSettings(const Settings &settings);
 struct SavedCollector {
 	std::vector<CollectionRecord> records;
 	std::vector<ResultRow> items;
+	std::vector<CaptchaSkip> skips;
 };
 
 void MigrateLegacyCollector(uint64 fallbackUserId);

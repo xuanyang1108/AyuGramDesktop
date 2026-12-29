@@ -314,6 +314,22 @@ SavedCollector LoadCollector(uint64 userId) {
 			result.records.push_back(std::move(record));
 		}
 	}
+	if (json.contains("skips") && json["skips"].is_array()) {
+		for (const auto &item : json["skips"]) {
+			if (!item.is_object()) {
+				continue;
+			}
+			auto skip = CaptchaSkip();
+			skip.keyword = QString::fromStdString(
+				item.value("keyword", std::string()));
+			skip.bot = QString::fromStdString(item.value("bot", std::string()));
+			skip.reason = QString::fromStdString(
+				item.value("reason", std::string()));
+			skip.time = QString::fromStdString(item.value("time", std::string()));
+			skip.runId = item.value("runId", 0);
+			result.skips.push_back(std::move(skip));
+		}
+	}
 	if (!json.contains("items") || !json["items"].is_array()) {
 		return result;
 	}
@@ -425,10 +441,21 @@ void SaveCollector(uint64 userId, const SavedCollector &saved) {
 			{ "accountId", row.accountId },
 		});
 	}
+	auto skips = Json::array();
+	for (const auto &skip : saved.skips) {
+		skips.push_back({
+			{ "keyword", skip.keyword.toStdString() },
+			{ "bot", skip.bot.toStdString() },
+			{ "reason", skip.reason.toStdString() },
+			{ "time", skip.time.toStdString() },
+			{ "runId", skip.runId },
+		});
+	}
 	QDir().mkpath(AccountDir(userId));
 	WriteJson(AccountResultsPath(userId), Json{
 		{ "records", std::move(records) },
 		{ "items", std::move(items) },
+		{ "skips", std::move(skips) },
 	});
 }
 
