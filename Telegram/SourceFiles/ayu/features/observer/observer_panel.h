@@ -57,6 +57,8 @@ private:
 	LightPillButton *_status = nullptr;
 	LightPillButton *_groupTab = nullptr;
 	LightPillButton *_channelTab = nullptr;
+	Ui::RpWidget *_groupIcon = nullptr;
+	Ui::RpWidget *_channelIcon = nullptr;
 	QLineEdit *_search = nullptr;
 	QWidget *_collectPage = nullptr;
 	QWidget *_pushPage = nullptr;

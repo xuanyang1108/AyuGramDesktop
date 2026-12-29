@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 
 namespace Ayu::Observer {
 namespace {
@@ -137,16 +138,43 @@ QString WriteExcel(
 		links += Cell(u"E1"_q, u"频道"_q, 1);
 		links += "</row>";
 		auto linkRow = 2;
+		auto seen = std::map<QString, int>();
+		auto order = std::vector<QString>();
+		auto types = std::map<QString, QString>();
+		auto texts = std::map<QString, QString>();
+		auto channels = std::map<QString, QString>();
 		for (const auto &row : posts) {
-			if (row.extracted.empty()) {
-				continue;
+			const auto parts = QString::fromStdString(row.extracted).split(u" | "_q, Qt::SkipEmptyParts);
+			for (const auto &part : parts) {
+				const auto key = part.trimmed();
+				if (key.isEmpty()) {
+					continue;
+				}
+				if (!seen[key]) {
+					order.push_back(key);
+					const auto lower = key.toLower();
+					types[key] = key.startsWith('@')
+						? u"@号"_q
+						: lower.contains(u"bot"_q)
+						? u"机器"_q
+						: key.contains('(')
+						? u"按钮"_q
+						: lower.contains(u"t.me/"_q)
+						? u"频道"_q
+						: u"外链"_q;
+					texts[key] = key;
+					channels[key] = QString::fromStdString(row.channelTitle);
+				}
+				++seen[key];
 			}
+		}
+		for (const auto &key : order) {
 			links += "<row r=\"" + QByteArray::number(linkRow) + "\">";
-			links += Cell(u"A"_q + QString::number(linkRow), u"链接"_q, 0);
-			links += Cell(u"B"_q + QString::number(linkRow), QString::fromStdString(row.extracted), 0);
-			links += Cell(u"C"_q + QString::number(linkRow), QString::fromStdString(row.link), 0);
-			links += Cell(u"D"_q + QString::number(linkRow), u"1"_q, 0);
-			links += Cell(u"E"_q + QString::number(linkRow), QString::fromStdString(row.channelTitle), 0);
+			links += Cell(u"A"_q + QString::number(linkRow), types[key], 0);
+			links += Cell(u"B"_q + QString::number(linkRow), texts[key], 0);
+			links += Cell(u"C"_q + QString::number(linkRow), key, 0);
+			links += Cell(u"D"_q + QString::number(linkRow), QString::number(seen[key]), 0);
+			links += Cell(u"E"_q + QString::number(linkRow), channels[key], 0);
 			links += "</row>";
 			++linkRow;
 		}

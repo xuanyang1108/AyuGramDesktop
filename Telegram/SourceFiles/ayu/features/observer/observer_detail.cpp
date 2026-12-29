@@ -23,12 +23,16 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
+#include <set>
 
 #include <QtCore/QDate>
+#include <QtCore/QPoint>
 #include <QtGui/QClipboard>
 #include <QtGui/QCursor>
 #include <QtGui/QGuiApplication>
 #include <QtWidgets/QCheckBox>
+#include <QtWidgets/QLineEdit>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QMenu>
@@ -161,9 +165,16 @@ void DetailPanel::rebuild() {
 		? std::array{ u"频道帖子记录"_q, u"链接与按钮汇总"_q, u"重复/高频"_q, u"补采今日"_q, u"日期切换"_q }
 		: std::array{ u"发言明细"_q, u"发言人排行"_q, u"重复/高频"_q, u"补采今日"_q, u"日期切换"_q };
 	for (auto i = 0; i != 5; ++i) {
+		auto label = QString(names[i]);
+		if (i == 4) {
+			const auto parsed = QDate::fromString(
+				QString::fromStdString(controller->config().selectedDate),
+				u"yyyy-MM-dd"_q);
+			label = (parsed.isValid() ? parsed.toString(u"MM.dd"_q) : u"日期"_q) + u"日 v"_q;
+		}
 		const auto tab = new LightPillButton(
 			this,
-			names[i],
+			label,
 			_tab == i ? PillKind::TabOn : PillKind::TabOff);
 		tabs->addWidget(tab);
 		connect(tab, &QAbstractButton::clicked, this, [=] {
@@ -172,13 +183,29 @@ void DetailPanel::rebuild() {
 				return;
 			}
 			if (i == 4) {
-				auto parsed = QDate::fromString(
-					QString::fromStdString(controller->config().selectedDate),
-					u"yyyy-MM-dd"_q);
-				if (!parsed.isValid()) {
-					parsed = QDate::currentDate();
+				QMenu menu(this);
+				auto dates = std::set<QString>();
+				const auto today = QDate::currentDate();
+				for (auto day = 0; day != 14; ++day) {
+					dates.insert(today.addDays(-day).toString(u"yyyy-MM-dd"_q));
 				}
-				controller->setDate(parsed.addDays(-1).toString(u"yyyy-MM-dd"_q));
+				for (const auto &row : controller->data().texts) {
+					dates.insert(QString::fromStdString(row.date));
+				}
+				for (const auto &row : controller->data().channels) {
+					dates.insert(QString::fromStdString(row.date));
+				}
+				auto ordered = std::vector<QString>(dates.begin(), dates.end());
+				std::sort(ordered.begin(), ordered.end(), std::greater<QString>());
+				for (const auto &date : ordered) {
+					const auto parsed = QDate::fromString(date, u"yyyy-MM-dd"_q);
+					menu.addAction(
+						parsed.isValid()
+							? (parsed.toString(u"MM.dd"_q) + u"日"_q)
+							: date,
+						[=] { controller->setDate(date); });
+				}
+				menu.exec(tab->mapToGlobal(QPoint(0, tab->height())));
 				return;
 			}
 			_tab = i;
@@ -222,40 +249,135 @@ void DetailPanel::rebuild() {
 				QColor(0x0F, 0x17, 0x2A)));
 		}
 	} else if (channel && _tab == 1) {
-		column->addWidget(new LightLabel(body, u"链接与按钮汇总"_q, QColor(0x0F, 0x17, 0x2A), true));
+		struct LinkItem {
+			int kind = 0;
+			QString badge;
+			QString text;
+			QString url;
+			int count = 0;
+			int messageId = 0;
+		};
+		auto items = std::map<QString, LinkItem>();
+		const auto classify = [](const QString &raw) {
+			auto item = LinkItem();
+			item.text = raw;
+			item.url = raw;
+			const auto open = raw.indexOf('(');
+			const auto close = raw.lastIndexOf(')');
+			if (open > 0 && close > open) {
+				item.text = raw.left(open);
+				item.url = raw.mid(open + 1, close - open - 1);
+			}
+			const auto lower = item.url.toLower();
+			if (item.url.startsWith('@') || raw.startsWith('@')) {
+				item.kind = 3;
+				item.badge = u"@号"_q;
+			} else if (lower.contains(u"bot"_q)) {
+				item.kind = 2;
+				item.badge = u"机器"_q;
+			} else if (open > 0) {
+				item.kind = 4;
+				item.badge = u"按钮"_q;
+			} else if (lower.contains(u"t.me/"_q)) {
+				item.kind = 1;
+				item.badge = lower.contains(u"joinchat"_q) || lower.contains(u"/+"_q)
+					? u"群链"_q
+					: u"频道"_q;
+			} else {
+				item.kind = 4;
+				item.badge = u"外链"_q;
+			}
+			return item;
+		};
+		for (const auto &row : posts) {
+			const auto parts = QString::fromStdString(row.extracted).split(u" | "_q, Qt::SkipEmptyParts);
+			for (const auto &part : parts) {
+				auto item = classify(part.trimmed());
+				const auto key = item.url.isEmpty() ? item.text : item.url;
+				auto &stored = items[key];
+				if (!stored.count) {
+					stored = item;
+					stored.messageId = row.messageId;
+				}
+				++stored.count;
+			}
+		}
+		auto counts = std::array<int, 5>{ int(items.size()), 0, 0, 0, 0 };
+		for (const auto &[key, item] : items) {
+			if (item.kind >= 1 && item.kind <= 4) {
+				++counts[item.kind];
+			}
+		}
+		const auto filters = new QHBoxLayout();
+		const auto filterNames = std::array{
+			u"全部("_q + QString::number(counts[0]) + ')',
+			u"群/频道链("_q + QString::number(counts[1]) + ')',
+			u"机器人("_q + QString::number(counts[2]) + ')',
+			u"@用户名("_q + QString::number(counts[3]) + ')',
+			u"按钮外链("_q + QString::number(counts[4]) + ')',
+		};
+		for (auto i = 0; i != 5; ++i) {
+			const auto pill = new LightPillButton(
+				body,
+				filterNames[i],
+				_linkKind == i ? PillKind::TabOn : PillKind::TabOff);
+			filters->addWidget(pill);
+			connect(pill, &QAbstractButton::clicked, this, [=] {
+				_linkKind = i;
+				rebuild();
+			});
+		}
+		column->addLayout(filters);
+		const auto search = MakeLightField(body, u"筛选链接 / 按钮文字 / @..."_q);
+		search->setText(_linkFilter);
+		column->addWidget(search);
+		connect(search, &QLineEdit::editingFinished, this, [=] {
+			_linkFilter = search->text();
+			rebuild();
+		});
 		const auto copyAll = new LightPillButton(body, u"一键复制全部链接"_q, PillKind::Ghost);
 		const auto exportLinks = new LightPillButton(body, u"导出链接表 (.xlsx)"_q, PillKind::Primary);
 		column->addWidget(copyAll);
 		column->addWidget(exportLinks);
-		auto all = QStringList();
-		for (const auto &row : posts) {
-			if (!row.extracted.empty()) {
-				all.push_back(QString::fromStdString(row.extracted));
+		auto visible = QStringList();
+		for (const auto &[key, item] : items) {
+			if (_linkKind && item.kind != _linkKind) {
+				continue;
 			}
+			if (!_linkFilter.isEmpty()
+				&& !item.text.contains(_linkFilter, Qt::CaseInsensitive)
+				&& !item.url.contains(_linkFilter, Qt::CaseInsensitive)) {
+				continue;
+			}
+			visible.push_back(item.url.isEmpty() ? item.text : item.url);
+			const auto line = new QWidget(body);
+			const auto rowLayout = new QHBoxLayout(line);
+			rowLayout->setContentsMargins(0, 0, 0, 0);
+			rowLayout->addWidget(new LightLabel(line, item.badge, QColor(0x1D, 0x4E, 0xD8), true));
+			rowLayout->addWidget(new LightLabel(
+				line,
+				item.text + u"  "_q + item.url + u"  "_q + QString::number(item.count) + u"次"_q,
+				QColor(0x0F, 0x17, 0x2A)), 1);
+			const auto jump = new LightPillButton(line, u"跳原帖"_q, PillKind::Ghost);
+			rowLayout->addWidget(jump);
+			column->addWidget(line);
+			connect(jump, &QAbstractButton::clicked, this, [=] {
+				const auto peer = _controller->session().data().peerLoaded(
+					PeerId(PeerIdHelper(std::uint64_t(_peerId))));
+				if (peer) {
+					_controller->showPeerHistory(
+						peer,
+						Window::SectionShow::Way::ClearStack,
+						MsgId(item.messageId));
+				}
+			});
 		}
 		connect(copyAll, &QAbstractButton::clicked, this, [=] {
-			QGuiApplication::clipboard()->setText(all.join('\n'));
+			QGuiApplication::clipboard()->setText(visible.join('\n'));
 		});
 		connect(exportLinks, &QAbstractButton::clicked, this, [=] {
 			controller->exportChannelLinks(_peerId);
 		});
-		for (const auto &row : posts) {
-			if (row.extracted.empty()) {
-				continue;
-			}
-			const auto line = new LightPillButton(
-				body,
-				QString::fromStdString(row.extracted),
-				PillKind::Row);
-			column->addWidget(line);
-			connect(line, &QAbstractButton::clicked, this, [=] {
-				const auto peer = _controller->session().data().peerLoaded(
-					PeerId(PeerIdHelper(std::uint64_t(_peerId))));
-				if (peer) {
-					_controller->showPeerHistory(peer, Window::SectionShow::Way::ClearStack, MsgId(row.messageId));
-				}
-			});
-		}
 	} else if (channel) {
 		for (const auto &row : posts) {
 			if (_tab == 2 && !row.spam) {
@@ -304,25 +426,52 @@ void DetailPanel::rebuild() {
 					QGuiApplication::clipboard()->setText(QString::fromStdString(row.extracted));
 				});
 				menu.addAction(u"复制本帖全部 @用户名"_q, [=] {
-					QGuiApplication::clipboard()->setText(QString::fromStdString(row.extracted));
+					auto names = QStringList();
+					const auto source = QString::fromStdString(row.title + " " + row.extracted);
+					auto from = 0;
+					while (true) {
+						const auto at = source.indexOf('@', from);
+						if (at < 0) {
+							break;
+						}
+						auto end = at + 1;
+						while (end < source.size()
+							&& (source[end].isLetterOrNumber() || source[end] == '_')) {
+							++end;
+						}
+						if (end > at + 1) {
+							names.push_back(source.mid(at, end - at));
+						}
+						from = end;
+					}
+					QGuiApplication::clipboard()->setText(names.join('\n'));
 				});
 				menu.exec(QCursor::pos());
 			});
 		}
 	} else {
-		auto checked = std::make_shared<std::vector<std::pair<std::int64_t, QString>>>();
+		auto checks = std::make_shared<std::vector<QCheckBox*>>();
 		if (_tab == 2) {
 			const auto all = new QCheckBox(u"全选"_q, body);
 			column->addWidget(all);
 			const auto bulk = new LightPillButton(body, u"一键加入黑名单"_q, PillKind::Primary);
 			column->addWidget(bulk);
+			connect(all, &QCheckBox::toggled, this, [=](bool on) {
+				for (const auto box : *checks) {
+					box->setChecked(on);
+				}
+			});
 			connect(bulk, &QAbstractButton::clicked, this, [=] {
-				for (const auto &item : *checked) {
-					controller->addBlacklist(item.first, item.second, u"重复/高频"_q);
+				for (const auto box : *checks) {
+					if (box->isChecked()) {
+						controller->addBlacklist(
+							box->property("userId").toLongLong(),
+							box->property("userName").toString(),
+							u"重复/高频"_q);
+					}
 				}
 				rebuild();
 			});
-			connect(all, &QCheckBox::toggled, this, [=](bool) {});
 		}
 		for (const auto &row : texts) {
 			if (_tab == 2 && !row.spam) {
@@ -391,9 +540,11 @@ void DetailPanel::rebuild() {
 				menu.exec(QCursor::pos());
 			});
 			if (_tab == 2) {
-				connect(line, &QAbstractButton::clicked, this, [=] {
-					checked->push_back({ row.userId, QString::fromStdString(row.displayName) });
-				});
+				const auto box = new QCheckBox(body);
+				box->setProperty("userId", qlonglong(row.userId));
+				box->setProperty("userName", QString::fromStdString(row.displayName));
+				checks->push_back(box);
+				column->addWidget(box);
 			}
 		}
 	}

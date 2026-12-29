@@ -14,6 +14,8 @@
 #include "ayu/features/observer/observer_window.h"
 #include "main/main_session.h"
 #include "ui/painter.h"
+
+#include <QtGui/QPainterPath>
 #include "window/window_session_controller.h"
 
 #include "data/data_peer.h"
@@ -50,12 +52,62 @@ namespace {
 	return parts.isEmpty() ? u"采集项 v"_q : (parts.join(u"·"_q) + u" v"_q);
 }
 
+class KindIcon final : public Ui::RpWidget {
+public:
+	KindIcon(QWidget *parent, bool channel)
+	: RpWidget(parent)
+	, _channel(channel) {
+		setFixedSize(18, 18);
+	}
+
+	void setActive(bool active) {
+		_active = active;
+		update();
+	}
+
+	void setChannel(bool channel) {
+		_channel = channel;
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Painter p(this);
+		PainterHighQualityEnabler hq(p);
+		const auto color = !_active
+			? QColor(0x64, 0x74, 0x8B)
+			: (_channel ? QColor(0x05, 0x96, 0x69) : QColor(0x25, 0x63, 0xEB));
+		p.setPen(Qt::NoPen);
+		p.setBrush(color);
+		if (_channel) {
+			auto horn = QPainterPath();
+			horn.moveTo(3, 7);
+			horn.lineTo(11, 3);
+			horn.lineTo(11, 15);
+			horn.lineTo(3, 11);
+			horn.closeSubpath();
+			p.drawPath(horn);
+			p.drawRoundedRect(QRectF(11, 6, 4, 6), 1, 1);
+		} else {
+			p.drawEllipse(QRectF(2, 3, 7, 7));
+			p.drawEllipse(QRectF(9, 3, 7, 7));
+			p.drawEllipse(QRectF(1, 11, 8, 6));
+			p.drawEllipse(QRectF(9, 11, 8, 6));
+		}
+	}
+
+private:
+	bool _channel = false;
+	bool _active = false;
+};
+
 class TargetRow final : public Ui::RpWidget {
 public:
 	TargetRow(QWidget *parent, std::int64_t peerId)
 	: RpWidget(parent)
 	, _peerId(peerId) {
 		setFixedHeight(42);
+		_icon = new KindIcon(this, false);
 		_name = new LightPillButton(this, QString(), PillKind::Row);
 		_collect = new LightPillButton(this, u"采集项 v"_q, PillKind::Ghost);
 		_toggle = new LightToggleSwitch(this);
@@ -63,10 +115,11 @@ public:
 	}
 
 	void apply(const TargetToggle &target, bool selected, bool detailOpen) {
-		_name->setLabel(
-			(target.kind == TargetKind::Channel ? u"📢 "_q : u"👥 "_q)
-				+ QString::fromStdString(target.title));
+		_icon->setChannel(target.kind == TargetKind::Channel);
+		_icon->setActive(target.collect.enabled);
+		_name->setLabel(QString::fromStdString(target.title));
 		_name->setKind(selected ? PillKind::RowOn : PillKind::Row);
+		_channel = target.kind == TargetKind::Channel;
 		_collect->setLabel(CollectLabel(target.collect));
 		_toggle->setChecked(target.collect.enabled);
 		_detail->setKind(detailOpen ? PillKind::RowOn : PillKind::Ghost);
@@ -90,12 +143,15 @@ protected:
 		_detail->setGeometry(width() - 72, 6, 66, 30);
 		_toggle->move(width() - 112, 12);
 		_collect->setGeometry(width() - 210, 6, 92, 30);
-		_name->setGeometry(0, 4, width() - 218, 34);
+		_icon->move(4, 12);
+		_name->setGeometry(24, 4, width() - 242, 34);
 	}
 
 private:
 	std::int64_t _peerId = 0;
 	QString _title;
+	KindIcon *_icon = nullptr;
+	bool _channel = false;
 	LightPillButton *_name = nullptr;
 	LightPillButton *_collect = nullptr;
 	LightToggleSwitch *_toggle = nullptr;
@@ -163,9 +219,13 @@ void Panel::build() {
 	_collectPage = new QWidget(this);
 	const auto collectLayout = new QVBoxLayout(_collectPage);
 	const auto filters = new QHBoxLayout();
+	_groupIcon = new KindIcon(_collectPage, false);
+	_channelIcon = new KindIcon(_collectPage, true);
 	_groupTab = new LightPillButton(_collectPage, u"群"_q, PillKind::TabOn);
 	_channelTab = new LightPillButton(_collectPage, u"频道"_q, PillKind::TabOff);
+	filters->addWidget(_groupIcon);
 	filters->addWidget(_groupTab);
+	filters->addWidget(_channelIcon);
 	filters->addWidget(_channelTab);
 	_search = MakeLightField(_collectPage, u"搜索群名称..."_q);
 	filters->addWidget(_search, 1);
@@ -294,10 +354,12 @@ void Panel::syncRows() {
 			++groups;
 		}
 	}
-	_groupTab->setLabel(u"👥 群 ("_q + QString::number(groups) + ')');
-	_channelTab->setLabel(u"📢 频道 ("_q + QString::number(channels) + ')');
+	_groupTab->setLabel(u"群 ("_q + QString::number(groups) + ')');
+	_channelTab->setLabel(u"频道 ("_q + QString::number(channels) + ')');
 	_groupTab->setKind(_channelMode ? PillKind::TabOff : PillKind::TabOn);
 	_channelTab->setKind(_channelMode ? PillKind::TabOn : PillKind::TabOff);
+	_groupIcon->setActive(!_channelMode);
+	_channelIcon->setActive(_channelMode);
 	const auto status = CurrentStatus();
 	_status->setLabel(
 		u"● 出口 "_q
