@@ -103,6 +103,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_window.h"
 #include "base/qt/qt_common_adapters.h"
 
+#include <optional>
+
 #include <QtCore/QMimeData>
 #include <QtGui/QTextBlock>
 #include <QtWidgets/QScrollBar>
@@ -111,6 +113,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
+#include "ayu/features/observer/observer_window.h"
+#include "styles/style_observer.h"
+#include "ui/widgets/buttons.h"
 #include "base/platform/base_platform_haptic.h"
 
 
@@ -472,6 +477,10 @@ Widget::Widget(
 })
 , _searchForNarrowLayout(_searchControls, st::dialogsSearchForNarrowFilters)
 , _search(_searchControls, st::dialogsFilter, tr::lng_dlg_filter())
+, _observerSearch(
+	_searchControls,
+	rpl::single(u"观察"_q),
+	st::observerTopBarButton)
 , _chooseFromUser(
 	_searchControls,
 	object_ptr<Ui::IconButton>(this, st::dialogsSearchFrom))
@@ -749,6 +758,17 @@ Widget::Widget(
 		Core::App().maybeLockByPasscode();
 		lockUnlock->setIconOverride(nullptr);
 	});
+	_observerSearch->setClickedCallback([=] {
+		Ayu::Observer::TogglePanel(controller);
+		const auto open = Ayu::Observer::PanelOpen();
+		_observerSearch->setBrushOverride(std::optional<QBrush>(QBrush(open
+			? QColor(0x25, 0x63, 0xEB)
+			: QColor(0xF1, 0xF5, 0xF9))));
+		_observerSearch->setTextFgOverride(std::optional<QColor>(open
+			? QColor(0xFF, 0xFF, 0xFF)
+			: QColor(0x33, 0x41, 0x55)));
+	});
+	_observerSearch->setAccessibleName(u"观察"_q);
 
 	setupMainMenuToggle();
 	setupShortcuts();
@@ -4123,6 +4143,9 @@ void Widget::openChildList(
 		update();
 		_inner->update();
 		_search->setVisible(value < 1.);
+		if (_observerSearch) {
+			_observerSearch->setVisible(value < 1.);
+		}
 		if (!value && _childListShadow.get() != shadow) {
 			delete shadow;
 		}
@@ -4660,9 +4683,12 @@ void Widget::updateControlsGeometry() {
 		+ st::dialogsFilterPadding.x();
 	const auto filterRight = st::dialogsFilterSkip
 		+ st::dialogsFilterPadding.x();
-	const auto filterWidth = std::max(ratiow, smallw)
-		- filterLeft
-		- filterRight;
+	const auto observerWidth = (_observerSearch && _layout != Layout::Child)
+		? (_observerSearch->width() + st::observerPadding)
+		: 0;
+	const auto filterWidth = std::max(
+		0,
+		std::max(ratiow, smallw) - filterLeft - filterRight - observerWidth);
 	const auto filterAreaHeight = st::topBarHeight;
 	_searchControls->setGeometry(0, filterAreaTop, ratiow, filterAreaHeight);
 	if (_subsectionTopBar) {
@@ -4679,6 +4705,23 @@ void Widget::updateControlsGeometry() {
 		filterTop,
 		filterWidth,
 		_search->height());
+	if (_observerSearch) {
+		const auto observerVisible = (_layout != Layout::Child)
+			&& _search->isVisible();
+		_observerSearch->setVisible(observerVisible);
+		if (observerVisible) {
+			const auto open = Ayu::Observer::PanelOpen();
+			_observerSearch->setBrushOverride(std::optional<QBrush>(QBrush(open
+				? QColor(0x25, 0x63, 0xEB)
+				: QColor(0xF1, 0xF5, 0xF9))));
+			_observerSearch->setTextFgOverride(std::optional<QColor>(open
+				? QColor(0xFF, 0xFF, 0xFF)
+				: QColor(0x33, 0x41, 0x55)));
+			_observerSearch->moveToLeft(
+				filterLeft + filterWidth + st::observerPadding,
+				filterTop + (_search->height() - _observerSearch->height()) / 2);
+		}
+	}
 
 	auto mainMenuLeft = anim::interpolate(
 		st::dialogsFilterPadding.x(),

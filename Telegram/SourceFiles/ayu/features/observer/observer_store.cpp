@@ -86,6 +86,7 @@ Config LoadConfigFrom(const QString &path) {
 	config.selectedDate = root.value("selectedDate", std::string());
 	if (root.contains("spam") && root["spam"].is_object()) {
 		config.spam.enabled = root["spam"].value("enabled", true);
+		config.spam.yellowThreshold = root["spam"].value("yellowThreshold", 2);
 		config.spam.threshold = root["spam"].value("threshold", 3);
 		config.spam.excludeFromCounts = root["spam"].value(
 			"excludeFromCounts",
@@ -96,6 +97,9 @@ Config LoadConfigFrom(const QString &path) {
 		config.push.peerId = root["push"].value("peerId", std::int64_t(0));
 		config.push.title = root["push"].value("title", std::string());
 		config.push.intervalMinutes = root["push"].value("intervalMinutes", 30);
+		config.push.botToken = root["push"].value("botToken", std::string());
+		config.push.botUsername = root["push"].value("botUsername", std::string());
+		config.push.botTarget = root["push"].value("botTarget", std::string());
 	}
 	if (root.contains("proxy") && root["proxy"].is_object()) {
 		config.proxy.kind = ParseProxyKind(
@@ -128,6 +132,13 @@ Config LoadConfigFrom(const QString &path) {
 			target.speaker = row.value("speaker", false);
 			target.textLog = row.value("textLog", false);
 			target.channelLinks = row.value("channelLinks", false);
+			target.collect.enabled = row.value("enabled", target.speaker || target.textLog || target.channelLinks);
+			target.collect.text = row.value("text", true);
+			target.collect.photo = row.value("photo", false);
+			target.collect.voice = row.value("voice", false);
+			target.collect.video = row.value("video", false);
+			target.collect.fileLink = row.value("fileLink", false);
+			target.collect.typeOnly = row.value("typeOnly", false);
 			if (target.peerId) {
 				config.targets.push_back(std::move(target));
 			}
@@ -156,6 +167,13 @@ void SaveConfig(const Config &config) {
 			{ "speaker", target.speaker },
 			{ "textLog", target.textLog },
 			{ "channelLinks", target.channelLinks },
+			{ "enabled", target.collect.enabled },
+			{ "text", target.collect.text },
+			{ "photo", target.collect.photo },
+			{ "voice", target.collect.voice },
+			{ "video", target.collect.video },
+			{ "fileLink", target.collect.fileLink },
+			{ "typeOnly", target.collect.typeOnly },
 		});
 	}
 	const auto root = json{
@@ -165,6 +183,7 @@ void SaveConfig(const Config &config) {
 		{ "targets", targets },
 		{ "spam", {
 			{ "enabled", config.spam.enabled },
+			{ "yellowThreshold", config.spam.yellowThreshold },
 			{ "threshold", config.spam.threshold },
 			{ "excludeFromCounts", config.spam.excludeFromCounts },
 		} },
@@ -173,6 +192,9 @@ void SaveConfig(const Config &config) {
 			{ "peerId", config.push.peerId },
 			{ "title", config.push.title },
 			{ "intervalMinutes", config.push.intervalMinutes },
+			{ "botToken", config.push.botToken },
+			{ "botUsername", config.push.botUsername },
+			{ "botTarget", config.push.botTarget },
 		} },
 		{ "proxy", {
 			{ "kind", ProxyKindName(config.proxy.kind) },
@@ -228,7 +250,10 @@ CollectedData LoadData() {
 				.displayName = row.value("displayName", std::string()),
 				.username = row.value("username", std::string()),
 				.text = row.value("text", std::string()),
+				.note = row.value("note", std::string()),
+				.mediaPath = row.value("mediaPath", std::string()),
 				.spam = row.value("spam", false),
+				.repeatIndex = row.value("repeatIndex", 1),
 				.timestamp = row.value("timestamp", std::int64_t(0)),
 			});
 		}
@@ -245,7 +270,9 @@ CollectedData LoadData() {
 				.channelUsername = row.value("channelUsername", std::string()),
 				.title = row.value("title", std::string()),
 				.link = row.value("link", std::string()),
+				.note = row.value("note", std::string()),
 				.spam = row.value("spam", false),
+				.repeatIndex = row.value("repeatIndex", 1),
 				.timestamp = row.value("timestamp", std::int64_t(0)),
 			});
 		}
@@ -284,7 +311,10 @@ void SaveData(const CollectedData &data) {
 			{ "displayName", row.displayName },
 			{ "username", row.username },
 			{ "text", row.text },
+			{ "note", row.note },
+			{ "mediaPath", row.mediaPath },
 			{ "spam", row.spam },
+			{ "repeatIndex", row.repeatIndex },
 			{ "timestamp", row.timestamp },
 		});
 	}
@@ -300,7 +330,9 @@ void SaveData(const CollectedData &data) {
 			{ "channelUsername", row.channelUsername },
 			{ "title", row.title },
 			{ "link", row.link },
+			{ "note", row.note },
 			{ "spam", row.spam },
+			{ "repeatIndex", row.repeatIndex },
 			{ "timestamp", row.timestamp },
 		});
 	}

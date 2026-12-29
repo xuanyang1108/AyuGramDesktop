@@ -8,13 +8,22 @@
 
 #include "ayu/features/observer/observer_logic.h"
 #include "ayu/features/observer/observer_store.h"
+#include "ayu/features/observer/observer_xlsx.h"
+#include "ayu/features/observer/observer_env.h"
 #include "api/api_common.h"
 #include "apiwrap.h"
 #include "base/timer.h"
 #include "base/unixtime.h"
 #include "core/file_utilities.h"
 #include "data/data_channel.h"
+#include "data/data_chat.h"
 #include "data/data_chat_participant_status.h"
+#include "data/data_document.h"
+#include "data/data_file_origin.h"
+#include "data/data_photo.h"
+#include "data/data_photo_media.h"
+#include "history/history_item_components.h"
+#include "history/history_item_reply_markup.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -24,6 +33,15 @@
 #include "history/history_item.h"
 #include "history/view/history_view_element.h"
 #include "main/main_session.h"
+
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QUrl>
+#include <QtCore/QUrlQuery>
+#include <QtNetwork/QNetworkAccessManager>
+#include <QtNetwork/QNetworkProxy>
+#include <QtNetwork/QNetworkReply>
+#include <QtNetwork/QNetworkRequest>
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -127,35 +145,43 @@ void Controller::consider(not_null<HistoryItem*> item) {
 	}
 	_seen.insert(seenKey);
 
+	if (!target->collect.enabled
+		&& !target->speaker
+		&& !target->textLog
+		&& !target->channelLinks) {
+		return;
+	}
 	if (IsCollectibleGroup(peer)) {
-		if (target->speaker) {
-			collectSpeaker(item);
-		}
-		if (target->textLog) {
-			const auto text = extractText(item);
-			if (!text.isEmpty()) {
-				collectText(item, text);
-			}
-		}
-	} else if (IsCollectibleChannel(peer) && target->channelLinks) {
+		collectSpeaker(item);
+		collectText(item, extractText(item));
+	} else if (IsCollectibleChannel(peer)) {
 		collectChannel(item, extractText(item));
+		collectText(item, extractText(item));
 	}
 }
 
 void Controller::syncTargets() {
 	auto next = std::vector<TargetToggle>();
-	const auto list = _session->data().chatsList()->indexed();
-	for (const auto &row : list->all()) {
-		const auto history = row->history();
-		if (!history) {
-			continue;
-		}
-		const auto peer = history->peer;
+	auto seen = std::set<std::int64_t>();
+	const auto addPeer = [&](not_null<PeerData*> peer) {
 		if (!IsCollectibleGroup(peer) && !IsCollectibleChannel(peer)) {
-			continue;
+			return;
+		}
+		if (const auto chat = peer->asChat()) {
+			if (!chat->amIn()) {
+				return;
+			}
+		} else if (const auto channel = peer->asChannel()) {
+			if (!channel->amIn()) {
+				return;
+			}
+		}
+		const auto key = PeerKey(peer);
+		if (!seen.insert(key).second) {
+			return;
 		}
 		auto target = TargetToggle();
-		target.peerId = PeerKey(peer);
+		target.peerId = key;
 		target.kind = IsCollectibleChannel(peer)
 			? TargetKind::Channel
 			: TargetKind::Group;
@@ -164,14 +190,41 @@ void Controller::syncTargets() {
 			target.speaker = old->speaker;
 			target.textLog = old->textLog;
 			target.channelLinks = old->channelLinks;
+			target.collect = old->collect;
 		}
 		next.push_back(std::move(target));
+	};
+	const auto scan = [&](Dialogs::MainList *list) {
+		if (!list) {
+			return;
+		}
+		for (const auto &row : list->indexed()->all()) {
+			if (const auto history = row->history()) {
+				addPeer(history->peer);
+			}
+		}
+	};
+	scan(_session->data().chatsList());
+	_session->data().enumerateGroups(addPeer);
+	_session->data().enumerateBroadcasts([&](not_null<ChannelData*> channel) {
+		addPeer(channel);
+	});
+	if (next.empty() && !_config.targets.empty()
+		&& !_session->data().chatsListLoaded(nullptr)) {
+		return;
 	}
 	_config.targets = std::move(next);
 	if (!_config.selectedPeerId && !_config.targets.empty()) {
 		_config.selectedPeerId = _config.targets.front().peerId;
 	}
 	saveSoon();
+	bump();
+}
+
+void Controller::backfillToday() {
+	_config.selectedDate = TodayBeijing().toStdString();
+	saveSoon();
+	backfillSelected();
 	bump();
 }
 
@@ -312,6 +365,37 @@ void Controller::setChannelLinks(std::int64_t peerId, bool enabled) {
 	}
 }
 
+void Controller::setCollectEnabled(std::int64_t peerId, bool enabled) {
+	if (const auto target = FindTarget(_config, peerId)) {
+		target->collect.enabled = enabled;
+		target->speaker = enabled;
+		target->textLog = enabled;
+		target->channelLinks = enabled;
+		saveSoon();
+		if (enabled) {
+			selectPeer(peerId);
+			backfillSelected();
+		}
+		bump();
+	}
+}
+
+void Controller::setCollectFlags(std::int64_t peerId, CollectFlags flags) {
+	if (const auto target = FindTarget(_config, peerId)) {
+		flags.enabled = target->collect.enabled;
+		target->collect = flags;
+		saveSoon();
+		bump();
+	}
+}
+
+void Controller::setYellowThreshold(int threshold) {
+	_config.spam.yellowThreshold = std::max(threshold, 2);
+	RecountSpam(_data, _config.spam);
+	saveSoon();
+	bump();
+}
+
 void Controller::setSpamEnabled(bool enabled) {
 	_config.spam.enabled = enabled;
 	RecountSpam(_data, _config.spam);
@@ -374,12 +458,65 @@ QString Controller::exportCsv() {
 	return ExportDir();
 }
 
+QString Controller::exportExcel() {
+	return WriteExcel(_data, _config, ExportDir());
+}
+
+void Controller::setBot(const QString &token, const QString &target) {
+	_config.push.botToken = token.trimmed().toStdString();
+	_config.push.botTarget = target.trimmed().toStdString();
+	saveSoon();
+	bump();
+}
+
+void Controller::testBotPush(Fn<void(QString)> done) {
+	const auto token = QString::fromStdString(_config.push.botToken);
+	const auto target = QString::fromStdString(
+		_config.push.botTarget.empty()
+			? _config.push.title
+			: _config.push.botTarget);
+	if (token.isEmpty() || target.isEmpty()) {
+		done(u"请先填写 Bot Token 和目标频道"_q);
+		return;
+	}
+	const auto manager = new QNetworkAccessManager();
+	const auto proxy = CurrentProxy();
+	if (!proxy.host.empty() && proxy.port > 0) {
+		auto network = QNetworkProxy();
+		network.setType(proxy.kind == ProxyKind::Http
+			? QNetworkProxy::HttpProxy
+			: QNetworkProxy::Socks5Proxy);
+		network.setHostName(QString::fromStdString(proxy.host));
+		network.setPort(quint16(proxy.port));
+		network.setUser(QString::fromStdString(proxy.user));
+		network.setPassword(QString::fromStdString(proxy.password));
+		manager->setProxy(network);
+	}
+	auto url = QUrl(u"https://api.telegram.org/bot"_q + token + u"/sendMessage"_q);
+	auto query = QUrlQuery();
+	query.addQueryItem(u"chat_id"_q, target);
+	query.addQueryItem(u"text"_q, u"观察工具测试推送"_q);
+	url.setQuery(query);
+	const auto reply = manager->get(QNetworkRequest(url));
+	QObject::connect(reply, &QNetworkReply::finished, [=] {
+		const auto body = reply->readAll();
+		const auto ok = reply->error() == QNetworkReply::NoError;
+		reply->deleteLater();
+		manager->deleteLater();
+		done(ok ? u"测试推送成功"_q : QString::fromUtf8(body));
+	});
+}
+
 void Controller::openExportDir() {
 	QDir().mkpath(ExportDir());
 	File::ShowInFolder(ExportDir());
 }
 
 void Controller::pushNow() {
+	if (!_config.push.botToken.empty()) {
+		testBotPush([](QString) {});
+		return;
+	}
 	if (!_config.push.peerId) {
 		return;
 	}
@@ -508,17 +645,13 @@ void Controller::sendNextChunk() {
 
 bool Controller::acceptSpeaker(not_null<HistoryItem*> item) const {
 	if (item->displayHiddenSenderInfo()) {
-		return false;
+		return true;
 	}
 	const auto from = item->from();
-	if (!from->isUser()) {
-		return false;
+	if (from->isUser() || from->isChannel() || from->isChat()) {
+		return true;
 	}
-	const auto user = from->asUser();
-	if (!user || user->isBot() || user->id == kAnonymousBotId) {
-		return false;
-	}
-	return true;
+	return false;
 }
 
 QString Controller::extractText(not_null<HistoryItem*> item) const {
@@ -530,17 +663,27 @@ void Controller::collectSpeaker(not_null<HistoryItem*> item) {
 		return;
 	}
 	const auto peer = item->history()->peer;
-	const auto user = item->from()->asUser();
+	const auto from = item->from();
+	const auto user = from->asUser();
+	const auto userId = user
+		? std::int64_t(user->id.value)
+		: BareId(from);
+	auto display = from->name();
+	if (user && user->isBot()) {
+		display += u" [机器人]"_q;
+	} else if (item->displayHiddenSenderInfo()) {
+		display = item->displayHiddenSenderInfo()->name;
+	}
 	const auto date = BeijingDate(item->date()).toStdString();
 	for (auto &row : _data.speakers) {
 		if (row.peerId == PeerKey(peer)
-			&& row.userId == std::int64_t(user->id.value)
+			&& row.userId == userId
 			&& row.date == date) {
 			++row.rawSpeakCount;
 			row.speakCount = row.rawSpeakCount;
 			row.lastSpeak = item->date();
-			row.username = user->username().toStdString();
-			row.displayName = user->name().toStdString();
+			row.username = from->username().toStdString();
+			row.displayName = display.toStdString();
 			RecountSpam(_data, _config.spam);
 			saveSoon();
 			bump();
@@ -552,9 +695,9 @@ void Controller::collectSpeaker(not_null<HistoryItem*> item) {
 		.peerId = PeerKey(peer),
 		.bareId = BareId(peer),
 		.groupTitle = peer->name().toStdString(),
-		.userId = std::int64_t(user->id.value),
-		.username = user->username().toStdString(),
-		.displayName = user->name().toStdString(),
+		.userId = userId,
+		.username = from->username().toStdString(),
+		.displayName = display.toStdString(),
 		.speakCount = 1,
 		.rawSpeakCount = 1,
 		.spamCount = 0,
@@ -567,14 +710,9 @@ void Controller::collectSpeaker(not_null<HistoryItem*> item) {
 }
 
 void Controller::collectText(not_null<HistoryItem*> item, const QString &text) {
-	if (!acceptSpeaker(item) && item->from()->isUser()) {
-		if (const auto user = item->from()->asUser()) {
-			if (user->isBot()) {
-				return;
-			}
-		}
-	}
 	const auto peer = item->history()->peer;
+	const auto target = FindTarget(_config, PeerKey(peer));
+	const auto flags = target ? target->collect : CollectFlags();
 	const auto from = item->from();
 	const auto user = from->asUser();
 	for (const auto &row : _data.texts) {
@@ -583,6 +721,101 @@ void Controller::collectText(not_null<HistoryItem*> item, const QString &text) {
 			return;
 		}
 	}
+	auto note = QString();
+	auto display = from->name();
+	auto userId = user ? std::int64_t(user->id.value) : BareId(from);
+	if (user && user->isBot()) {
+		note = u"[机器人]"_q;
+		display += u" [机器人]"_q;
+	} else if (item->displayHiddenSenderInfo()) {
+		note = u"[匿名]"_q;
+		display = item->displayHiddenSenderInfo()->name;
+		userId = BareId(peer);
+	} else if (from->isChannel() && from != peer) {
+		note = u"[马甲]"_q;
+		userId = BareId(from);
+	}
+	auto content = QString();
+	auto mediaPath = QString();
+	const auto media = item->media();
+	const auto caption = text;
+	if (media) {
+		if (const auto photo = media->photo()) {
+			if (flags.photo || flags.enabled) {
+				const auto name = u"media/%1.jpg"_q.arg(item->id.bare);
+				mediaPath = name;
+				if (!flags.typeOnly) {
+					QDir().mkpath(ExportDir() + u"/media"_q);
+					photo->load(Data::PhotoSize::Large, item->fullId());
+					const auto view = photo->createMediaView();
+					if (view && view->loaded()) {
+						view->saveToFile(ExportDir() + '/' + name);
+					}
+				}
+				content = flags.typeOnly
+					? (u"[图片]｜"_q + caption)
+					: (u"[图片] "_q + name + u"｜"_q + caption);
+			}
+		} else if (const auto document = media->document()) {
+			const auto voice = document->isVoiceMessage();
+			const auto video = document->isVideoFile();
+			if ((voice && (flags.voice || flags.enabled))
+				|| (video && (flags.video || flags.enabled))
+				|| (!voice && !video && (flags.fileLink || flags.enabled))) {
+				const auto file = document->filename().isEmpty()
+					? (QString::number(item->id.bare) + u".bin"_q)
+					: document->filename();
+				mediaPath = u"media/"_q + file;
+				if (!flags.typeOnly) {
+					QDir().mkpath(ExportDir() + u"/media"_q);
+					document->save(
+						item->fullId(),
+						ExportDir() + '/' + mediaPath);
+				}
+				if (voice) {
+					content = flags.typeOnly
+						? u"[语音]｜"_q + caption
+						: (u"[语音] "_q + mediaPath);
+				} else if (video) {
+					content = flags.typeOnly
+						? (u"[视频]｜"_q + caption)
+						: (u"[视频] "_q + mediaPath + u"｜"_q + caption);
+				} else {
+					content = flags.typeOnly
+						? (u"[文件]｜"_q + caption)
+						: (u"[文件] "_q + mediaPath);
+				}
+			}
+		}
+	}
+	if (content.isEmpty()) {
+		if (!flags.text && !flags.enabled && text.isEmpty()) {
+			return;
+		}
+		content = text;
+	}
+	if (const auto markup = item->inlineReplyMarkup()) {
+		auto buttons = QStringList();
+		for (const auto &row : markup->data.rows) {
+			for (const auto &button : row) {
+				if (button.type == HistoryMessageMarkupButton::Type::Url) {
+					buttons.push_back(
+						button.text
+						+ '('
+						+ QString::fromUtf8(button.data)
+						+ ')');
+				} else {
+					buttons.push_back(button.text);
+				}
+			}
+		}
+		if (!buttons.isEmpty()) {
+			content += u" [按钮] "_q + buttons.join(u" | "_q);
+		}
+	}
+	if (content.isEmpty() && note.isEmpty() && !flags.enabled) {
+		return;
+	}
 	_data.texts.push_back({
 		.date = BeijingDate(item->date()).toStdString(),
 		.time = BeijingTime(item->date()).toStdString(),
@@ -590,11 +823,14 @@ void Controller::collectText(not_null<HistoryItem*> item, const QString &text) {
 		.bareId = BareId(peer),
 		.messageId = std::int32_t(item->id.bare),
 		.groupTitle = peer->name().toStdString(),
-		.userId = user ? std::int64_t(user->id.value) : 0,
-		.displayName = from->name().toStdString(),
+		.userId = userId,
+		.displayName = display.toStdString(),
 		.username = from->username().toStdString(),
-		.text = text.toStdString(),
+		.text = content.toStdString(),
+		.note = note.toStdString(),
+		.mediaPath = mediaPath.toStdString(),
 		.spam = false,
+		.repeatIndex = 1,
 		.timestamp = item->date(),
 	});
 	RecountSpam(_data, _config.spam);

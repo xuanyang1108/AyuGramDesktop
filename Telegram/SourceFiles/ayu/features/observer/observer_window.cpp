@@ -67,6 +67,9 @@ void SetPanelOpen(not_null<Window::SessionController*> controller, bool open) {
 	Controller::Get(&controller->session()).setPanelOpen(open);
 	if (ActivePanel) {
 		ActivePanel->setVisible(open);
+		if (open) {
+			ActivePanel->refresh();
+		}
 	}
 	ApplyWindowLock(controller->widget());
 	controller->widget()->resize(

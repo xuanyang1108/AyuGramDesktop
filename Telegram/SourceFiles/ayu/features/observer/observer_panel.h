@@ -6,10 +6,7 @@
 // Copyright @Radolyn, 2026
 #pragma once
 
-#include "base/object_ptr.h"
 #include "ui/rp_widget.h"
-#include "ui/widgets/fields/input_field.h"
-#include "ui/widgets/fields/password_input.h"
 
 namespace Window {
 class SessionController;
@@ -24,35 +21,20 @@ public:
 		not_null<Window::SessionController*> controller);
 	~Panel();
 
-protected:
-	void paintEvent(QPaintEvent *e) override;
-	void resizeEvent(QResizeEvent *e) override;
-	void mousePressEvent(QMouseEvent *e) override;
-	void wheelEvent(QWheelEvent *e) override;
+	void refresh();
+	void rebuildSoon();
 
 private:
-	void layoutChildren();
-	void paintCollect(Painter &p);
-	void paintEnv(Painter &p);
-	void pickPushTarget();
-	void saveProxyFromFields();
-	void saveIdentityFromFields();
-	void shiftDate(int days);
+	void rebuild();
+	void showCollectMenu(std::int64_t peerId, QPoint globalPos);
+	void showRulesMenu();
+	void showBotDialog();
+	void jumpTo(std::int64_t peerId, int messageId);
 
 	const not_null<Window::SessionController*> _controller;
 	int _page = 0;
 	int _previewTab = 0;
 	int _proxyTab = 0;
-	int _scroll = 0;
-
-	object_ptr<Ui::InputField> _threshold = { nullptr };
-	object_ptr<Ui::InputField> _host = { nullptr };
-	object_ptr<Ui::InputField> _port = { nullptr };
-	object_ptr<Ui::InputField> _user = { nullptr };
-	object_ptr<Ui::PasswordInput> _password = { nullptr };
-	object_ptr<Ui::InputField> _device = { nullptr };
-	object_ptr<Ui::InputField> _system = { nullptr };
-	object_ptr<Ui::InputField> _lang = { nullptr };
 
 };
 

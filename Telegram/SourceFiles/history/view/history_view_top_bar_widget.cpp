@@ -143,10 +143,6 @@ TopBarWidget::TopBarWidget(
 , _menuToggle(this, st::topBarMenuToggle)
 , _recentActions(this, st::topBarRecentActions)
 , _admins(this, st::topBarAdmins)
-, _observerToggle(
-	this,
-	rpl::single(u"展开观察工具"_q),
-	st::observerTopBarButton)
 , _titlePeerText(st::windowMinWidth / 3)
 , _onlineUpdater([=] { updateOnlineDisplay(); }) {
 	setAttribute(Qt::WA_OpaquePaintEvent);
@@ -182,15 +178,6 @@ TopBarWidget::TopBarWidget(
 	_menuToggle->addClickHandler([=](auto) { showPeerMenu(); });
 	_menuToggle->setAcceptBoth(true, true);
 	_infoToggle->setClickedCallback([=] { toggleInfoSection(); });
-	_observerToggle->setClickedCallback([=] {
-		Ayu::Observer::TogglePanel(_controller);
-		_observerToggle->setText(rpl::single(
-			Ayu::Observer::PanelOpen()
-				? u"观察工具已展开 ▶"_q
-				: u"展开观察工具"_q));
-		updateControlsGeometry();
-	});
-	_observerToggle->setAccessibleName(u"观察工具"_q);
 
 	_recentActions->setClickedCallback([=]
 	{
@@ -1353,12 +1340,6 @@ void TopBarWidget::updateControlsGeometry() {
 	if (!_admins->isHidden()) {
 		_rightTaken += _admins->width();
 	}
-	_observerToggle->setText(rpl::single(
-		Ayu::Observer::PanelOpen()
-			? u"观察工具已展开 ▶"_q
-			: u"展开观察工具"_q));
-	_observerToggle->moveToRight(_rightTaken, otherButtonsTop);
-	_rightTaken += _observerToggle->width() + st::topBarSkip;
 
 	_search->moveToRight(_rightTaken, otherButtonsTop);
 	if (!_search->isHidden()) {
@@ -1517,7 +1498,6 @@ void TopBarWidget::updateControlsVisibility() {
 		return false;
 	}();
 	_admins->setVisible(showAdmins);
-	_observerToggle->setVisible(!_chooseForReportReason);
 
 	const auto callsEnabled = [&] {
 		if (const auto peer = _activeChat.key.peer()) {

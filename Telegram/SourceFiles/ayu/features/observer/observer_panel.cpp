@@ -11,276 +11,90 @@
 #include "ayu/features/observer/observer_logic.h"
 #include "ayu/features/observer/observer_store.h"
 #include "ayu/features/observer/observer_window.h"
-#include "boxes/peer_list_box.h"
-#include "boxes/peer_list_controllers.h"
 #include "core/file_utilities.h"
-#include "data/data_chat_participant_status.h"
 #include "data/data_peer.h"
-#include "history/history.h"
+#include "data/data_peer_id.h"
+#include "data/data_msg_id.h"
+#include "data/data_session.h"
 #include "main/main_session.h"
-#include "styles/style_observer.h"
-#include "styles/style_widgets.h"
-#include "ui/painter.h"
-#include "ui/widgets/fields/input_field.h"
-#include "ui/widgets/fields/password_input.h"
 #include "window/window_session_controller.h"
 
-#include <QtCore/QDate>
-#include <QtGui/QMouseEvent>
-#include <QtGui/QWheelEvent>
+#include <set>
 
-#include <algorithm>
-#include <array>
+#include <QtCore/QDate>
+#include <QtWidgets/QCheckBox>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QFrame>
+#include <QtWidgets/QHBoxLayout>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QScrollArea>
+#include <QtWidgets/QVBoxLayout>
 
 namespace Ayu::Observer {
 namespace {
 
-const auto kBg = QColor(0x0c, 0x14, 0x22);
-const auto kCard = QColor(0x12, 0x1c, 0x2e);
-const auto kCardAlt = QColor(0x16, 0x24, 0x38);
-const auto kLine = QColor(0x2a, 0x3b, 0x55);
-const auto kText = QColor(0xe8, 0xee, 0xf7);
-const auto kMuted = QColor(0x8e, 0xa0, 0xb8);
-const auto kBlue = QColor(0x3d, 0x8b, 0xfd);
-const auto kBlueSoft = QColor(0x1b, 0x3d, 0x6e);
-const auto kGreen = QColor(0x2e, 0xc4, 0x7a);
-const auto kGreenSoft = QColor(0x14, 0x3a, 0x2c);
-const auto kAmber = QColor(0xd7, 0xa1, 0x3c);
-const auto kAmberSoft = QColor(0x3a, 0x2c, 0x14);
-const auto kOff = QColor(0x3a, 0x48, 0x5c);
-
-class ChannelPickController final : public ChatsListBoxController {
-public:
-	ChannelPickController(
-		not_null<Main::Session*> session,
-		Fn<void(not_null<PeerData*>)> chosen)
-	: ChatsListBoxController(session)
-	, _session(session)
-	, _chosen(std::move(chosen)) {
-	}
-
-	void rowClicked(not_null<PeerListRow*> row) override {
-		_chosen(row->peer());
-	}
-
-	[[nodiscard]] Main::Session &session() const override {
-		return *_session;
-	}
-
-protected:
-	std::unique_ptr<Row> createRow(not_null<History*> history) override {
-		const auto peer = history->peer;
-		if (!Data::CanSendTexts(peer)) {
-			return nullptr;
-		}
-		return std::make_unique<Row>(history);
-	}
-	void prepareViewHook() override {
-		delegate()->peerListSetTitle(rpl::single(u"选择推送目标"_q));
-	}
-
-private:
-	const not_null<Main::Session*> _session;
-	Fn<void(not_null<PeerData*>)> _chosen;
-
-};
-
-struct CollectLayout {
-	QRect status;
-	QRect targetsCard;
-	std::vector<QRect> targetRows;
-	QRect spamCard;
-	QRect spamToggle;
-	QRect excludeToggle;
-	QRect threshold;
-	std::vector<QRect> previewTabs;
-	QRect dateChip;
-	QRect preview;
-	QRect pushCard;
-	QRect pushToggle;
-	QRect pushTarget;
-	QRect pushInterval;
-	QRect pushNow;
-	QRect exportCsv;
-	QRect openDir;
-	int contentHeight = 0;
-};
-
-struct EnvLayout {
-	QRect proxyCard;
-	std::array<QRect, 3> proxyTabs;
-	QRect host;
-	QRect port;
-	QRect user;
-	QRect password;
-	QRect killRow;
-	QRect killToggle;
-	QRect check;
-	QRect identityCard;
-	QRect device;
-	QRect system;
-	QRect lang;
-	QRect bind;
-	QRect random;
-	QRect saveIdentity;
-	QRect isolateCard;
-	QRect clone;
-	QRect openDir;
-	int contentHeight = 0;
-};
-
-[[nodiscard]] QString ProtocolName(ProxyKind kind) {
-	switch (kind) {
-	case ProxyKind::Http: return u"HTTP"_q;
-	case ProxyKind::Mtproto: return u"MTProto"_q;
-	case ProxyKind::Socks5: return u"SOCKS5"_q;
-	}
-	return u"SOCKS5"_q;
+[[nodiscard]] QString PanelStyle() {
+	return uR"(
+QWidget#observerPanel { background: #F4F6FA; color: #0F172A; }
+QFrame#card { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; }
+QFrame#status { background: #ECFDF5; border: 1px solid #86EFAC; border-radius: 10px; }
+QLabel#title { color: #0F172A; font-weight: 600; }
+QLabel#muted { color: #64748B; }
+QLabel#secondary { color: #475569; }
+QLineEdit { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 7px; color: #0F172A; padding: 6px 10px; }
+QLineEdit::placeholder { color: #94A3B8; }
+QPushButton { background: #F1F5F9; color: #334155; border: 1px solid #E2E8F0; border-radius: 8px; padding: 6px 10px; }
+QPushButton#primary { background: #2563EB; color: #FFFFFF; border: none; }
+QPushButton#green { background: #16A34A; color: #FFFFFF; border: none; }
+QPushButton#tabOn { background: #2563EB; color: #FFFFFF; border: none; border-radius: 14px; }
+QPushButton#tabOff { background: #F1F5F9; color: #475569; border: none; border-radius: 14px; }
+QPushButton#row { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; text-align: left; padding: 8px; }
+QPushButton#rowOn { background: #EFF6FF; border: 1px solid #3B82F6; border-radius: 8px; text-align: left; padding: 8px; }
+QCheckBox { color: #0F172A; }
+)"_q;
 }
 
-[[nodiscard]] QString DateChip(const std::string &date) {
+[[nodiscard]] QPushButton *MakeButton(
+		QWidget *parent,
+		const QString &text,
+		const QString &role = QString()) {
+	const auto button = new QPushButton(text, parent);
+	if (!role.isEmpty()) {
+		button->setObjectName(role);
+	}
+	button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+	return button;
+}
+
+[[nodiscard]] QString CollectLabel(const CollectFlags &flags) {
+	auto parts = QStringList();
+	if (flags.text) {
+		parts.push_back(u"文字"_q);
+	}
+	if (flags.photo) {
+		parts.push_back(u"图"_q);
+	}
+	if (flags.voice) {
+		parts.push_back(u"语音"_q);
+	}
+	if (flags.video) {
+		parts.push_back(u"视频"_q);
+	}
+	if (flags.fileLink) {
+		parts.push_back(u"文件"_q);
+	}
+	return parts.isEmpty() ? u"仅默认项 v"_q : (parts.join(u"·"_q) + u" v"_q);
+}
+
+[[nodiscard]] QString DateLabel(const std::string &date) {
 	const auto parsed = QDate::fromString(
 		QString::fromStdString(date),
 		u"yyyy-MM-dd"_q);
-	if (!parsed.isValid()) {
-		return u"日期 ▾"_q;
-	}
-	return parsed.toString(u"MM.dd"_q) + u"日 ▾"_q;
-}
-
-void PaintSwitch(Painter &p, QRect rect, bool on) {
-	p.setPen(Qt::NoPen);
-	p.setBrush(on ? kGreen : kOff);
-	p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2);
-	const auto knob = rect.height() - 4;
-	const auto x = on ? (rect.right() - knob - 2) : (rect.left() + 2);
-	p.setBrush(Qt::white);
-	p.drawEllipse(QRect(x, rect.top() + 2, knob, knob));
-}
-
-void PaintCard(Painter &p, QRect rect, QColor border) {
-	p.setPen(QPen(border, 1));
-	p.setBrush(kCard);
-	p.drawRoundedRect(rect, st::observerCardRadius, st::observerCardRadius);
-}
-
-void PaintBadge(Painter &p, QRect rect, const QString &text, QColor bg, QColor fg) {
-	p.setPen(Qt::NoPen);
-	p.setBrush(bg);
-	p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2);
-	p.setPen(fg);
-	p.drawText(rect, Qt::AlignCenter, text);
-}
-
-[[nodiscard]] CollectLayout BuildCollectLayout(
-		int width,
-		int targetCount,
-		bool channel) {
-	auto layout = CollectLayout();
-	const auto pad = st::observerPadding;
-	auto y = st::observerHeaderHeight + pad;
-	layout.status = QRect(pad, y, width - 2 * pad, st::observerStatusHeight);
-	y += st::observerStatusHeight + pad;
-
-	const auto rowsHeight = std::max(targetCount, 1) * (st::observerRowHeight + 6);
-	layout.targetsCard = QRect(pad, y, width - 2 * pad, 36 + rowsHeight + 8);
-	auto rowY = y + 36;
-	for (auto i = 0; i != targetCount; ++i) {
-		layout.targetRows.push_back(QRect(
-			pad + 8,
-			rowY,
-			width - 2 * pad - 16,
-			st::observerRowHeight));
-		rowY += st::observerRowHeight + 6;
-	}
-	y += layout.targetsCard.height() + pad;
-
-	layout.spamCard = QRect(pad, y, width - 2 * pad, 78);
-	layout.spamToggle = QRect(
-		layout.spamCard.right() - 86,
-		y + 10,
-		st::observerSwitchWidth,
-		st::observerSwitchHeight);
-	layout.threshold = QRect(pad + 78, y + 42, 36, 24);
-	layout.excludeToggle = QRect(
-		layout.spamCard.right() - 48,
-		y + 44,
-		st::observerSwitchWidth,
-		st::observerSwitchHeight);
-	y += layout.spamCard.height() + pad;
-
-	const auto tabCount = channel ? 2 : 3;
-	auto tabX = pad;
-	for (auto i = 0; i != tabCount; ++i) {
-		const auto tabWidth = channel ? 150 : 118;
-		layout.previewTabs.push_back(QRect(
-			tabX,
-			y,
-			tabWidth,
-			st::observerTabHeight));
-		tabX += tabWidth + 6;
-	}
-	layout.dateChip = QRect(width - pad - 92, y, 92, st::observerTabHeight);
-	y += st::observerTabHeight + 6;
-	layout.preview = QRect(pad, y, width - 2 * pad, st::observerPreviewHeight);
-	y += st::observerPreviewHeight + pad;
-
-	layout.pushCard = QRect(pad, y, width - 2 * pad, 118);
-	layout.pushToggle = QRect(
-		layout.pushCard.left() + 168,
-		y + 10,
-		st::observerSwitchWidth,
-		st::observerSwitchHeight);
-	layout.pushTarget = QRect(pad + 8, y + 40, 250, 28);
-	layout.pushInterval = QRect(pad + 266, y + 40, 140, 28);
-	layout.pushNow = QRect(pad + 8, y + 78, 118, st::observerButtonHeight);
-	layout.exportCsv = QRect(pad + 132, y + 78, 210, st::observerButtonHeight);
-	layout.openDir = QRect(pad + 348, y + 78, 122, st::observerButtonHeight);
-	y += layout.pushCard.height() + pad;
-	layout.contentHeight = y;
-	return layout;
-}
-
-[[nodiscard]] EnvLayout BuildEnvLayout(int width) {
-	auto layout = EnvLayout();
-	const auto pad = st::observerPadding;
-	auto y = st::observerHeaderHeight + pad;
-	layout.proxyCard = QRect(pad, y, width - 2 * pad, 286);
-	for (auto i = 0; i != 3; ++i) {
-		layout.proxyTabs[i] = QRect(pad + 8 + i * 154, y + 36, 146, 28);
-	}
-	layout.host = QRect(pad + 8, y + 92, 300, st::observerFieldHeight);
-	layout.port = QRect(pad + 316, y + 92, width - 2 * pad - 324, st::observerFieldHeight);
-	layout.user = QRect(pad + 8, y + 146, 228, st::observerFieldHeight);
-	layout.password = QRect(pad + 244, y + 146, width - 2 * pad - 252, st::observerFieldHeight);
-	layout.killRow = QRect(pad + 8, y + 184, width - 2 * pad - 16, 52);
-	layout.killToggle = QRect(
-		layout.killRow.right() - 46,
-		layout.killRow.top() + 16,
-		st::observerSwitchWidth,
-		st::observerSwitchHeight);
-	layout.check = QRect(
-		layout.proxyCard.right() - 118,
-		layout.proxyCard.bottom() - 34,
-		110,
-		26);
-	y += layout.proxyCard.height() + pad;
-
-	layout.identityCard = QRect(pad, y, width - 2 * pad, 214);
-	layout.device = QRect(pad + 8, y + 58, 228, st::observerFieldHeight);
-	layout.system = QRect(pad + 244, y + 58, width - 2 * pad - 252, st::observerFieldHeight);
-	layout.lang = QRect(pad + 8, y + 112, 228, st::observerFieldHeight);
-	layout.bind = QRect(pad + 244, y + 112, width - 2 * pad - 252, st::observerFieldHeight);
-	layout.random = QRect(pad + 8, y + 152, 250, 30);
-	layout.saveIdentity = QRect(pad + 266, y + 152, width - 2 * pad - 274, 30);
-	y += layout.identityCard.height() + pad;
-
-	layout.isolateCard = QRect(pad, y, width - 2 * pad, 148);
-	layout.clone = QRect(pad + 8, y + 104, width - 2 * pad - 130, 32);
-	layout.openDir = QRect(width - pad - 114, y + 104, 106, 32);
-	y += layout.isolateCard.height() + pad;
-	layout.contentHeight = y;
-	return layout;
+	return parsed.isValid()
+		? (parsed.toString(u"MM.dd"_q) + u"日 v"_q)
+		: u"日期 v"_q;
 }
 
 } // namespace
@@ -289,770 +103,689 @@ Panel::Panel(
 	QWidget *parent,
 	not_null<Window::SessionController*> controller)
 : RpWidget(parent)
-, _controller(controller)
-, _threshold(this, st::defaultInputField, rpl::single(u"3"_q), u"3"_q)
-, _host(this, st::defaultInputField, rpl::single(u"代理服务器 IP / 域名"_q))
-, _port(this, st::defaultInputField, rpl::single(u"端口"_q))
-, _user(this, st::defaultInputField, rpl::single(u"代理账号（可选）"_q))
-, _password(
-	this,
-	st::defaultInputField,
-	rpl::single(u"代理密码（可选）"_q))
-, _device(this, st::defaultInputField, rpl::single(u"虚拟设备型号 (device_model)"_q))
-, _system(this, st::defaultInputField, rpl::single(u"虚拟系统版本 (system_version)"_q))
-, _lang(this, st::defaultInputField, rpl::single(u"客户端语言 (lang_code)"_q), u"zh-hans"_q) {
-	setAttribute(Qt::WA_OpaquePaintEvent);
-	_threshold->submits() | rpl::on_next([=] {
-		Controller::Get(&_controller->session()).setSpamThreshold(
-			_threshold->getLastText().toInt());
-	}, lifetime());
-
-	const auto &config = Controller::Get(&_controller->session()).config();
-	_threshold->setText(QString::number(config.spam.threshold));
-	const auto proxy = CurrentProxy();
-	_host->setText(QString::fromStdString(proxy.host));
-	_port->setText(proxy.port ? QString::number(proxy.port) : QString());
-	_user->setText(QString::fromStdString(proxy.user));
-	_password->setText(QString::fromStdString(proxy.password));
-	_proxyTab = int(proxy.kind);
-	const auto identity = CurrentIdentity();
-	_device->setText(QString::fromStdString(identity.deviceModel));
-	_system->setText(QString::fromStdString(identity.systemVersion));
-	_lang->setText(QString::fromStdString(
-		identity.langCode.empty() ? "zh-hans" : identity.langCode));
-
+, _controller(controller) {
+	setObjectName(u"observerPanel"_q);
+	setStyleSheet(PanelStyle());
 	Controller::Get(&_controller->session()).changes(
 	) | rpl::on_next([=] {
-		layoutChildren();
-		update();
+		rebuildSoon();
 	}, lifetime());
+	rebuild();
 }
 
 Panel::~Panel() = default;
 
-void Panel::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
-	p.fillRect(rect(), kBg);
-	p.fillRect(QRect(0, 0, width(), st::observerHeaderHeight), kCard);
-	p.setPen(kText);
-	p.setFont(st::semiboldFont);
-	p.drawText(
-		QRect(st::observerPadding, 0, 150, st::observerHeaderHeight),
-		Qt::AlignVCenter,
-		u"观察工具管理页"_q);
-
-	const auto collect = QRect(158, 8, 84, 28);
-	const auto env = QRect(248, 8, 108, 28);
-	p.setPen(Qt::NoPen);
-	p.setBrush(_page == 0 ? kBlue : kCardAlt);
-	p.drawRoundedRect(collect, 14, 14);
-	p.setBrush(_page == 1 ? kGreenSoft : kCardAlt);
-	p.drawRoundedRect(env, 14, 14);
-	p.setPen(_page == 0 ? Qt::white : kMuted);
-	p.setFont(st::normalFont);
-	p.drawText(collect, Qt::AlignCenter, u"采集管理"_q);
-	p.setPen(_page == 1 ? kGreen : kMuted);
-	p.drawText(env, Qt::AlignCenter, u"🛡 环境隔离"_q);
-	p.setPen(kMuted);
-	p.drawText(
-		QRect(width() - 78, 0, 68, st::observerHeaderHeight),
-		Qt::AlignVCenter | Qt::AlignRight,
-		u"收起 ×"_q);
-
-	p.save();
-	p.translate(0, -_scroll);
-	if (_page == 0) {
-		paintCollect(p);
-	} else {
-		paintEnv(p);
-	}
-	p.restore();
+void Panel::refresh() {
+	Controller::Get(&_controller->session()).syncTargets();
+	rebuild();
 }
 
-void Panel::paintCollect(Painter &p) {
-	auto &controller = Controller::Get(&_controller->session());
-	const auto targets = controller.visibleTargets();
-	const auto selected = FindTarget(
-		controller.config(),
-		controller.config().selectedPeerId);
-	const auto channel = selected && selected->kind == TargetKind::Channel;
-	const auto layout = BuildCollectLayout(width(), int(targets.size()), channel);
-	const auto status = CurrentStatus();
-	const auto proxy = CurrentProxy();
+void Panel::rebuildSoon() {
+	QMetaObject::invokeMethod(this, [=] {
+		rebuild();
+	}, Qt::QueuedConnection);
+}
 
-	PaintCard(p, layout.status, kGreen);
-	p.setPen(Qt::NoPen);
-	p.setBrush(kGreen);
-	p.drawEllipse(QRect(layout.status.left() + 10, layout.status.top() + 12, 8, 8));
-	p.setPen(kText);
-	p.setFont(st::normalFont);
-	const auto ip = status.exitIp.empty()
-		? u"出口 IP 未核验"_q
-		: QString::fromStdString(status.exitIp);
-	const auto region = status.region.empty()
-		? QString()
-		: (u" ("_q + QString::fromStdString(status.region) + ' ' + ProtocolName(proxy.kind) + ')');
-	const auto device = QString::fromStdString(
-		status.deviceModel.empty() ? "本机默认" : status.deviceModel);
-	p.drawText(
-		layout.status.adjusted(24, 0, -110, 0),
-		Qt::AlignVCenter,
-		ip + region + u"  |  "_q + device);
-	if (status.killSwitch) {
-		PaintBadge(
-			p,
-			QRect(layout.status.right() - 96, layout.status.top() + 6, 86, 20),
-			u"禁直连已锁"_q,
-			kGreenSoft,
-			kGreen);
-	}
-
-	PaintCard(p, layout.targetsCard, kLine);
-	p.setPen(kAmber);
-	p.setFont(st::semiboldFont);
-	p.drawText(
-		layout.targetsCard.adjusted(12, 8, -90, 0),
-		Qt::AlignTop,
-		u"① 采集目标（左列表自动同步 · 群双独立开关）"_q);
-	PaintBadge(
-		p,
-		QRect(layout.targetsCard.right() - 78, layout.targetsCard.top() + 8, 66, 20),
-		u"共 "_q + QString::number(targets.size()) + u" 个目标"_q,
-		kBlueSoft,
-		kBlue);
-	for (auto i = 0; i != int(targets.size()); ++i) {
-		const auto &target = targets[i];
-		const auto row = layout.targetRows[i];
-		const auto chosen = (target.peerId == controller.config().selectedPeerId);
-		p.setPen(QPen(chosen ? kBlue : kLine, chosen ? 2 : 1));
-		p.setBrush(chosen ? kBlueSoft : kCardAlt);
-		p.drawRoundedRect(row, 8, 8);
-		const auto tag = QRect(row.left() + 8, row.top() + 11, 36, 20);
-		PaintBadge(
-			p,
-			tag,
-			target.kind == TargetKind::Channel ? u"频道"_q : u"群"_q,
-			target.kind == TargetKind::Channel ? kAmberSoft : kBlueSoft,
-			target.kind == TargetKind::Channel ? kAmber : kBlue);
-		p.setPen(kText);
-		p.setFont(st::semiboldFont);
-		p.drawText(
-			QRect(row.left() + 50, row.top(), row.width() - 180, row.height()),
-			Qt::AlignVCenter,
-			QString::fromStdString(target.title));
-		if (target.kind == TargetKind::Group) {
-			p.setPen(kMuted);
-			p.setFont(st::normalFont);
-			p.drawText(
-				QRect(row.right() - 128, row.top() + 2, 52, 16),
-				Qt::AlignCenter,
-				u"发言人"_q);
-			p.drawText(
-				QRect(row.right() - 64, row.top() + 2, 56, 16),
-				Qt::AlignCenter,
-				u"文字记录"_q);
-			PaintSwitch(
-				p,
-				QRect(row.right() - 120, row.top() + 18, st::observerSwitchWidth, st::observerSwitchHeight),
-				target.speaker);
-			PaintSwitch(
-				p,
-				QRect(row.right() - 54, row.top() + 18, st::observerSwitchWidth, st::observerSwitchHeight),
-				target.textLog);
-		} else {
-			p.setPen(kMuted);
-			p.setFont(st::normalFont);
-			p.drawText(
-				QRect(row.right() - 70, row.top() + 2, 62, 16),
-				Qt::AlignCenter,
-				u"链接采集"_q);
-			PaintSwitch(
-				p,
-				QRect(row.right() - 54, row.top() + 18, st::observerSwitchWidth, st::observerSwitchHeight),
-				target.channelLinks);
+void Panel::rebuild() {
+	if (const auto old = layout()) {
+		QLayoutItem *item = nullptr;
+		while ((item = old->takeAt(0)) != nullptr) {
+			delete item->widget();
+			delete item;
 		}
+		delete old;
 	}
+	const auto controller = &Controller::Get(&_controller->session());
+	const auto root = new QVBoxLayout(this);
+	root->setContentsMargins(10, 8, 10, 10);
+	root->setSpacing(8);
 
-	PaintCard(p, layout.spamCard, kAmber);
-	p.setPen(kAmber);
-	p.setFont(st::semiboldFont);
-	p.drawText(
-		layout.spamCard.adjusted(12, 8, -120, 0),
-		Qt::AlignTop,
-		u"② 高频重复检测"_q);
-	PaintSwitch(p, layout.spamToggle, controller.config().spam.enabled);
-	PaintBadge(
-		p,
-		QRect(layout.spamCard.right() - 168, layout.spamCard.top() + 8, 118, 20),
-		u"先记录并标出 · 已发现 "_q
-			+ QString::number(controller.spamCountForSelected())
-			+ u" 条"_q,
-		kAmberSoft,
-		kAmber);
-	p.setPen(kMuted);
-	p.setFont(st::normalFont);
-	p.drawText(
-		layout.spamCard.adjusted(12, 44, 0, 0),
-		Qt::AlignTop,
-		u"重复 ≥"_q);
-	p.drawText(
-		layout.spamCard.adjusted(118, 44, 0, 0),
-		Qt::AlignTop,
-		u"次  标为高频垃圾"_q);
-	p.drawText(
-		QRect(layout.spamCard.left() + 12, layout.spamCard.top() + 44, 280, 24),
-		Qt::AlignVCenter | Qt::AlignRight,
-		u"暂计入并单列标出（可随时切不计入）"_q);
-	PaintSwitch(p, layout.excludeToggle, controller.config().spam.excludeFromCounts);
-	p.setPen(kText);
-	p.drawText(
-		QRect(layout.excludeToggle.left() - 118, layout.excludeToggle.top() - 2, 112, 22),
-		Qt::AlignVCenter | Qt::AlignRight,
-		u"不计入发言条数"_q);
-
-	const auto tabs = channel
-		? std::vector<QString>{
-			u"频道内容链接表"_q,
-			u"高频标出("_q + QString::number(controller.spamCountForSelected()) + ')' }
-		: std::vector<QString>{
-			u"发言人统计"_q,
-			u"文字聊天记录"_q,
-			u"高频标出("_q + QString::number(controller.spamCountForSelected()) + ')' };
-	for (auto i = 0; i != int(tabs.size()); ++i) {
-		const auto tab = layout.previewTabs[i];
-		p.setPen(Qt::NoPen);
-		p.setBrush(_previewTab == i ? kBlue : kCardAlt);
-		p.drawRoundedRect(tab, 8, 8);
-		p.setPen(_previewTab == i ? Qt::white : kMuted);
-		p.drawText(tab, Qt::AlignCenter, tabs[i]);
-	}
-	p.setPen(kText);
-	p.drawText(layout.dateChip, Qt::AlignVCenter | Qt::AlignRight, DateChip(controller.config().selectedDate));
-
-	PaintCard(p, layout.preview, kLine);
-	p.setFont(st::normalFont);
-	auto lineY = layout.preview.top() + 22;
-	if (!channel && _previewTab == 0) {
-		p.setPen(kMuted);
-		p.drawText(layout.preview.left() + 10, lineY, u"用户 ID"_q);
-		p.drawText(layout.preview.left() + 118, lineY, u"显示名 / 用户名"_q);
-		p.drawText(layout.preview.left() + 268, lineY, u"总条数"_q);
-		p.drawText(layout.preview.left() + 338, lineY, u"高频标出"_q);
-		p.drawText(layout.preview.right() - 62, lineY, u"最近发言"_q);
-		lineY += 18;
-		for (const auto &row : controller.previewSpeakers()) {
-			if (lineY > layout.preview.bottom() - 8) {
-				break;
-			}
-			p.setPen(kText);
-			p.drawText(layout.preview.left() + 10, lineY, QString::number(row.userId));
-			const auto name = QString::fromStdString(row.displayName)
-				+ (row.username.empty()
-					? QString()
-					: (u"  @"_q + QString::fromStdString(row.username)));
-			p.drawText(layout.preview.left() + 118, lineY, name);
-			PaintBadge(
-				p,
-				QRect(layout.preview.left() + 262, lineY - 14, 52, 18),
-				QString::number(row.speakCount) + u" 条"_q,
-				kGreenSoft,
-				kGreen);
-			if (row.spamCount > 0) {
-				PaintBadge(
-					p,
-					QRect(layout.preview.left() + 332, lineY - 14, 64, 18),
-					u"重复 "_q + QString::number(row.spamCount),
-					kAmberSoft,
-					kAmber);
-			} else {
-				p.setPen(kMuted);
-				p.drawText(layout.preview.left() + 348, lineY, u"0"_q);
-			}
-			p.setPen(kMuted);
-			p.drawText(layout.preview.right() - 52, lineY, BeijingTime(row.lastSpeak));
-			lineY += 22;
-		}
-	} else if (!channel && _previewTab == 1) {
-		for (const auto &row : controller.previewTexts()) {
-			if (lineY > layout.preview.bottom() - 8) {
-				break;
-			}
-			p.setPen(row.spam ? kAmber : kText);
-			p.drawText(
-				QRect(layout.preview.left() + 8, lineY - 14, layout.preview.width() - 16, 18),
-				Qt::AlignLeft | Qt::AlignVCenter,
-				QString::fromStdString(row.time) + "  "
-					+ QString::fromStdString(row.displayName) + "  "
-					+ QString::fromStdString(row.text));
-			lineY += 20;
-		}
-	} else if (channel && _previewTab == 0) {
-		for (const auto &row : controller.previewChannels()) {
-			if (lineY > layout.preview.bottom() - 8) {
-				break;
-			}
-			p.setPen(kText);
-			p.drawText(
-				layout.preview.left() + 8,
-				lineY,
-				QString::fromStdString(row.time) + "  "
-					+ QString::fromStdString(row.title));
-			lineY += 20;
-		}
-	} else {
-		for (const auto &row : controller.previewSpam()) {
-			if (lineY > layout.preview.bottom() - 8) {
-				break;
-			}
-			p.setPen(kAmber);
-			p.drawText(
-				layout.preview.left() + 8,
-				lineY,
-				QString::fromStdString(row.time) + "  ×"
-					+ QString::number(row.repeats) + "  "
-					+ QString::fromStdString(row.text));
-			lineY += 20;
-		}
-	}
-
-	PaintCard(p, layout.pushCard, kBlue);
-	p.setPen(kBlue);
-	p.setFont(st::semiboldFont);
-	p.drawText(
-		layout.pushCard.adjusted(12, 8, 0, 0),
-		Qt::AlignTop,
-		u"④ 定时自动推送到指定频道"_q);
-	PaintSwitch(p, layout.pushToggle, controller.config().push.enabled);
-	PaintBadge(
-		p,
-		QRect(layout.pushCard.right() - 168, layout.pushCard.top() + 8, 156, 20),
-		controller.pushStatusText(),
-		kGreenSoft,
-		kGreen);
-	p.setPen(Qt::NoPen);
-	p.setBrush(kCardAlt);
-	p.drawRoundedRect(layout.pushTarget, 6, 6);
-	p.drawRoundedRect(layout.pushInterval, 6, 6);
-	p.setPen(kText);
-	p.setFont(st::normalFont);
-	p.drawText(
-		layout.pushTarget.adjusted(8, 0, -8, 0),
-		Qt::AlignVCenter,
-		controller.config().push.title.empty()
-			? u"目标频道：未选择 ▾"_q
-			: (u"目标频道："_q
-				+ QString::fromStdString(controller.config().push.title)
-				+ u" ▾"_q));
-	p.drawText(
-		layout.pushInterval,
-		Qt::AlignCenter,
-		u"频率：每 "_q
-			+ QString::number(controller.config().push.intervalMinutes)
-			+ u" 分钟 ▾"_q);
-	p.setPen(Qt::NoPen);
-	p.setBrush(kGreenSoft);
-	p.drawRoundedRect(layout.pushNow, 6, 6);
-	p.setBrush(kBlue);
-	p.drawRoundedRect(layout.exportCsv, 6, 6);
-	p.setBrush(kCardAlt);
-	p.drawRoundedRect(layout.openDir, 6, 6);
-	p.setPen(kGreen);
-	p.drawText(layout.pushNow, Qt::AlignCenter, u"立即推送一次"_q);
-	p.setPen(Qt::white);
-	p.drawText(layout.exportCsv, Qt::AlignCenter, u"导出完整 CSV"_q);
-	p.setPen(kText);
-	p.drawText(layout.openDir, Qt::AlignCenter, u"打开目录"_q);
-}
-
-void Panel::paintEnv(Painter &p) {
-	const auto layout = BuildEnvLayout(width());
-	const auto status = CurrentStatus();
-	const auto proxy = CurrentProxy();
-
-	PaintCard(p, layout.proxyCard, kGreen);
-	p.setPen(kGreen);
-	p.setFont(st::semiboldFont);
-	p.drawText(
-		layout.proxyCard.adjusted(12, 8, -90, 0),
-		Qt::AlignTop,
-		u"① 独立代理强绑 & 禁直连防漏"_q);
-	PaintBadge(
-		p,
-		QRect(layout.proxyCard.right() - 86, layout.proxyCard.top() + 8, 74, 20),
-		u"已连接 · "_q + (status.latencyMs >= 0
-			? (QString::number(status.latencyMs) + u"ms"_q)
-			: u"--"_q),
-		kGreenSoft,
-		kGreen);
-	const auto names = std::array{ u"SOCKS5"_q, u"HTTP"_q, u"MTProto"_q };
-	for (auto i = 0; i != 3; ++i) {
-		p.setPen(Qt::NoPen);
-		p.setBrush(_proxyTab == i ? kGreenSoft : kCardAlt);
-		p.drawRoundedRect(layout.proxyTabs[i], 8, 8);
-		p.setPen(_proxyTab == i ? kGreen : kMuted);
-		p.setFont(st::normalFont);
-		p.drawText(layout.proxyTabs[i], Qt::AlignCenter, names[i]);
-	}
-	p.setPen(kMuted);
-	p.drawText(layout.host.translated(0, -16), u"代理服务器 IP / 域名"_q);
-	p.drawText(layout.port.translated(0, -16), u"端口"_q);
-	p.drawText(layout.user.translated(0, -16), u"代理账号（可选）"_q);
-	p.drawText(layout.password.translated(0, -16), u"代理密码（可选）"_q);
-
-	p.setPen(QPen(kGreen, 1));
-	p.setBrush(kGreenSoft);
-	p.drawRoundedRect(layout.killRow, 8, 8);
-	p.setPen(kGreen);
-	p.setFont(st::semiboldFont);
-	p.drawText(
-		layout.killRow.adjusted(10, 6, -56, -22),
-		Qt::AlignVCenter,
-		u"🔒 代理断开时强制断网（严禁回退本机直连）"_q);
-	p.setPen(kMuted);
-	p.setFont(st::normalFont);
-	p.drawText(
-		layout.killRow.adjusted(10, 26, -56, -4),
-		Qt::AlignVCenter,
-		u"同时屏蔽系统 Clash 代理串流，确保本窗口只走上方专属出口"_q);
-	PaintSwitch(p, layout.killToggle, proxy.killSwitch);
-
-	p.setPen(kMuted);
-	p.drawText(
-		QRect(layout.proxyCard.left() + 12, layout.check.top(), 300, layout.check.height()),
-		Qt::AlignVCenter,
-		u"当前核验出口："_q
-			+ (status.exitIp.empty()
-				? u"尚未核验"_q
-				: QString::fromStdString(status.exitIp + " · " + status.region)));
-	p.setPen(Qt::NoPen);
-	p.setBrush(kCardAlt);
-	p.drawRoundedRect(layout.check, 6, 6);
-	p.setPen(kText);
-	p.drawText(layout.check, Qt::AlignCenter, u"重新测速核验"_q);
-
-	PaintCard(p, layout.identityCard, kLine);
-	p.setPen(kAmber);
-	p.setFont(st::semiboldFont);
-	p.drawText(
-		layout.identityCard.adjusted(12, 8, -110, 0),
-		Qt::AlignTop,
-		u"② 虚拟电脑身份伪装（防多开设备关联）"_q);
-	PaintBadge(
-		p,
-		QRect(layout.identityCard.right() - 108, layout.identityCard.top() + 8, 96, 20),
-		u"源码级自定义"_q,
-		kBlueSoft,
-		kBlue);
-	p.setPen(kMuted);
-	p.setFont(st::normalFont);
-	p.drawText(layout.device.translated(0, -16), u"虚拟设备型号 (device_model)"_q);
-	p.drawText(layout.system.translated(0, -16), u"虚拟系统版本 (system_version)"_q);
-	p.drawText(layout.lang.translated(0, -16), u"客户端语言 (lang_code)"_q);
-	p.drawText(layout.bind.translated(0, -16), u"身份绑定策略"_q);
-	p.setPen(QPen(kLine, 1));
-	p.setBrush(kCardAlt);
-	p.drawRoundedRect(layout.bind, 6, 6);
-	p.setPen(kText);
-	p.drawText(layout.bind, Qt::AlignCenter, u"永久固定到当前目录"_q);
-	p.setPen(Qt::NoPen);
-	p.setBrush(kCardAlt);
-	p.drawRoundedRect(layout.random, 6, 6);
-	p.setBrush(kBlue);
-	p.drawRoundedRect(layout.saveIdentity, 6, 6);
-	p.setPen(kText);
-	p.drawText(layout.random, Qt::AlignCenter, u"🎲 随机生成一套新虚拟电脑"_q);
-	p.setPen(Qt::white);
-	p.drawText(layout.saveIdentity, Qt::AlignCenter, u"保存虚拟身份"_q);
-	p.setPen(kMuted);
-	p.drawText(
-		QRect(layout.identityCard.left() + 10, layout.identityCard.bottom() - 28, layout.identityCard.width() - 20, 22),
-		Qt::AlignVCenter,
-		u"说明：新登录或重新登录时生效，并永久固定到当前目录。"_q);
-
-	PaintCard(p, layout.isolateCard, kLine);
-	p.setPen(kAmber);
-	p.setFont(st::semiboldFont);
-	p.drawText(
-		layout.isolateCard.adjusted(12, 8, -120, 0),
-		Qt::AlignTop,
-		u"③ 当前多开目录隔离状态"_q);
-	PaintBadge(
-		p,
-		QRect(layout.isolateCard.right() - 148, layout.isolateCard.top() + 8, 136, 20),
-		u"一文件夹 = 一台虚拟电脑"_q,
-		kGreenSoft,
-		kGreen);
-	p.setPen(Qt::NoPen);
-	p.setBrush(kCardAlt);
-	const auto pathRect = QRect(
-		layout.isolateCard.left() + 10,
-		layout.isolateCard.top() + 36,
-		layout.isolateCard.width() - 20,
-		28);
-	p.drawRoundedRect(pathRect, 6, 6);
-	p.setPen(kText);
-	p.setFont(st::normalFont);
-	p.drawText(pathRect.adjusted(8, 0, -80, 0), Qt::AlignVCenter, InstancePathLabel());
-	PaintBadge(
-		p,
-		QRect(pathRect.right() - 76, pathRect.top() + 4, 68, 20),
-		u"独立运行中"_q,
-		kGreenSoft,
-		kGreen);
-	PaintBadge(p, QRect(pathRect.left(), pathRect.bottom() + 8, 108, 20), u"✓ 独立 tdata 会话"_q, kGreenSoft, kGreen);
-	PaintBadge(p, QRect(pathRect.left() + 114, pathRect.bottom() + 8, 118, 20), u"✓ 独立导出 CSV 目录"_q, kGreenSoft, kGreen);
-	PaintBadge(p, QRect(pathRect.left() + 238, pathRect.bottom() + 8, 118, 20), u"✓ 不共享缓存与配置"_q, kGreenSoft, kGreen);
-	p.setPen(Qt::NoPen);
-	p.setBrush(kGreen);
-	p.drawRoundedRect(layout.clone, 8, 8);
-	p.setBrush(kCardAlt);
-	p.drawRoundedRect(layout.openDir, 8, 8);
-	p.setPen(Qt::white);
-	p.drawText(layout.clone, Qt::AlignCenter, u"➕ 一键克隆新多开目录（自动生成 Account_02）"_q);
-	p.setPen(kText);
-	p.drawText(layout.openDir, Qt::AlignCenter, u"打开目录"_q);
-}
-
-void Panel::resizeEvent(QResizeEvent *e) {
-	layoutChildren();
-}
-
-void Panel::wheelEvent(QWheelEvent *e) {
-	const auto delta = e->angleDelta().y();
-	const auto selected = FindTarget(
-		Controller::Get(&_controller->session()).config(),
-		Controller::Get(&_controller->session()).config().selectedPeerId);
-	const auto channel = selected && selected->kind == TargetKind::Channel;
-	const auto content = (_page == 0)
-		? BuildCollectLayout(
-			width(),
-			int(Controller::Get(&_controller->session()).visibleTargets().size()),
-			channel).contentHeight
-		: BuildEnvLayout(width()).contentHeight;
-	const auto maxScroll = std::max(0, content - height());
-	_scroll = std::clamp(_scroll - delta / 4, 0, maxScroll);
-	layoutChildren();
-	update();
-}
-
-void Panel::layoutChildren() {
-	const auto collect = (_page == 0);
-	_threshold->setVisible(collect);
-	_host->setVisible(!collect);
-	_port->setVisible(!collect);
-	_user->setVisible(!collect);
-	_password->setVisible(!collect);
-	_device->setVisible(!collect);
-	_system->setVisible(!collect);
-	_lang->setVisible(!collect);
-	if (collect) {
-		const auto selected = FindTarget(
-			Controller::Get(&_controller->session()).config(),
-			Controller::Get(&_controller->session()).config().selectedPeerId);
-		const auto channel = selected && selected->kind == TargetKind::Channel;
-		const auto layout = BuildCollectLayout(
-			width(),
-			int(Controller::Get(&_controller->session()).visibleTargets().size()),
-			channel);
-		_threshold->setGeometry(layout.threshold.translated(0, -_scroll));
-	} else {
-		const auto layout = BuildEnvLayout(width());
-		_host->setGeometry(layout.host.translated(0, -_scroll));
-		_port->setGeometry(layout.port.translated(0, -_scroll));
-		_user->setGeometry(layout.user.translated(0, -_scroll));
-		_password->setGeometry(layout.password.translated(0, -_scroll));
-		_device->setGeometry(layout.device.translated(0, -_scroll));
-		_system->setGeometry(layout.system.translated(0, -_scroll));
-		_lang->setGeometry(layout.lang.translated(0, -_scroll));
-	}
-}
-
-void Panel::mousePressEvent(QMouseEvent *e) {
-	const auto pos = e->pos();
-	if (QRect(158, 8, 84, 28).contains(pos)) {
+	const auto header = new QHBoxLayout();
+	const auto title = new QLabel(u"观察工具"_q, this);
+	title->setObjectName(u"title"_q);
+	header->addWidget(title);
+	const auto collectTab = MakeButton(
+		this,
+		u"采集管理"_q,
+		_page == 0 ? u"tabOn"_q : u"tabOff"_q);
+	const auto envTab = MakeButton(
+		this,
+		u"环境隔离"_q,
+		_page == 1 ? u"tabOn"_q : u"tabOff"_q);
+	header->addWidget(collectTab);
+	header->addWidget(envTab);
+	header->addStretch();
+	const auto close = MakeButton(this, u"收起 ×"_q);
+	header->addWidget(close);
+	root->addLayout(header);
+	connect(collectTab, &QPushButton::clicked, this, [=] {
 		_page = 0;
-		_scroll = 0;
-		layoutChildren();
-		update();
-		return;
-	} else if (QRect(248, 8, 108, 28).contains(pos)) {
+		rebuildSoon();
+	});
+	connect(envTab, &QPushButton::clicked, this, [=] {
 		_page = 1;
-		_scroll = 0;
-		layoutChildren();
-		update();
-		return;
-	} else if (QRect(width() - 78, 0, 70, st::observerHeaderHeight).contains(pos)) {
+		rebuildSoon();
+	});
+	connect(close, &QPushButton::clicked, this, [=] {
 		SetPanelOpen(_controller, false);
-		return;
-	}
+	});
 
-	const auto contentPos = pos + QPoint(0, _scroll);
-	auto &controller = Controller::Get(&_controller->session());
+	const auto scroll = new QScrollArea(this);
+	scroll->setWidgetResizable(true);
+	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setStyleSheet(u"QScrollArea { background: transparent; }"_q);
+	const auto body = new QWidget(scroll);
+	body->setStyleSheet(u"background: transparent;"_q);
+	const auto column = new QVBoxLayout(body);
+	column->setContentsMargins(0, 0, 0, 0);
+	column->setSpacing(8);
+	scroll->setWidget(body);
+	root->addWidget(scroll, 1);
+
 	if (_page == 1) {
-		const auto layout = BuildEnvLayout(width());
-		if (layout.proxyTabs[0].contains(contentPos)) {
-			_proxyTab = 0;
-		} else if (layout.proxyTabs[1].contains(contentPos)) {
-			_proxyTab = 1;
-		} else if (layout.proxyTabs[2].contains(contentPos)) {
-			_proxyTab = 2;
-		} else if (layout.killRow.contains(contentPos)) {
-			saveProxyFromFields();
-			auto proxy = CurrentProxy();
-			proxy.killSwitch = !proxy.killSwitch;
-			SaveProxy(proxy);
-		} else if (layout.check.contains(contentPos)) {
-			saveProxyFromFields();
-			CheckProxy([=](EnvStatus) { update(); });
-		} else if (layout.random.contains(contentPos)) {
-			const auto identity = RandomIdentity();
-			_device->setText(QString::fromStdString(identity.deviceModel));
-			_system->setText(QString::fromStdString(identity.systemVersion));
-			_lang->setText(u"zh-hans"_q);
-		} else if (layout.saveIdentity.contains(contentPos)) {
-			saveIdentityFromFields();
-		} else if (layout.clone.contains(contentPos)) {
+		const auto proxy = CurrentProxy();
+		const auto status = CurrentStatus();
+		const auto card = new QFrame(body);
+		card->setObjectName(u"card"_q);
+		const auto box = new QVBoxLayout(card);
+		const auto head = new QHBoxLayout();
+		head->addWidget(new QLabel(u"① 独立代理强绑 & 禁直连防漏"_q, card));
+		head->addStretch();
+		const auto pill = new QLabel(
+			(proxy.host.empty() || proxy.port <= 0)
+				? u"未启用（本机直连）"_q
+				: (status.latencyMs >= 0
+					? (u"已连接 · "_q + QString::number(status.latencyMs) + u"ms"_q)
+					: u"未核验"_q),
+			card);
+		pill->setObjectName(u"muted"_q);
+		head->addWidget(pill);
+		box->addLayout(head);
+		const auto tabs = new QHBoxLayout();
+		const auto names = std::array{ u"SOCKS5"_q, u"HTTP"_q, u"MTProto"_q };
+		for (auto i = 0; i != 3; ++i) {
+			const auto tab = MakeButton(
+				card,
+				names[i],
+				_proxyTab == i ? u"green"_q : QString());
+			tabs->addWidget(tab);
+			connect(tab, &QPushButton::clicked, this, [=] {
+				_proxyTab = i;
+				rebuildSoon();
+			});
+		}
+		box->addLayout(tabs);
+		const auto host = new QLineEdit(QString::fromStdString(proxy.host), card);
+		host->setPlaceholderText(u"代理服务器 IP / 域名"_q);
+		const auto port = new QLineEdit(
+			proxy.port ? QString::number(proxy.port) : QString(),
+			card);
+		port->setPlaceholderText(u"端口"_q);
+		const auto user = new QLineEdit(QString::fromStdString(proxy.user), card);
+		user->setPlaceholderText(u"代理账号（可选）"_q);
+		const auto password = new QLineEdit(
+			QString::fromStdString(proxy.password),
+			card);
+		password->setPlaceholderText(u"代理密码（可选）"_q);
+		password->setEchoMode(QLineEdit::Password);
+		const auto row1 = new QHBoxLayout();
+		row1->addWidget(host, 3);
+		row1->addWidget(port, 1);
+		box->addLayout(row1);
+		const auto row2 = new QHBoxLayout();
+		row2->addWidget(user);
+		row2->addWidget(password);
+		box->addLayout(row2);
+		const auto kill = new QCheckBox(
+			u"代理断开时强制断网（严禁回退本机直连）"_q,
+			card);
+		kill->setChecked(proxy.killSwitch);
+		box->addWidget(kill);
+		box->addWidget(new QLabel(
+			u"同时屏蔽系统代理串流，确保本窗口只走上方专属出口"_q,
+			card));
+		const auto checkRow = new QHBoxLayout();
+		checkRow->addWidget(new QLabel(
+			u"核验出口："_q
+				+ (status.exitIp.empty()
+					? u"尚未核验"_q
+					: QString::fromStdString(status.exitIp + " · " + status.region)),
+			card));
+		checkRow->addStretch();
+		const auto check = MakeButton(card, u"重新测速核验"_q);
+		checkRow->addWidget(check);
+		box->addLayout(checkRow);
+		column->addWidget(card);
+		const auto saveProxy = [=] {
+			auto next = CurrentProxy();
+			next.kind = (_proxyTab == 1)
+				? ProxyKind::Http
+				: (_proxyTab == 2)
+				? ProxyKind::Mtproto
+				: ProxyKind::Socks5;
+			next.host = host->text().trimmed().toStdString();
+			next.port = port->text().toInt();
+			next.user = user->text().toStdString();
+			next.password = password->text().toStdString();
+			next.killSwitch = kill->isChecked();
+			SaveProxy(next);
+		};
+		connect(kill, &QCheckBox::toggled, this, [=](bool) { saveProxy(); });
+		connect(check, &QPushButton::clicked, this, [=] {
+			saveProxy();
+			CheckProxy([=](EnvStatus) { rebuildSoon(); });
+		});
+
+		const auto identity = CurrentIdentity();
+		const auto idCard = new QFrame(body);
+		idCard->setObjectName(u"card"_q);
+		const auto idBox = new QVBoxLayout(idCard);
+		idBox->addWidget(new QLabel(u"② 虚拟电脑身份伪装"_q, idCard));
+		const auto device = new QLineEdit(
+			QString::fromStdString(identity.deviceModel),
+			idCard);
+		device->setPlaceholderText(u"虚拟设备型号 (device_model)"_q);
+		const auto system = new QLineEdit(
+			QString::fromStdString(identity.systemVersion),
+			idCard);
+		system->setPlaceholderText(u"虚拟系统版本 (system_version)"_q);
+		const auto lang = new QLineEdit(
+			QString::fromStdString(identity.langCode),
+			idCard);
+		lang->setPlaceholderText(u"客户端语言 (lang_code)"_q);
+		const auto bind = new QLineEdit(u"永久固定到当前目录"_q, idCard);
+		bind->setReadOnly(true);
+		const auto idRow1 = new QHBoxLayout();
+		idRow1->addWidget(device);
+		idRow1->addWidget(system);
+		idBox->addLayout(idRow1);
+		const auto idRow2 = new QHBoxLayout();
+		idRow2->addWidget(lang);
+		idRow2->addWidget(bind);
+		idBox->addLayout(idRow2);
+		const auto idButtons = new QHBoxLayout();
+		const auto random = MakeButton(idCard, u"随机生成一套虚拟电脑"_q);
+		const auto saveId = MakeButton(idCard, u"保存虚拟身份"_q, u"primary"_q);
+		idButtons->addWidget(random);
+		idButtons->addWidget(saveId);
+		idBox->addLayout(idButtons);
+		idBox->addWidget(new QLabel(
+			u"说明：新登录或重新登录时生效，并永久固定到当前目录。"_q,
+			idCard));
+		column->addWidget(idCard);
+		connect(random, &QPushButton::clicked, this, [=] {
+			const auto next = RandomIdentity();
+			device->setText(QString::fromStdString(next.deviceModel));
+			system->setText(QString::fromStdString(next.systemVersion));
+			lang->setText(u"zh-hans"_q);
+		});
+		connect(saveId, &QPushButton::clicked, this, [=] {
+			auto next = CurrentIdentity();
+			next.deviceModel = device->text().trimmed().toStdString();
+			next.systemVersion = system->text().trimmed().toStdString();
+			next.langCode = lang->text().trimmed().toStdString();
+			SaveIdentity(next);
+			_controller->showToast(u"虚拟身份已保存"_q);
+		});
+
+		const auto iso = new QFrame(body);
+		iso->setObjectName(u"card"_q);
+		const auto isoBox = new QVBoxLayout(iso);
+		const auto isoHead = new QHBoxLayout();
+		isoHead->addWidget(new QLabel(u"③ 当前多开目录隔离状态"_q, iso));
+		isoHead->addStretch();
+		isoHead->addWidget(new QLabel(u"一文件夹 = 一台虚拟电脑"_q, iso));
+		isoBox->addLayout(isoHead);
+		isoBox->addWidget(new QLabel(InstancePathLabel(), iso));
+		isoBox->addWidget(new QLabel(
+			u"✓ 独立 tdata 会话    ✓ 独立导出 CSV 目录    ✓ 不共享缓存与配置"_q,
+			iso));
+		const auto isoButtons = new QHBoxLayout();
+		const auto clone = MakeButton(
+			iso,
+			u"一键克隆新多开目录（自动生成 Account_02）"_q,
+			u"green"_q);
+		const auto open = MakeButton(iso, u"打开目录"_q);
+		isoButtons->addWidget(clone, 1);
+		isoButtons->addWidget(open);
+		isoBox->addLayout(isoButtons);
+		column->addWidget(iso);
+		connect(clone, &QPushButton::clicked, this, [=] {
 			const auto path = CloneInstance();
 			_controller->showToast(path.isEmpty()
 				? u"克隆失败"_q
 				: (u"已生成 "_q + path));
-		} else if (layout.openDir.contains(contentPos)) {
+		});
+		connect(open, &QPushButton::clicked, this, [=] {
 			File::ShowInFolder(InstancePathLabel());
-		} else {
-			saveProxyFromFields();
-		}
-		layoutChildren();
-		update();
+		});
+		column->addStretch();
 		return;
 	}
+
+	const auto status = CurrentStatus();
+	const auto proxy = CurrentProxy();
+	const auto statusBar = new QFrame(body);
+	statusBar->setObjectName(u"status"_q);
+	const auto statusLayout = new QHBoxLayout(statusBar);
+	statusLayout->addWidget(new QLabel(
+		u"出口 "_q
+			+ (status.exitIp.empty()
+				? u"未核验"_q
+				: QString::fromStdString(status.exitIp))
+			+ u" · "_q
+			+ QString::fromStdString(status.deviceModel.empty()
+				? "本机默认"
+				: status.deviceModel),
+		statusBar));
+	statusLayout->addStretch();
+	statusLayout->addWidget(new QLabel(
+		status.killSwitch ? u"禁直连已锁"_q : u"未锁定"_q,
+		statusBar));
+	column->addWidget(statusBar);
+
+	const auto targets = controller->visibleTargets();
+	const auto targetCard = new QFrame(body);
+	targetCard->setObjectName(u"card"_q);
+	const auto targetBox = new QVBoxLayout(targetCard);
+	const auto targetHead = new QHBoxLayout();
+	targetHead->addWidget(new QLabel(
+		u"① 采集目标  默认必采发言人/ID/时间"_q,
+		targetCard));
+	targetHead->addStretch();
+	targetHead->addWidget(new QLabel(
+		u"已同步 "_q + QString::number(targets.size()) + u" 个目标"_q,
+		targetCard));
+	targetBox->addLayout(targetHead);
+	for (const auto &target : targets) {
+		const auto row = new QHBoxLayout();
+		const auto pick = MakeButton(
+			targetCard,
+			(target.kind == TargetKind::Channel ? u"频  "_q : u"群  "_q)
+				+ QString::fromStdString(target.title),
+			target.peerId == controller->config().selectedPeerId
+				? u"rowOn"_q
+				: u"row"_q);
+		pick->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		const auto menu = MakeButton(targetCard, CollectLabel(target.collect));
+		const auto toggle = new QCheckBox(targetCard);
+		toggle->setChecked(target.collect.enabled);
+		row->addWidget(pick, 1);
+		row->addWidget(menu);
+		row->addWidget(toggle);
+		targetBox->addLayout(row);
+		connect(pick, &QPushButton::clicked, this, [=] {
+			controller->selectPeer(target.peerId);
+		});
+		connect(menu, &QPushButton::clicked, this, [=] {
+			showCollectMenu(target.peerId, menu->mapToGlobal(QPoint(0, menu->height())));
+		});
+		connect(toggle, &QCheckBox::toggled, this, [=](bool on) {
+			controller->setCollectEnabled(target.peerId, on);
+		});
+	}
+	column->addWidget(targetCard);
 
 	const auto selected = FindTarget(
-		controller.config(),
-		controller.config().selectedPeerId);
-	const auto channel = selected && selected->kind == TargetKind::Channel;
-	const auto targets = controller.visibleTargets();
-	const auto layout = BuildCollectLayout(width(), int(targets.size()), channel);
-	for (auto i = 0; i != int(targets.size()); ++i) {
-		const auto &target = targets[i];
-		const auto row = layout.targetRows[i];
-		if (!row.contains(contentPos)) {
-			continue;
+		controller->config(),
+		controller->config().selectedPeerId);
+	const auto texts = controller->previewTexts();
+	auto speakers = 0;
+	auto yellowPeople = std::set<std::int64_t>();
+	auto redPeople = std::set<std::int64_t>();
+	auto yellowCount = 0;
+	auto redCount = 0;
+	for (const auto &row : texts) {
+		if (row.repeatIndex == controller->config().spam.yellowThreshold) {
+			++yellowCount;
+			yellowPeople.insert(row.userId);
+		} else if (row.repeatIndex >= controller->config().spam.threshold) {
+			++redCount;
+			redPeople.insert(row.userId);
 		}
-		controller.selectPeer(target.peerId);
-		if (target.kind == TargetKind::Group) {
-			const auto speaker = QRect(
-				row.right() - 120,
-				row.top() + 18,
-				st::observerSwitchWidth,
-				st::observerSwitchHeight);
-			const auto textLog = QRect(
-				row.right() - 54,
-				row.top() + 18,
-				st::observerSwitchWidth,
-				st::observerSwitchHeight);
-			if (speaker.contains(contentPos)) {
-				controller.setSpeaker(target.peerId, !target.speaker);
-			} else if (textLog.contains(contentPos)) {
-				controller.setTextLog(target.peerId, !target.textLog);
-			}
-		} else {
-			const auto links = QRect(
-				row.right() - 54,
-				row.top() + 18,
-				st::observerSwitchWidth,
-				st::observerSwitchHeight);
-			if (links.contains(contentPos)) {
-				controller.setChannelLinks(target.peerId, !target.channelLinks);
-			}
+	}
+	speakers = int(controller->previewSpeakers().size());
+	const auto kpi = new QFrame(body);
+	kpi->setObjectName(u"card"_q);
+	const auto kpiBox = new QVBoxLayout(kpi);
+	const auto kpiHead = new QHBoxLayout();
+	kpiHead->addWidget(new QLabel(
+		u"② 今日数据总览  "_q
+			+ (selected ? QString::fromStdString(selected->title) : QString())
+			+ u" · "_q
+			+ DateLabel(controller->config().selectedDate),
+		kpi));
+	kpiHead->addStretch();
+	const auto rules = MakeButton(
+		kpi,
+		u"规则："_q
+			+ QString::number(controller->config().spam.yellowThreshold)
+			+ u"黄/"_q
+			+ QString::number(controller->config().spam.threshold)
+			+ u"红 v"_q);
+	kpiHead->addWidget(rules);
+	kpiBox->addLayout(kpiHead);
+	const auto tiles = new QHBoxLayout();
+	const auto addTile = [&](const QString &name, const QString &value) {
+		const auto tile = new QFrame(kpi);
+		tile->setObjectName(u"card"_q);
+		const auto tileBox = new QVBoxLayout(tile);
+		tileBox->addWidget(new QLabel(name, tile));
+		const auto number = new QLabel(value, tile);
+		number->setObjectName(u"title"_q);
+		tileBox->addWidget(number);
+		tiles->addWidget(tile, 1);
+		return tile;
+	};
+	addTile(u"发言人数"_q, QString::number(speakers));
+	addTile(u"消息总数"_q, QString::number(texts.size()));
+	const auto yellowTile = addTile(
+		u"重复消息("_q
+			+ QString::number(controller->config().spam.yellowThreshold)
+			+ u"次)"_q,
+		QString::number(yellowPeople.size())
+			+ u"人/"_q
+			+ QString::number(yellowCount)
+			+ u"条"_q);
+	const auto redTile = addTile(
+		u"高频消息(≥"_q
+			+ QString::number(controller->config().spam.threshold)
+			+ u")"_q,
+		QString::number(redPeople.size())
+			+ u"人/"_q
+			+ QString::number(redCount)
+			+ u"条"_q);
+	yellowTile->setCursor(Qt::PointingHandCursor);
+	redTile->setCursor(Qt::PointingHandCursor);
+	kpiBox->addLayout(tiles);
+	column->addWidget(kpi);
+	connect(rules, &QPushButton::clicked, this, [=] { showRulesMenu(); });
+
+	const auto preview = new QFrame(body);
+	preview->setObjectName(u"card"_q);
+	const auto previewBox = new QVBoxLayout(preview);
+	const auto previewHead = new QHBoxLayout();
+	const auto live = MakeButton(
+		preview,
+		u"实时发言记录"_q,
+		_previewTab == 0 ? u"tabOn"_q : u"tabOff"_q);
+	const auto stats = MakeButton(
+		preview,
+		u"发言人统计"_q,
+		_previewTab == 1 ? u"tabOn"_q : u"tabOff"_q);
+	const auto spam = MakeButton(
+		preview,
+		u"重复/高频("_q + QString::number(controller->spamCountForSelected()) + ')' ,
+		_previewTab == 2 ? u"tabOn"_q : u"tabOff"_q);
+	previewHead->addWidget(live);
+	previewHead->addWidget(stats);
+	previewHead->addWidget(spam);
+	previewHead->addStretch();
+	const auto backfill = MakeButton(preview, u"补采今日"_q);
+	const auto date = MakeButton(preview, DateLabel(controller->config().selectedDate));
+	previewHead->addWidget(backfill);
+	previewHead->addWidget(date);
+	previewBox->addLayout(previewHead);
+	connect(live, &QPushButton::clicked, this, [=] { _previewTab = 0; rebuildSoon(); });
+	connect(stats, &QPushButton::clicked, this, [=] { _previewTab = 1; rebuildSoon(); });
+	connect(spam, &QPushButton::clicked, this, [=] { _previewTab = 2; rebuildSoon(); });
+	connect(backfill, &QPushButton::clicked, this, [=] { controller->backfillToday(); });
+	connect(date, &QPushButton::clicked, this, [=] {
+		auto parsed = QDate::fromString(
+			QString::fromStdString(controller->config().selectedDate),
+			u"yyyy-MM-dd"_q);
+		if (!parsed.isValid()) {
+			parsed = QDate::currentDate();
 		}
-		_previewTab = 0;
-		layoutChildren();
-		update();
+		controller->setDate(parsed.addDays(-1).toString(u"yyyy-MM-dd"_q));
+	});
+	if (_previewTab == 1) {
+		previewBox->addWidget(new QLabel(u"发言人    ID    条数    最近发言"_q, preview));
+		for (const auto &row : controller->previewSpeakers()) {
+			previewBox->addWidget(new QLabel(
+				QString::fromStdString(row.displayName)
+					+ u"    "_q
+					+ QString::number(row.userId)
+					+ u"    "_q
+					+ QString::number(row.speakCount)
+					+ u"    "_q
+					+ BeijingTime(row.lastSpeak),
+				preview));
+		}
+	} else {
+		previewBox->addWidget(new QLabel(
+			u"发言人    ID    时间    内容"_q,
+			preview));
+		for (const auto &row : texts) {
+			if (_previewTab == 2 && !row.spam) {
+				continue;
+			}
+			const auto line = MakeButton(
+				preview,
+				QString::fromStdString(row.displayName)
+					+ u"   "_q
+					+ QString::number(row.userId)
+					+ u"   "_q
+					+ QString::fromStdString(row.time)
+					+ u"   "_q
+					+ QString::fromStdString(row.text),
+				u"row"_q);
+			line->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+			if (row.repeatIndex >= controller->config().spam.threshold) {
+				line->setStyleSheet(u"background:#FEE2E2; color:#B91C1C; text-align:left;"_q);
+			} else if (row.repeatIndex >= controller->config().spam.yellowThreshold) {
+				line->setStyleSheet(u"background:#FEF9C3; color:#A16207; text-align:left;"_q);
+			}
+			previewBox->addWidget(line);
+			connect(line, &QPushButton::clicked, this, [=] {
+				jumpTo(row.peerId, row.messageId);
+			});
+		}
+	}
+	column->addWidget(preview);
+
+	const auto push = new QFrame(body);
+	push->setObjectName(u"card"_q);
+	const auto pushBox = new QVBoxLayout(push);
+	const auto pushHead = new QHBoxLayout();
+	pushHead->addWidget(new QLabel(u"④ 定时自动推送"_q, push));
+	const auto pushToggle = new QCheckBox(push);
+	pushToggle->setChecked(controller->config().push.enabled);
+	pushHead->addWidget(pushToggle);
+	pushHead->addStretch();
+	pushHead->addWidget(new QLabel(
+		controller->config().push.botToken.empty()
+			? u"未绑定机器人"_q
+			: u"机器人已绑 · 走窗口代理"_q,
+		push));
+	pushHead->addWidget(new QLabel(controller->pushStatusText(), push));
+	pushBox->addLayout(pushHead);
+	const auto pushRow = new QHBoxLayout();
+	const auto bindBot = MakeButton(
+		push,
+		controller->config().push.botUsername.empty()
+			? u"绑定机器人"_q
+			: (u"绑定机器人 @"_q
+				+ QString::fromStdString(controller->config().push.botUsername)),
+		u"green"_q);
+	const auto channel = MakeButton(
+		push,
+		controller->config().push.title.empty()
+			? u"频道：未选择 v"_q
+			: (u"频道："_q
+				+ QString::fromStdString(controller->config().push.title)
+				+ u" v"_q));
+	const auto freq = MakeButton(
+		push,
+		u"每 "_q
+			+ QString::number(controller->config().push.intervalMinutes)
+			+ u" 分钟 v"_q);
+	pushRow->addWidget(bindBot);
+	pushRow->addWidget(channel, 1);
+	pushRow->addWidget(freq);
+	pushBox->addLayout(pushRow);
+	const auto actions = new QHBoxLayout();
+	const auto once = MakeButton(push, u"立即推送一次"_q);
+	const auto excel = MakeButton(push, u"导出 Excel (.xlsx)"_q, u"primary"_q);
+	const auto openDir = MakeButton(push, u"打开目录"_q);
+	actions->addWidget(once);
+	actions->addWidget(excel, 1);
+	actions->addWidget(openDir);
+	pushBox->addLayout(actions);
+	column->addWidget(push);
+	column->addStretch();
+	connect(pushToggle, &QCheckBox::toggled, this, [=](bool on) {
+		controller->setPushEnabled(on);
+	});
+	connect(bindBot, &QPushButton::clicked, this, [=] { showBotDialog(); });
+	connect(channel, &QPushButton::clicked, this, [=] {
+		if (!targets.empty()) {
+			controller->setPushPeer(_controller->session().data().peer(
+				PeerId(PeerIdHelper(std::uint64_t(targets.front().peerId)))));
+		}
+	});
+	connect(freq, &QPushButton::clicked, this, [=] {
+		const auto current = controller->config().push.intervalMinutes;
+		controller->setPushInterval(current == 15 ? 30 : current == 30 ? 60 : 15);
+	});
+	connect(once, &QPushButton::clicked, this, [=] { controller->pushNow(); });
+	connect(excel, &QPushButton::clicked, this, [=] {
+		const auto path = controller->exportExcel();
+		_controller->showToast(path.isEmpty()
+			? u"导出失败"_q
+			: (u"已导出 "_q + path));
+	});
+	connect(openDir, &QPushButton::clicked, this, [=] {
+		controller->openExportDir();
+	});
+}
+
+void Panel::showCollectMenu(std::int64_t peerId, QPoint globalPos) {
+	const auto controller = &Controller::Get(&_controller->session());
+	const auto target = FindTarget(controller->config(), peerId);
+	if (!target) {
 		return;
 	}
-	if (layout.spamToggle.contains(contentPos)) {
-		controller.setSpamEnabled(!controller.config().spam.enabled);
-	} else if (layout.excludeToggle.contains(contentPos)) {
-		controller.setExcludeSpam(!controller.config().spam.excludeFromCounts);
-	} else if (layout.dateChip.contains(contentPos)) {
-		shiftDate(-1);
-	} else if (layout.pushToggle.contains(contentPos)) {
-		controller.setPushEnabled(!controller.config().push.enabled);
-	} else if (layout.pushTarget.contains(contentPos)) {
-		pickPushTarget();
-	} else if (layout.pushInterval.contains(contentPos)) {
-		const auto current = controller.config().push.intervalMinutes;
-		controller.setPushInterval(current == 15 ? 30 : current == 30 ? 60 : 15);
-	} else if (layout.pushNow.contains(contentPos)) {
-		controller.pushNow();
-	} else if (layout.exportCsv.contains(contentPos)) {
-		const auto exported = controller.exportCsv();
-		_controller->showToast(exported.isEmpty()
-			? u"导出失败"_q
-			: (u"已导出 UTF-8 BOM CSV："_q + exported));
-	} else if (layout.openDir.contains(contentPos)) {
-		controller.openExportDir();
-	} else {
-		for (auto i = 0; i != int(layout.previewTabs.size()); ++i) {
-			if (layout.previewTabs[i].contains(contentPos)) {
-				_previewTab = i;
-				break;
-			}
-		}
-	}
-	update();
+	auto flags = target->collect;
+	const auto dialog = new QDialog(this);
+	dialog->setWindowTitle(u"采集项"_q);
+	dialog->setStyleSheet(PanelStyle() + u"QDialog { background:#FFFFFF; }"_q);
+	const auto box = new QVBoxLayout(dialog);
+	box->addWidget(new QLabel(u"默认必采：发言人 / ID / 时间"_q, dialog));
+	const auto text = new QCheckBox(u"文字"_q, dialog);
+	const auto photo = new QCheckBox(u"图片"_q, dialog);
+	const auto voice = new QCheckBox(u"语音"_q, dialog);
+	const auto video = new QCheckBox(u"视频"_q, dialog);
+	const auto file = new QCheckBox(u"文件 / 链接"_q, dialog);
+	const auto typeOnly = new QCheckBox(u"仅记类型不存原文件"_q, dialog);
+	text->setChecked(flags.text);
+	photo->setChecked(flags.photo);
+	voice->setChecked(flags.voice);
+	video->setChecked(flags.video);
+	file->setChecked(flags.fileLink);
+	typeOnly->setChecked(flags.typeOnly);
+	box->addWidget(text);
+	box->addWidget(photo);
+	box->addWidget(voice);
+	box->addWidget(video);
+	box->addWidget(file);
+	box->addWidget(typeOnly);
+	const auto buttons = new QHBoxLayout();
+	const auto all = MakeButton(dialog, u"全选"_q);
+	const auto ok = MakeButton(dialog, u"确定"_q, u"primary"_q);
+	buttons->addWidget(all);
+	buttons->addWidget(ok);
+	box->addLayout(buttons);
+	connect(all, &QPushButton::clicked, dialog, [=] {
+		text->setChecked(true);
+		photo->setChecked(true);
+		voice->setChecked(true);
+		video->setChecked(true);
+		file->setChecked(true);
+	});
+	connect(ok, &QPushButton::clicked, dialog, [=] {
+		auto next = CollectFlags();
+		next.text = text->isChecked();
+		next.photo = photo->isChecked();
+		next.voice = voice->isChecked();
+		next.video = video->isChecked();
+		next.fileLink = file->isChecked();
+		next.typeOnly = typeOnly->isChecked();
+		controller->setCollectFlags(peerId, next);
+		dialog->accept();
+	});
+	dialog->move(globalPos);
+	dialog->exec();
+	dialog->deleteLater();
 }
 
-void Panel::pickPushTarget() {
-	const auto weak = std::make_shared<base::weak_qptr<PeerListBox>>();
-	auto picker = std::make_unique<ChannelPickController>(
-		&_controller->session(),
-		[=](not_null<PeerData*> peer) {
-			Controller::Get(&_controller->session()).setPushPeer(peer);
-			if (const auto box = weak->get()) {
-				box->closeBox();
-			}
-			update();
+void Panel::showRulesMenu() {
+	const auto controller = &Controller::Get(&_controller->session());
+	const auto dialog = new QDialog(this);
+	dialog->setWindowTitle(u"重复规则"_q);
+	dialog->setStyleSheet(PanelStyle() + u"QDialog { background:#FFFFFF; }"_q);
+	const auto box = new QVBoxLayout(dialog);
+	const auto yellow = new QLineEdit(
+		QString::number(controller->config().spam.yellowThreshold),
+		dialog);
+	const auto red = new QLineEdit(
+		QString::number(controller->config().spam.threshold),
+		dialog);
+	const auto exclude = new QCheckBox(u"不计入发言条数"_q, dialog);
+	exclude->setChecked(controller->config().spam.excludeFromCounts);
+	box->addWidget(new QLabel(u"黄色重复阈值"_q, dialog));
+	box->addWidget(yellow);
+	box->addWidget(new QLabel(u"红色高频阈值"_q, dialog));
+	box->addWidget(red);
+	box->addWidget(exclude);
+	const auto ok = MakeButton(dialog, u"确定"_q, u"primary"_q);
+	box->addWidget(ok);
+	connect(ok, &QPushButton::clicked, dialog, [=] {
+		controller->setYellowThreshold(yellow->text().toInt());
+		controller->setSpamThreshold(red->text().toInt());
+		controller->setExcludeSpam(exclude->isChecked());
+		dialog->accept();
+	});
+	dialog->exec();
+	dialog->deleteLater();
+}
+
+void Panel::showBotDialog() {
+	const auto controller = &Controller::Get(&_controller->session());
+	const auto dialog = new QDialog(this);
+	dialog->setWindowTitle(u"绑定机器人"_q);
+	dialog->setStyleSheet(PanelStyle() + u"QDialog { background:#FFFFFF; }"_q);
+	const auto box = new QVBoxLayout(dialog);
+	const auto token = new QLineEdit(
+		QString::fromStdString(controller->config().push.botToken),
+		dialog);
+	token->setPlaceholderText(u"Bot Token"_q);
+	token->setEchoMode(QLineEdit::Password);
+	const auto target = new QLineEdit(
+		QString::fromStdString(controller->config().push.botTarget),
+		dialog);
+	target->setPlaceholderText(u"目标频道 ID / @username"_q);
+	box->addWidget(token);
+	box->addWidget(target);
+	const auto test = MakeButton(dialog, u"测试推送"_q, u"primary"_q);
+	box->addWidget(test);
+	connect(test, &QPushButton::clicked, dialog, [=] {
+		controller->setBot(token->text(), target->text());
+		controller->testBotPush([=](QString result) {
+			_controller->showToast(result);
 		});
-	_controller->show(Box<PeerListBox>(
-		std::unique_ptr<PeerListController>(std::move(picker)),
-		[=](not_null<PeerListBox*> box) {
-			*weak = box;
-		}));
+	});
+	dialog->exec();
+	dialog->deleteLater();
 }
 
-void Panel::saveProxyFromFields() {
-	auto proxy = CurrentProxy();
-	proxy.kind = (_proxyTab == 1)
-		? ProxyKind::Http
-		: (_proxyTab == 2)
-		? ProxyKind::Mtproto
-		: ProxyKind::Socks5;
-	proxy.host = _host->getLastText().trimmed().toStdString();
-	proxy.port = _port->getLastText().toInt();
-	proxy.user = _user->getLastText().toStdString();
-	proxy.password = _password->getLastText().toStdString();
-	SaveProxy(proxy);
-}
-
-void Panel::saveIdentityFromFields() {
-	auto identity = CurrentIdentity();
-	identity.deviceModel = _device->getLastText().trimmed().toStdString();
-	identity.systemVersion = _system->getLastText().trimmed().toStdString();
-	identity.langCode = _lang->getLastText().trimmed().toStdString();
-	SaveIdentity(identity);
-	_controller->showToast(u"虚拟身份已保存，新登录或重新登录后生效"_q);
-}
-
-void Panel::shiftDate(int days) {
-	auto &controller = Controller::Get(&_controller->session());
-	auto date = QDate::fromString(
-		QString::fromStdString(controller.config().selectedDate),
-		u"yyyy-MM-dd"_q);
-	if (!date.isValid()) {
-		date = QDate::fromString(TodayBeijing(), u"yyyy-MM-dd"_q);
+void Panel::jumpTo(std::int64_t peerId, int messageId) {
+	const auto peer = _controller->session().data().peerLoaded(
+		PeerId(PeerIdHelper(std::uint64_t(peerId))));
+	if (!peer) {
+		return;
 	}
-	controller.setDate(date.addDays(days).toString(u"yyyy-MM-dd"_q));
+	_controller->showPeerHistory(peer, Window::SectionShow::Way::ClearStack, MsgId(messageId));
 }
 
 } // namespace Ayu::Observer

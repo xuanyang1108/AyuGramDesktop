@@ -270,6 +270,10 @@ set(ayugram_files
         ayu/features/observer/observer_window.cpp
         ayu/features/observer/observer_window.h
         ayu/features/observer/observer_types.h
+        ayu/features/observer/observer_xlsx.cpp
+        ayu/features/observer/observer_xlsx.h
+        ayu/features/account_import/account_import.cpp
+        ayu/features/account_import/account_import.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h

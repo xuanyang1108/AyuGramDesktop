@@ -23,6 +23,16 @@ enum class ProxyKind {
 	Mtproto,
 };
 
+struct CollectFlags {
+	bool enabled = false;
+	bool text = true;
+	bool photo = false;
+	bool voice = false;
+	bool video = false;
+	bool fileLink = false;
+	bool typeOnly = false;
+};
+
 struct TargetToggle {
 	std::int64_t peerId = 0;
 	TargetKind kind = TargetKind::Group;
@@ -30,6 +40,7 @@ struct TargetToggle {
 	bool speaker = false;
 	bool textLog = false;
 	bool channelLinks = false;
+	CollectFlags collect;
 };
 
 struct SpeakerRow {
@@ -58,7 +69,10 @@ struct TextRow {
 	std::string displayName;
 	std::string username;
 	std::string text;
+	std::string note;
+	std::string mediaPath;
 	bool spam = false;
+	int repeatIndex = 1;
 	std::int64_t timestamp = 0;
 };
 
@@ -72,7 +86,9 @@ struct ChannelRow {
 	std::string channelUsername;
 	std::string title;
 	std::string link;
+	std::string note;
 	bool spam = false;
+	int repeatIndex = 1;
 	std::int64_t timestamp = 0;
 };
 
@@ -88,6 +104,7 @@ struct SpamHit {
 
 struct SpamSettings {
 	bool enabled = true;
+	int yellowThreshold = 2;
 	int threshold = 3;
 	bool excludeFromCounts = false;
 };
@@ -97,6 +114,9 @@ struct PushSettings {
 	std::int64_t peerId = 0;
 	std::string title;
 	int intervalMinutes = 30;
+	std::string botToken;
+	std::string botUsername;
+	std::string botTarget;
 };
 
 struct ProxySettings {

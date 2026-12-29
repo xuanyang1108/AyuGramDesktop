@@ -9,6 +9,7 @@
 #include <QtCore/QDateTime>
 
 #include <algorithm>
+#include <vector>
 
 namespace Ayu::Observer {
 namespace {
@@ -233,14 +234,22 @@ QString BuildPushReport(const CollectedData &data, const QString &stamp) {
 }
 
 void RecountSpam(CollectedData &data, const SpamSettings &settings) {
-	const auto threshold = std::max(settings.threshold, 2);
+	const auto yellow = std::max(settings.yellowThreshold, 2);
 	data.spamHits.clear();
+	auto resetText = [&](TextRow &row) {
+		row.spam = false;
+		row.repeatIndex = 1;
+	};
+	auto resetChannel = [&](ChannelRow &row) {
+		row.spam = false;
+		row.repeatIndex = 1;
+	};
 	if (!settings.enabled) {
 		for (auto &row : data.texts) {
-			row.spam = false;
+			resetText(row);
 		}
 		for (auto &row : data.channels) {
-			row.spam = false;
+			resetChannel(row);
 		}
 		for (auto &row : data.speakers) {
 			row.spamCount = 0;
@@ -251,10 +260,10 @@ void RecountSpam(CollectedData &data, const SpamSettings &settings) {
 		return;
 	}
 	for (auto &row : data.texts) {
-		row.spam = false;
+		resetText(row);
 	}
 	for (auto &row : data.channels) {
-		row.spam = false;
+		resetChannel(row);
 	}
 	for (auto &row : data.speakers) {
 		row.spamCount = 0;
@@ -264,32 +273,31 @@ void RecountSpam(CollectedData &data, const SpamSettings &settings) {
 		row.speakCount = row.rawSpeakCount;
 	}
 
-	auto markGroup = [&](std::int64_t peerId, const QString &sample) {
-		auto count = 0;
-		for (const auto &row : data.texts) {
-			if (row.peerId == peerId
-				&& HighlySimilar(QString::fromStdString(row.text), sample)) {
-				++count;
+	auto order = std::vector<int>(data.texts.size());
+	for (auto i = 0; i != int(data.texts.size()); ++i) {
+		order[i] = i;
+	}
+	std::sort(order.begin(), order.end(), [&](int a, int b) {
+		return data.texts[a].timestamp < data.texts[b].timestamp;
+	});
+	for (const auto index : order) {
+		auto &row = data.texts[index];
+		auto seen = 0;
+		for (const auto other : order) {
+			if (other == index) {
+				break;
+			}
+			const auto &prev = data.texts[other];
+			if (prev.peerId == row.peerId
+				&& prev.date == row.date
+				&& HighlySimilar(
+					QString::fromStdString(prev.text),
+					QString::fromStdString(row.text))) {
+				++seen;
 			}
 		}
-		return count;
-	};
-	auto markChannel = [&](std::int64_t peerId, const QString &sample) {
-		auto count = 0;
-		for (const auto &row : data.channels) {
-			if (row.peerId == peerId
-				&& HighlySimilar(QString::fromStdString(row.title), sample)) {
-				++count;
-			}
-		}
-		return count;
-	};
-
-	for (auto &row : data.texts) {
-		const auto repeats = markGroup(
-			row.peerId,
-			QString::fromStdString(row.text));
-		if (repeats >= threshold) {
+		row.repeatIndex = seen + 1;
+		if (row.repeatIndex >= yellow) {
 			row.spam = true;
 			data.spamHits.push_back({
 				.peerId = row.peerId,
@@ -298,15 +306,35 @@ void RecountSpam(CollectedData &data, const SpamSettings &settings) {
 				.time = row.time,
 				.title = row.groupTitle,
 				.text = row.text,
-				.repeats = repeats,
+				.repeats = row.repeatIndex,
 			});
 		}
 	}
-	for (auto &row : data.channels) {
-		const auto repeats = markChannel(
-			row.peerId,
-			QString::fromStdString(row.title));
-		if (repeats >= threshold) {
+	auto channelOrder = std::vector<int>(data.channels.size());
+	for (auto i = 0; i != int(data.channels.size()); ++i) {
+		channelOrder[i] = i;
+	}
+	std::sort(channelOrder.begin(), channelOrder.end(), [&](int a, int b) {
+		return data.channels[a].timestamp < data.channels[b].timestamp;
+	});
+	for (const auto index : channelOrder) {
+		auto &row = data.channels[index];
+		auto seen = 0;
+		for (const auto other : channelOrder) {
+			if (other == index) {
+				break;
+			}
+			const auto &prev = data.channels[other];
+			if (prev.peerId == row.peerId
+				&& prev.date == row.date
+				&& HighlySimilar(
+					QString::fromStdString(prev.title),
+					QString::fromStdString(row.title))) {
+				++seen;
+			}
+		}
+		row.repeatIndex = seen + 1;
+		if (row.repeatIndex >= yellow) {
 			row.spam = true;
 			data.spamHits.push_back({
 				.peerId = row.peerId,
@@ -315,11 +343,10 @@ void RecountSpam(CollectedData &data, const SpamSettings &settings) {
 				.time = row.time,
 				.title = row.channelTitle,
 				.text = row.title,
-				.repeats = repeats,
+				.repeats = row.repeatIndex,
 			});
 		}
 	}
-
 	for (auto &speaker : data.speakers) {
 		auto speak = 0;
 		auto spam = 0;

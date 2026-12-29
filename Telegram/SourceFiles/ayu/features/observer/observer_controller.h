@@ -33,6 +33,7 @@ public:
 	void consider(not_null<HistoryItem*> item);
 	void syncTargets();
 	void backfillSelected();
+	void backfillToday();
 
 	[[nodiscard]] const Config &config() const;
 	[[nodiscard]] const CollectedData &data() const;
@@ -44,8 +45,11 @@ public:
 	void setSpeaker(std::int64_t peerId, bool enabled);
 	void setTextLog(std::int64_t peerId, bool enabled);
 	void setChannelLinks(std::int64_t peerId, bool enabled);
+	void setCollectEnabled(std::int64_t peerId, bool enabled);
+	void setCollectFlags(std::int64_t peerId, CollectFlags flags);
 	void setSpamEnabled(bool enabled);
 	void setSpamThreshold(int threshold);
+	void setYellowThreshold(int threshold);
 	void setExcludeSpam(bool enabled);
 	void setPushEnabled(bool enabled);
 	void setPushPeer(not_null<PeerData*> peer);
@@ -53,8 +57,11 @@ public:
 	void setPanelOpen(bool open);
 
 	[[nodiscard]] QString exportCsv();
+	[[nodiscard]] QString exportExcel();
 	void openExportDir();
 	void pushNow();
+	void setBot(const QString &token, const QString &target);
+	void testBotPush(Fn<void(QString)> done);
 
 	[[nodiscard]] std::vector<SpeakerRow> previewSpeakers() const;
 	[[nodiscard]] std::vector<TextRow> previewTexts() const;
