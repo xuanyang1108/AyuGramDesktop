@@ -426,6 +426,22 @@ void Controller::setPushEnabled(bool enabled) {
 void Controller::setPushPeer(not_null<PeerData*> peer) {
 	_config.push.peerId = PeerKey(peer);
 	_config.push.title = peer->name().toStdString();
+	if (!peer->username().isEmpty()) {
+		_config.push.botTarget = ('@' + peer->username()).toStdString();
+	} else if (peer->isChannel()) {
+		_config.push.botTarget = QString::number(
+			-(1000000000000LL + BareId(peer))).toStdString();
+	} else {
+		_config.push.botTarget = QString::number(BareId(peer)).toStdString();
+	}
+	saveSoon();
+	bump();
+}
+
+void Controller::setPushTarget(const QString &target) {
+	_config.push.peerId = 0;
+	_config.push.title = target.trimmed().toStdString();
+	_config.push.botTarget = target.trimmed().toStdString();
 	saveSoon();
 	bump();
 }
@@ -462,9 +478,8 @@ QString Controller::exportExcel() {
 	return WriteExcel(_data, _config, ExportDir());
 }
 
-void Controller::setBot(const QString &token, const QString &target) {
+void Controller::setBotToken(const QString &token) {
 	_config.push.botToken = token.trimmed().toStdString();
-	_config.push.botTarget = target.trimmed().toStdString();
 	saveSoon();
 	bump();
 }
@@ -476,7 +491,7 @@ void Controller::testBotPush(Fn<void(QString)> done) {
 			? _config.push.title
 			: _config.push.botTarget);
 	if (token.isEmpty() || target.isEmpty()) {
-		done(u"请先填写 Bot Token 和目标频道"_q);
+		done(u"请先填写 Bot Token，并在卡片④选择目标频道"_q);
 		return;
 	}
 	const auto manager = new QNetworkAccessManager();

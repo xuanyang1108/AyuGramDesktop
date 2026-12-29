@@ -24,11 +24,16 @@ public:
 	void refresh();
 	void rebuildSoon();
 
+protected:
+	void paintEvent(QPaintEvent *e) override;
+
 private:
+	void clearChildren();
 	void rebuild();
 	void showCollectMenu(std::int64_t peerId, QPoint globalPos);
 	void showRulesMenu();
 	void showBotDialog();
+	void showChannelPicker();
 	void jumpTo(std::int64_t peerId, int messageId);
 
 	const not_null<Window::SessionController*> _controller;

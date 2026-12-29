@@ -7,6 +7,7 @@
 #include "ayu/features/account_import/account_import.h"
 
 #include "ayu/features/observer/observer_env.h"
+#include "ayu/features/observer/observer_light.h"
 #include "ayu/libs/sqlite/sqlite3.h"
 #include "settings.h"
 
@@ -21,26 +22,15 @@
 #include <QtCore/QPointer>
 #include <QtCore/QProcess>
 #include <QtCore/QTemporaryDir>
-#include <QtWidgets/QDialog>
+#include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
-#include <QtWidgets/QPushButton>
 #include <QtWidgets/QTextEdit>
 #include <QtWidgets/QVBoxLayout>
 
 namespace Ayu::AccountImport {
 namespace {
-
-[[nodiscard]] QString DialogStyle() {
-	return uR"(
-QDialog { background: #F4F6FA; color: #0F172A; }
-QLabel { color: #0F172A; }
-QPushButton { background: #F1F5F9; color: #334155; border: 1px solid #E2E8F0; border-radius: 8px; padding: 8px 12px; }
-QPushButton#primary { background: #2563EB; color: white; border: none; }
-QTextEdit { background: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 7px; color: #0F172A; padding: 6px 10px; }
-)"_q;
-}
 
 void CopyTree(const QString &from, const QString &to) {
 	QDir().mkpath(to);
@@ -172,29 +162,44 @@ void CopyTree(const QString &from, const QString &to) {
 	return note;
 }
 
-class ImportDialog final : public QDialog {
+class ImportDialog final : public Ayu::Observer::LightDialog {
 public:
 	explicit ImportDialog(QWidget *parent)
-	: QDialog(parent) {
+	: LightDialog(parent) {
 		setWindowTitle(u"导入账号"_q);
-		setStyleSheet(DialogStyle());
 		resize(480, 420);
 		const auto root = new QVBoxLayout(this);
-		root->addWidget(new QLabel(
+		const auto hint = new QLabel(
 			u"支持 tdata 文件夹、批量上级目录、zip，以及 JSON / .session。每个账号会生成独立的 Account_XX 目录。"_q,
-			this));
+			this);
+		hint->setWordWrap(true);
+		hint->setAutoFillBackground(false);
+		auto hintPalette = hint->palette();
+		hintPalette.setColor(QPalette::WindowText, QColor(0x0F, 0x17, 0x2A));
+		hint->setPalette(hintPalette);
+		root->addWidget(hint);
 		const auto buttons = new QHBoxLayout();
-		const auto tdata = new QPushButton(u"选择 tdata / zip"_q, this);
-		tdata->setObjectName(u"primary"_q);
-		const auto json = new QPushButton(u"选择 JSON / .session"_q, this);
+		const auto tdata = new Ayu::Observer::LightPillButton(
+			this,
+			u"选择 tdata / zip"_q,
+			Ayu::Observer::PillKind::Primary);
+		const auto json = new Ayu::Observer::LightPillButton(
+			this,
+			u"选择 JSON / .session"_q,
+			Ayu::Observer::PillKind::Ghost);
 		buttons->addWidget(tdata);
 		buttons->addWidget(json);
 		root->addLayout(buttons);
 		_log = new QTextEdit(this);
 		_log->setReadOnly(true);
+		_log->setAutoFillBackground(true);
+		auto palette = _log->palette();
+		palette.setColor(QPalette::Base, QColor(0xFF, 0xFF, 0xFF));
+		palette.setColor(QPalette::Text, QColor(0x0F, 0x17, 0x2A));
+		_log->setPalette(palette);
 		root->addWidget(_log, 1);
-		connect(tdata, &QPushButton::clicked, this, [=] { pickTdata(); });
-		connect(json, &QPushButton::clicked, this, [=] { pickJson(); });
+		connect(tdata, &QAbstractButton::clicked, this, [=] { pickTdata(); });
+		connect(json, &QAbstractButton::clicked, this, [=] { pickJson(); });
 	}
 
 private:

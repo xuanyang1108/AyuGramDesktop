@@ -53,6 +53,7 @@ public:
 	void setExcludeSpam(bool enabled);
 	void setPushEnabled(bool enabled);
 	void setPushPeer(not_null<PeerData*> peer);
+	void setPushTarget(const QString &target);
 	void setPushInterval(int minutes);
 	void setPanelOpen(bool open);
 
@@ -60,7 +61,7 @@ public:
 	[[nodiscard]] QString exportExcel();
 	void openExportDir();
 	void pushNow();
-	void setBot(const QString &token, const QString &target);
+	void setBotToken(const QString &token);
 	void testBotPush(Fn<void(QString)> done);
 
 	[[nodiscard]] std::vector<SpeakerRow> previewSpeakers() const;
