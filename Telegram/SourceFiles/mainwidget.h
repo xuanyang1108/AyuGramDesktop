@@ -8,12 +8,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/weak_ptr.h"
+#include "data/data_msg_id.h"
 #include "rpl/event_stream.h"
 #include "rpl/producer.h"
 #include "media/player/media_player_float.h"
 #include "mtproto/sender.h"
 
 class HistoryWidget;
+class UserData;
 class StackItem;
 class Image;
 
@@ -151,7 +153,11 @@ public:
 		const SectionShow &params);
 	void updateColumnLayout();
 	void toggleMileColumn();
-	void openMilePunish(not_null<PeerData*> peer);
+	void openMilePunish(
+			not_null<PeerData*> peer,
+			UserData *targetUser = nullptr,
+			MsgId messageId = MsgId(),
+			const QString &targetName = QString());
 	void handleMileDrag(int globalX, int phase);
 	[[nodiscard]] int mileColumnWidth() const;
 	[[nodiscard]] bool mileColumnOpen() const;

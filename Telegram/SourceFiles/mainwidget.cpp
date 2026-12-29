@@ -1924,6 +1924,14 @@ void MainWidget::updateColumnLayout() {
 	updateWindowAdaptiveLayout();
 }
 
+namespace {
+
+constexpr auto kMileMinPanelWidth = 420;
+constexpr auto kMileDefaultPanelWidth = 468;
+constexpr auto kMileMaxPanelWidth = 1200;
+
+} // namespace
+
 void MainWidget::toggleMileColumn() {
 	const auto peer = _history->peer();
 	const auto group = (peer && !peer->isUser()) ? peer : nullptr;
@@ -1949,9 +1957,9 @@ void MainWidget::setMileColumnOpen(bool open) {
 	_mileOpen = open;
 	_mileOpenChanges.fire_copy(open);
 	auto &window = *_controller->widget();
-	const auto minPanel = style::ConvertScale(300);
-	const auto defaultPanel = style::ConvertScale(360);
-	const auto maxPanel = style::ConvertScale(900);
+	const auto minPanel = style::ConvertScale(kMileMinPanelWidth);
+	const auto defaultPanel = style::ConvertScale(kMileDefaultPanelWidth);
+	const auto maxPanel = style::ConvertScale(kMileMaxPanelWidth);
 	if (open) {
 		const auto desiredPanel = (_mileColumnWidth >= minPanel)
 			? std::clamp(_mileColumnWidth, minPanel, maxPanel)
@@ -2003,8 +2011,8 @@ void MainWidget::handleMileDrag(int globalX, int phase) {
 		return;
 	}
 	auto &window = *_controller->widget();
-	const auto minWidth = style::ConvertScale(300);
-	const auto maxWidth = style::ConvertScale(900);
+	const auto minWidth = style::ConvertScale(kMileMinPanelWidth);
+	const auto maxWidth = style::ConvertScale(kMileMaxPanelWidth);
 	if (phase > 0) {
 		_mileDrag = true;
 		_mileDragX = globalX;
@@ -2054,13 +2062,17 @@ void MainWidget::handleMileDrag(int globalX, int phase) {
 	updateControlsGeometry();
 }
 
-void MainWidget::openMilePunish(not_null<PeerData*> peer) {
+void MainWidget::openMilePunish(
+		not_null<PeerData*> peer,
+		UserData *targetUser,
+		MsgId messageId,
+		const QString &targetName) {
 	_milePeerId = peer->id;
 	if (!_mileOpen) {
 		setMileColumnOpen(true);
 	}
 	if (_milePanel) {
-		_milePanel->showPunish(peer);
+		_milePanel->showPunish(peer, targetUser, messageId, targetName);
 	}
 }
 
@@ -2068,7 +2080,7 @@ int MainWidget::mileColumnWidth() const {
 	if (!_mileOpen) {
 		return 0;
 	}
-	const auto minWidth = style::ConvertScale(300);
+	const auto minWidth = style::ConvertScale(kMileMinPanelWidth);
 	const auto body = _controller->widget()
 		? _controller->widget()->bodyWidget()
 		: nullptr;
@@ -2850,7 +2862,7 @@ void MainWidget::resizeEvent(QResizeEvent *e) {
 				? _controller->widget()->bodyWidget()
 				: nullptr) {
 			const auto panelW = body->width() - int(st::windowDefaultWidth);
-			if (panelW >= style::ConvertScale(300)) {
+			if (panelW >= style::ConvertScale(kMileMinPanelWidth)) {
 				_mileColumnWidth = panelW;
 			}
 		}

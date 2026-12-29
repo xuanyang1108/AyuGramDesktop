@@ -2,6 +2,7 @@
 #pragma once
 
 #include "base/object_ptr.h"
+#include "data/data_msg_id.h"
 #include "ui/rp_widget.h"
 
 #include <QtCore/QString>
@@ -9,6 +10,7 @@
 #include <memory>
 
 class PeerData;
+class UserData;
 
 namespace Webview {
 class Window;
@@ -30,7 +32,11 @@ public:
 
 	void setPeer(PeerData *peer);
 	[[nodiscard]] PeerData *peer() const;
-	void showPunish(PeerData *peer);
+	void showPunish(
+			PeerData *peer,
+			UserData *targetUser = nullptr,
+			MsgId messageId = MsgId(),
+			const QString &targetName = QString());
 	void goBack();
 	void setWidthDrag(Fn<void(int globalX, int phase)> drag);
 
@@ -45,13 +51,15 @@ private:
 	void updateLayout();
 	void reloadPage();
 	void openInBrowser();
+	void navigateForCurrentPeer(bool force);
 	void syncGroupInWebview(bool force);
 	void showFallback(const QString &message);
 
 	const not_null<Window::SessionController*> _controller;
 	PeerData *_peer = nullptr;
+	QString _lastNavigatedChatId;
 	QString _lastSyncedChatId;
-	QString _pendingRoute;
+	QString _pendingUrl;
 	bool _webviewReady = false;
 	bool _fallbackShown = false;
 	Fn<void(int, int)> _widthDrag;
