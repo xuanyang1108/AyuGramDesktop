@@ -83,7 +83,7 @@ private:
 
 };
 
-class LightDialog final : public QDialog {
+class LightDialog : public QDialog {
 public:
 	explicit LightDialog(QWidget *parent);
 
