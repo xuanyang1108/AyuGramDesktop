@@ -41,7 +41,11 @@
 #include "window/window_controller.h"
 
 #include <QtCore/QObject>
+#include <QtGui/QFontMetrics>
 #include <QtWidgets/QComboBox>
+#include <QtWidgets/QFrame>
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QScrollArea>
 
 namespace Settings {
 namespace {
@@ -72,6 +76,31 @@ namespace {
 	return true;
 }
 
+[[nodiscard]] QColor AvatarColor(int index) {
+	static const QColor colors[] = {
+		QColor(249, 115, 22),
+		QColor(37, 99, 235),
+		QColor(147, 51, 234),
+		QColor(22, 163, 74),
+	};
+	return colors[index % 4];
+}
+
+[[nodiscard]] QString FirstChar(const QString &text) {
+	return text.isEmpty() ? QString::fromUtf8("群") : text.left(1);
+}
+
+[[nodiscard]] QString Elide(const QString &text, const QFont &font, int width) {
+	return QFontMetrics(font).elidedText(text, Qt::ElideRight, std::max(width, 8));
+}
+
+enum class CardTone {
+	Normal,
+	RunningGreen,
+	ErrorRed,
+	ActiveBlue,
+};
+
 class Card final : public Ui::RpWidget {
 public:
 	explicit Card(QWidget *parent)
@@ -89,8 +118,8 @@ public:
 		return _inner;
 	}
 
-	void setRunningMark(bool running) {
-		_running = running;
+	void setTone(CardTone tone) {
+		_tone = tone;
 		update();
 	}
 
@@ -104,27 +133,182 @@ protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = Painter(this);
 		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(QPen(QColor(229, 231, 235), 1));
-		p.setBrush(QColor(255, 255, 255));
+		auto fill = QColor(255, 255, 255);
+		auto border = QColor(229, 231, 235);
+		auto bar = QColor();
+		if (_tone == CardTone::ErrorRed) {
+			fill = QColor(254, 242, 242);
+			border = QColor(254, 202, 202);
+			bar = QColor(220, 38, 38);
+		} else if (_tone == CardTone::ActiveBlue) {
+			fill = QColor(239, 246, 255);
+			border = QColor(191, 219, 254);
+			bar = QColor(37, 99, 235);
+		} else if (_tone == CardTone::RunningGreen) {
+			bar = QColor(22, 163, 74);
+		}
+		p.setPen(QPen(border, 1));
+		p.setBrush(fill);
 		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
-		if (_running) {
+		if (bar.isValid()) {
 			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(22, 163, 74));
+			p.setBrush(bar);
 			p.drawRoundedRect(QRect(1, 10, 3, height() - 20), 1, 1);
 		}
 	}
 
 private:
 	Ui::VerticalLayout *_inner = nullptr;
-	bool _running = false;
+	CardTone _tone = CardTone::Normal;
 };
 
-class PrimaryButton final : public Ui::AbstractButton {
+class TextLink final : public Ui::AbstractButton {
 public:
-	PrimaryButton(QWidget *parent, const QString &text)
+	TextLink(QWidget *parent, const QString &text)
 	: AbstractButton(parent)
 	, _text(text) {
-		resize(1, 40);
+		resize(st::normalFont->width(text) + 4, 22);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setFont(st::normalFont);
+		p.setPen(isOver() ? QColor(29, 78, 216) : QColor(37, 99, 235));
+		p.drawText(rect(), Qt::AlignVCenter | Qt::AlignRight, _text);
+		if (isOver()) {
+			const auto width = st::normalFont->width(_text);
+			p.drawLine(this->width() - width, height() - 3, this->width(), height() - 3);
+		}
+	}
+
+private:
+	QString _text;
+};
+
+class CardHeaderRow final : public Ui::RpWidget {
+public:
+	CardHeaderRow(
+		QWidget *parent,
+		const QString &number,
+		const QString &title,
+		const QString &subtitle,
+		const QString &action)
+	: RpWidget(parent)
+	, _number(number)
+	, _title(title)
+	, _subtitle(subtitle)
+	, _action(action.isEmpty() ? nullptr : Ui::CreateChild<TextLink>(this, action)) {
+		resize(1, 26);
+		if (_action) {
+			_action->show();
+		}
+	}
+
+	void setActionCallback(Fn<void()> callback) {
+		if (_action) {
+			_action->setClickedCallback(std::move(callback));
+		}
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		if (_action) {
+			_action->moveToRight(0, 2, newWidth);
+		}
+		return 26;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(22, 163, 74));
+		p.drawEllipse(QRect(0, 3, 20, 20));
+		p.setPen(QColor(255, 255, 255));
+		p.setFont(st::semiboldFont);
+		p.drawText(QRect(0, 3, 20, 20), Qt::AlignCenter, _number);
+		p.setPen(QColor(17, 24, 39));
+		p.drawText(28, 18, _title);
+		if (!_subtitle.isEmpty()) {
+			p.setPen(QColor(107, 114, 128));
+			p.setFont(st::normalFont);
+			p.drawText(28 + st::semiboldFont->width(_title) + 8, 18, _subtitle);
+		}
+	}
+
+private:
+	QString _number;
+	QString _title;
+	QString _subtitle;
+	TextLink *_action = nullptr;
+};
+
+enum class PillTone {
+	Yellow,
+	Blue,
+	Green,
+	Red,
+	Gray,
+};
+
+class SoftPillButton final : public Ui::AbstractButton {
+public:
+	SoftPillButton(QWidget *parent, const QString &text, PillTone tone)
+	: AbstractButton(parent)
+	, _text(text)
+	, _tone(tone) {
+		resize(st::normalFont->width(text) + 18, 26);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		auto fill = QColor(249, 250, 251);
+		auto border = QColor(209, 213, 219);
+		auto ink = QColor(55, 65, 81);
+		if (_tone == PillTone::Yellow) {
+			fill = QColor(254, 249, 195);
+			border = QColor(253, 224, 71);
+			ink = QColor(161, 98, 7);
+		} else if (_tone == PillTone::Blue) {
+			fill = QColor(219, 234, 254);
+			border = QColor(147, 197, 253);
+			ink = QColor(29, 78, 216);
+		} else if (_tone == PillTone::Green) {
+			fill = QColor(220, 252, 231);
+			border = QColor(134, 239, 172);
+			ink = QColor(21, 128, 61);
+		} else if (_tone == PillTone::Red) {
+			fill = QColor(254, 226, 226);
+			border = QColor(252, 165, 165);
+			ink = QColor(185, 28, 28);
+		}
+		p.setPen(QPen(border, 1));
+		p.setBrush(fill);
+		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
+		p.setPen(ink);
+		p.setFont(st::normalFont);
+		p.drawText(rect(), Qt::AlignCenter, _text);
+	}
+
+private:
+	QString _text;
+	PillTone _tone = PillTone::Gray;
+};
+
+class ProgressBarWidget final : public Ui::RpWidget {
+public:
+	explicit ProgressBarWidget(QWidget *parent)
+	: RpWidget(parent) {
+		resize(1, 6);
+	}
+
+	void setProgress(int done, int total) {
+		_done = done;
+		_total = std::max(total, 0);
+		update();
 	}
 
 protected:
@@ -132,7 +316,34 @@ protected:
 		auto p = Painter(this);
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
-		p.setBrush(QColor(37, 99, 235));
+		p.setBrush(QColor(229, 231, 235));
+		p.drawRoundedRect(rect(), 3, 3);
+		if (_total > 0 && _done > 0) {
+			const auto width = std::max(6, this->width() * std::min(_done, _total) / _total);
+			p.setBrush(QColor(22, 163, 74));
+			p.drawRoundedRect(QRect(0, 0, width, height()), 3, 3);
+		}
+	}
+
+private:
+	int _done = 0;
+	int _total = 0;
+};
+
+class PrimaryButton final : public Ui::AbstractButton {
+public:
+	PrimaryButton(QWidget *parent, const QString &text)
+	: AbstractButton(parent)
+	, _text(text) {
+		resize(1, 42);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(isOver() ? QColor(29, 78, 216) : QColor(37, 99, 235));
 		p.drawRoundedRect(rect(), 10, 10);
 		p.setPen(QColor(255, 255, 255));
 		p.setFont(st::semiboldFont);
@@ -143,31 +354,39 @@ private:
 	QString _text;
 };
 
-class ColorButton final : public Ui::AbstractButton {
-public:
-	ColorButton(QWidget *parent, const QString &text, QColor fill)
-	: AbstractButton(parent)
-	, _text(text)
-	, _fill(fill) {
-		resize(st::semiboldFont->width(text) + 18, 28);
+[[nodiscard]] QString ComboStyle(bool assigned) {
+	if (assigned) {
+		return QString::fromUtf8(
+			"QComboBox { background: #EFF6FF; color: #1D4ED8; border: 1px solid #93C5FD;"
+			" border-radius: 8px; padding: 3px 22px 3px 10px; font-size: 12px; font-weight: 600; }"
+			"QComboBox:hover { border-color: #2563EB; }"
+			"QComboBox::drop-down { border: none; width: 20px; }"
+			"QComboBox QAbstractItemView { background: #FFFFFF; color: #111827;"
+			" border: 1px solid #D1D5DB; selection-background-color: #EFF6FF;"
+			" selection-color: #1D4ED8; outline: none; }");
 	}
+	return QString::fromUtf8(
+		"QComboBox { background: #FFFFFF; color: #6B7280; border: 1px solid #D1D5DB;"
+		" border-radius: 8px; padding: 3px 22px 3px 10px; font-size: 12px; }"
+		"QComboBox:hover { border-color: #2563EB; }"
+		"QComboBox::drop-down { border: none; width: 20px; }"
+		"QComboBox QAbstractItemView { background: #FFFFFF; color: #111827;"
+		" border: 1px solid #D1D5DB; selection-background-color: #EFF6FF;"
+		" selection-color: #1D4ED8; outline: none; }");
+}
 
-protected:
-	void paintEvent(QPaintEvent *) override {
-		auto p = Painter(this);
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(_fill);
-		p.drawRoundedRect(rect(), 8, 8);
-		p.setPen(QColor(255, 255, 255));
-		p.setFont(st::semiboldFont);
-		p.drawText(rect(), Qt::AlignCenter, _text);
-	}
+[[nodiscard]] QString LineStyle() {
+	return QString::fromUtf8(
+		"QLineEdit { background: #FFFFFF; color: #111827; border: 1px solid #D1D5DB;"
+		" border-radius: 6px; padding: 2px 6px; font-size: 12px; }"
+		"QLineEdit:focus { border-color: #2563EB; }");
+}
 
-private:
-	QString _text;
-	QColor _fill;
-};
+void StyleLine(not_null<QLineEdit*> edit) {
+	edit->setStyleSheet(LineStyle());
+	edit->setAlignment(Qt::AlignCenter);
+	edit->setFixedHeight(26);
+}
 
 void DownloadTemplate(not_null<Window::Controller*> window) {
 	FileDialog::GetWritePath(
@@ -179,6 +398,23 @@ void DownloadTemplate(not_null<Window::Controller*> window) {
 			if (!TableSend::WriteTemplate(path)) {
 				return;
 			}
+		});
+}
+
+void PickTable(
+		not_null<Window::Controller*> window,
+		const QString &taskId,
+		Fn<void()> refresh) {
+	FileDialog::GetOpenPath(
+		window->widget().get(),
+		QString::fromUtf8("导入聊天表格"),
+		QString::fromUtf8("表格 (*.xlsx *.csv *.tsv)"),
+		[=](FileDialog::OpenResult &&result) {
+			if (result.paths.isEmpty()) {
+				return;
+			}
+			TableSend::Engine::Instance().importFile(taskId, result.paths.front());
+			refresh();
 		});
 }
 
@@ -202,6 +438,476 @@ void DownloadTemplate(not_null<Window::Controller*> window) {
 	}
 	return QString::fromUtf8("● 待开始 0/") + QString::number(total);
 }
+
+[[nodiscard]] QColor StatusColor(TableSend::TaskStatus status) {
+	switch (status) {
+	case TableSend::TaskStatus::Running:
+	case TableSend::TaskStatus::Finished:
+		return QColor(22, 163, 74);
+	case TableSend::TaskStatus::Paused:
+		return QColor(202, 138, 4);
+	case TableSend::TaskStatus::WaitingSlot:
+		return QColor(37, 99, 235);
+	case TableSend::TaskStatus::Stopped:
+	case TableSend::TaskStatus::Idle:
+		break;
+	}
+	return QColor(107, 114, 128);
+}
+
+class TaskSummaryRow final : public Ui::RpWidget {
+public:
+	TaskSummaryRow(QWidget *parent, const TableSend::ScriptTask &task)
+	: RpWidget(parent)
+	, _name(task.name)
+	, _status(StatusText(task))
+	, _color(StatusColor(task.status)) {
+		resize(1, 22);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setFont(st::semiboldFont);
+		p.setPen(_color);
+		const auto statusWidth = st::semiboldFont->width(_status);
+		p.drawText(width() - statusWidth, 16, _status);
+		p.setPen(QColor(17, 24, 39));
+		p.drawText(0, 16, Elide(_name, st::semiboldFont, width() - statusWidth - 8));
+	}
+
+private:
+	QString _name;
+	QString _status;
+	QColor _color;
+};
+
+class GrayLine final : public Ui::RpWidget {
+public:
+	GrayLine(QWidget *parent, const QString &text)
+	: RpWidget(parent)
+	, _text(text) {
+		resize(1, 20);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setFont(st::normalFont);
+		p.setPen(QColor(107, 114, 128));
+		p.drawText(0, 15, Elide(_text, st::normalFont, width()));
+	}
+
+private:
+	QString _text;
+};
+
+class GroupRow final : public Ui::RpWidget {
+public:
+	GroupRow(QWidget *parent, const QString &title, int index)
+	: RpWidget(parent)
+	, _title(title)
+	, _index(index)
+	, _remove(Ui::CreateChild<TextLink>(this, QString::fromUtf8("×"))) {
+		resize(1, 36);
+		_remove->show();
+	}
+
+	void setRemoveCallback(Fn<void()> callback) {
+		_remove->setClickedCallback(std::move(callback));
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		_remove->moveToRight(8, 7, newWidth);
+		return 36;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(QPen(QColor(229, 231, 235), 1));
+		p.setBrush(QColor(249, 250, 251));
+		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+		p.setPen(Qt::NoPen);
+		p.setBrush(AvatarColor(_index));
+		p.drawEllipse(QRect(8, 6, 24, 24));
+		p.setPen(QColor(255, 255, 255));
+		p.setFont(st::semiboldFont);
+		p.drawText(QRect(8, 6, 24, 24), Qt::AlignCenter, FirstChar(_title));
+		p.setPen(QColor(17, 24, 39));
+		p.drawText(40, 23, Elide(_title, st::semiboldFont, width() - 72));
+	}
+
+private:
+	QString _title;
+	int _index = 0;
+	TextLink *_remove = nullptr;
+};
+
+class ImportBox final : public Ui::RpWidget {
+public:
+	ImportBox(
+		QWidget *parent,
+		const QString &fileName,
+		const QString &summary,
+		const QString &action)
+	: RpWidget(parent)
+	, _fileName(fileName)
+	, _summary(summary)
+	, _action(Ui::CreateChild<SoftPillButton>(this, action, PillTone::Gray)) {
+		resize(1, 56);
+		_action->show();
+	}
+
+	void setActionCallback(Fn<void()> callback) {
+		_action->setClickedCallback(std::move(callback));
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		_action->moveToRight(10, 15, newWidth);
+		return 56;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(QPen(QColor(134, 239, 172), 1, Qt::DashLine));
+		p.setBrush(QColor(240, 253, 244));
+		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+		if (_fileName.isEmpty()) {
+			p.setPen(QColor(55, 65, 81));
+			p.setFont(st::normalFont);
+			p.drawText(12, 33, QString::fromUtf8("点击右侧选择 .xlsx / .csv 聊天表格"));
+		} else {
+			p.setPen(QColor(17, 24, 39));
+			p.setFont(st::semiboldFont);
+			p.drawText(12, 24, Elide(_fileName, st::semiboldFont, width() - _action->width() - 28));
+			p.setPen(QColor(107, 114, 128));
+			p.setFont(st::normalFont);
+			p.drawText(12, 42, _summary);
+		}
+	}
+
+private:
+	QString _fileName;
+	QString _summary;
+	SoftPillButton *_action = nullptr;
+};
+
+class AccountRow final : public Ui::RpWidget {
+public:
+	AccountRow(
+		QWidget *parent,
+		const QString &name,
+		const QString &remark,
+		bool muted,
+		const QString &busy,
+		int index)
+	: RpWidget(parent)
+	, _name(name)
+	, _remark(remark)
+	, _muted(muted)
+	, _busy(busy)
+	, _index(index)
+	, _combo(Ui::CreateChild<QComboBox>(this)) {
+		resize(1, 40);
+		_combo->show();
+	}
+
+	[[nodiscard]] QComboBox *combo() const {
+		return _combo;
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		_combo->setGeometry(newWidth - 136, 6, 128, 28);
+		return 40;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(QPen(QColor(243, 244, 246), 1));
+		p.setBrush(QColor(249, 250, 251));
+		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+		p.setPen(Qt::NoPen);
+		p.setBrush(AvatarColor(_index));
+		p.drawEllipse(QRect(8, 8, 24, 24));
+		p.setPen(QColor(255, 255, 255));
+		p.setFont(st::semiboldFont);
+		p.drawText(QRect(8, 8, 24, 24), Qt::AlignCenter, FirstChar(_name));
+		auto left = 40;
+		const auto limit = width() - 144;
+		p.setPen(QColor(17, 24, 39));
+		const auto name = Elide(_name, st::semiboldFont, std::max(limit - left, 24));
+		p.drawText(left, 25, name);
+		left += st::semiboldFont->width(name) + 6;
+		if (!_remark.isEmpty() && left < limit) {
+			p.setPen(QColor(107, 114, 128));
+			p.setFont(st::normalFont);
+			const auto remark = Elide(_remark, st::normalFont, limit - left);
+			p.drawText(left, 25, remark);
+			left += st::normalFont->width(remark) + 6;
+		}
+		p.setFont(st::normalFont);
+		p.setPen(_muted ? QColor(220, 38, 38) : QColor(22, 163, 74));
+		const auto status = _muted ? QString::fromUtf8("●禁言") : QString::fromUtf8("●正常");
+		if (left + st::normalFont->width(status) < limit) {
+			p.drawText(left, 25, status);
+			left += st::normalFont->width(status) + 6;
+		}
+		if (!_busy.isEmpty() && left < limit) {
+			const auto badge = Elide(_busy, st::normalFont, limit - left);
+			const auto badgeWidth = st::normalFont->width(badge) + 10;
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(254, 243, 199));
+			p.drawRoundedRect(QRect(left, 10, badgeWidth, 20), 8, 8);
+			p.setPen(QColor(180, 83, 9));
+			p.drawText(QRect(left, 10, badgeWidth, 20), Qt::AlignCenter, badge);
+		}
+	}
+
+private:
+	QString _name;
+	QString _remark;
+	bool _muted = false;
+	QString _busy;
+	int _index = 0;
+	QComboBox *_combo = nullptr;
+};
+
+class SlotRow final : public Ui::RpWidget {
+public:
+	SlotRow(QWidget *parent, const TableSend::TimeSlot &slot)
+	: RpWidget(parent)
+	, _start(Ui::CreateChild<QLineEdit>(this))
+	, _end(Ui::CreateChild<QLineEdit>(this))
+	, _min(Ui::CreateChild<QLineEdit>(this))
+	, _max(Ui::CreateChild<QLineEdit>(this))
+	, _remove(Ui::CreateChild<TextLink>(this, QString::fromUtf8("×"))) {
+		resize(1, 38);
+		StyleLine(_start);
+		StyleLine(_end);
+		StyleLine(_min);
+		StyleLine(_max);
+		_start->setText(slot.start);
+		_end->setText(slot.end);
+		_min->setText(QString::number(slot.minSec));
+		_max->setText(QString::number(slot.maxSec));
+		_start->show();
+		_end->show();
+		_min->show();
+		_max->show();
+		_remove->show();
+	}
+
+	[[nodiscard]] QLineEdit *start() const { return _start; }
+	[[nodiscard]] QLineEdit *end() const { return _end; }
+	[[nodiscard]] QLineEdit *minSec() const { return _min; }
+	[[nodiscard]] QLineEdit *maxSec() const { return _max; }
+
+	void setRemoveCallback(Fn<void()> callback) {
+		_remove->setClickedCallback(std::move(callback));
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		_start->setGeometry(8, 6, 54, 26);
+		_end->setGeometry(78, 6, 54, 26);
+		_min->setGeometry(176, 6, 44, 26);
+		_max->setGeometry(236, 6, 44, 26);
+		_remove->moveToRight(8, 8, newWidth);
+		return 38;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(QPen(QColor(229, 231, 235), 1));
+		p.setBrush(QColor(249, 250, 251));
+		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+		p.setPen(QColor(55, 65, 81));
+		p.setFont(st::normalFont);
+		p.drawText(64, 24, QString::fromUtf8("~"));
+		p.drawText(140, 24, QString::fromUtf8("随机"));
+		p.drawText(222, 24, QString::fromUtf8("~"));
+		p.drawText(284, 24, QString::fromUtf8("秒"));
+	}
+
+private:
+	QLineEdit *_start = nullptr;
+	QLineEdit *_end = nullptr;
+	QLineEdit *_min = nullptr;
+	QLineEdit *_max = nullptr;
+	TextLink *_remove = nullptr;
+};
+
+class LiveHeader final : public Ui::RpWidget {
+public:
+	LiveHeader(QWidget *parent, const TableSend::ScriptTask &task)
+	: RpWidget(parent)
+	, _title(task.name
+		+ QString::fromUtf8(" (")
+		+ QString::number(task.targets.size())
+		+ QString::fromUtf8(" 个群)"))
+	, _paused(task.status == TableSend::TaskStatus::Paused)
+	, _pause(Ui::CreateChild<SoftPillButton>(
+		this,
+		_paused ? QString::fromUtf8("继续") : QString::fromUtf8("暂停"),
+		_paused ? PillTone::Green : PillTone::Yellow))
+	, _skip(Ui::CreateChild<SoftPillButton>(this, QString::fromUtf8("跳过"), PillTone::Gray))
+	, _stop(Ui::CreateChild<SoftPillButton>(this, QString::fromUtf8("停止"), PillTone::Red)) {
+		resize(1, 28);
+		_pause->show();
+		_skip->show();
+		_stop->show();
+	}
+
+	void onPause(Fn<void()> callback) { _pause->setClickedCallback(std::move(callback)); }
+	void onSkip(Fn<void()> callback) { _skip->setClickedCallback(std::move(callback)); }
+	void onStop(Fn<void()> callback) { _stop->setClickedCallback(std::move(callback)); }
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		_stop->moveToRight(0, 1, newWidth);
+		_skip->moveToRight(_stop->width() + 6, 1, newWidth);
+		_pause->moveToRight(_stop->width() + _skip->width() + 12, 1, newWidth);
+		return 28;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(22, 163, 74));
+		p.drawEllipse(QRect(0, 9, 10, 10));
+		p.setPen(QColor(17, 24, 39));
+		p.setFont(st::semiboldFont);
+		p.drawText(16, 19, Elide(_title, st::semiboldFont, width() - 180));
+	}
+
+private:
+	QString _title;
+	bool _paused = false;
+	SoftPillButton *_pause = nullptr;
+	SoftPillButton *_skip = nullptr;
+	SoftPillButton *_stop = nullptr;
+};
+
+class SentenceHead final : public Ui::RpWidget {
+public:
+	SentenceHead(
+		QWidget *parent,
+		const QString &seq,
+		const QString &name,
+		const QString &role,
+		const QString &status,
+		QColor statusColor,
+		int index)
+	: RpWidget(parent)
+	, _seq(seq)
+	, _name(name)
+	, _role(role)
+	, _status(status)
+	, _statusColor(statusColor)
+	, _index(index) {
+		resize(1, 24);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setFont(st::normalFont);
+		p.setPen(_statusColor);
+		const auto statusWidth = st::normalFont->width(_status);
+		p.drawText(width() - statusWidth, 17, _status);
+		p.setPen(QColor(17, 24, 39));
+		p.setFont(st::semiboldFont);
+		p.drawText(0, 17, _seq);
+		auto left = st::semiboldFont->width(_seq) + 6;
+		p.setPen(Qt::NoPen);
+		p.setBrush(AvatarColor(_index));
+		p.drawEllipse(QRect(left, 3, 18, 18));
+		p.setPen(QColor(255, 255, 255));
+		p.drawText(QRect(left, 3, 18, 18), Qt::AlignCenter, FirstChar(_name));
+		left += 24;
+		p.setPen(QColor(17, 24, 39));
+		p.drawText(left, 17, Elide(_name, st::semiboldFont, width() - statusWidth - left - 70));
+		left += st::semiboldFont->width(_name) + 6;
+		if (!_role.isEmpty()) {
+			const auto badge = st::normalFont->width(_role) + 10;
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(243, 244, 246));
+			p.drawRoundedRect(QRect(left, 3, badge, 18), 8, 8);
+			p.setPen(QColor(75, 85, 99));
+			p.setFont(st::normalFont);
+			p.drawText(QRect(left, 3, badge, 18), Qt::AlignCenter, _role);
+		}
+	}
+
+private:
+	QString _seq;
+	QString _name;
+	QString _role;
+	QString _status;
+	QColor _statusColor;
+	int _index = 0;
+};
+
+class ReplyBadge final : public Ui::RpWidget {
+public:
+	ReplyBadge(QWidget *parent, const QString &text)
+	: RpWidget(parent)
+	, _text(text) {
+		resize(st::normalFont->width(text) + 12, 20);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(219, 234, 254));
+		p.drawRoundedRect(rect(), 8, 8);
+		p.setPen(QColor(29, 78, 216));
+		p.setFont(st::normalFont);
+		p.drawText(rect(), Qt::AlignCenter, _text);
+	}
+
+private:
+	QString _text;
+};
+
+class BodyText final : public Ui::RpWidget {
+public:
+	BodyText(QWidget *parent, const QString &text)
+	: RpWidget(parent)
+	, _text(text) {
+		resize(1, 22);
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto bounds = QFontMetrics(st::normalFont).boundingRect(
+			QRect(0, 0, std::max(newWidth, 1), 400),
+			Qt::TextWordWrap,
+			_text);
+		return std::max(bounds.height() + 4, 22);
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setPen(QColor(17, 24, 39));
+		p.setFont(st::normalFont);
+		p.drawText(rect(), Qt::TextWordWrap, _text);
+	}
+
+private:
+	QString _text;
+};
 
 } // namespace
 
@@ -322,8 +1028,7 @@ void FillTableSendList(
 		Fn<void()> refresh) {
 	auto &engine = TableSend::Engine::Instance();
 	engine.ensureStarted();
-	const auto summary = layout->add(
-		object_ptr<Ui::RpWidget>(layout));
+	const auto summary = layout->add(object_ptr<Ui::RpWidget>(layout));
 	summary->resize(1, 28);
 	const auto info = Ui::CreateChild<Ui::FlatLabel>(
 		summary,
@@ -333,12 +1038,13 @@ void FillTableSendList(
 			+ QString::number(engine.runningCount())
 			+ QString::fromUtf8(" 个运行中"),
 		st::defaultFlatLabel);
-	const auto download = Ui::CreateChild<Ui::LinkButton>(
+	info->setTextColorOverride(QColor(107, 114, 128));
+	const auto download = Ui::CreateChild<TextLink>(
 		summary,
 		QString::fromUtf8("下载 4 列模板"));
 	summary->widthValue() | rpl::on_next([=](int width) {
 		info->moveToLeft(12, 4, width);
-		download->moveToRight(12, 4, width);
+		download->moveToRight(12, 3, width);
 	}, summary->lifetime());
 	download->setClickedCallback([=] { DownloadTemplate(window); });
 
@@ -346,16 +1052,11 @@ void FillTableSendList(
 		const auto card = layout->add(
 			object_ptr<Card>(layout),
 			style::margins(10, 0, 10, 10));
-		card->setRunningMark(
-			task.status == TableSend::TaskStatus::Running
-			|| task.status == TableSend::TaskStatus::WaitingSlot);
+		const auto running = task.status == TableSend::TaskStatus::Running
+			|| task.status == TableSend::TaskStatus::WaitingSlot;
+		card->setTone(running ? CardTone::RunningGreen : CardTone::Normal);
 		const auto inner = card->inner();
-		inner->add(
-			object_ptr<Ui::FlatLabel>(
-				inner,
-				task.name + QString::fromUtf8("    ") + StatusText(task),
-				st::defaultFlatLabel),
-			style::margins(0, 0, 0, 4));
+		inner->add(object_ptr<TaskSummaryRow>(inner, task));
 		auto groups = QString::fromUtf8("目标群：");
 		if (task.targets.empty()) {
 			groups += QString::fromUtf8("还没选");
@@ -367,9 +1068,7 @@ void FillTableSendList(
 				groups += task.targets[i].title;
 			}
 		}
-		inner->add(
-			object_ptr<Ui::FlatLabel>(inner, groups, st::defaultFlatLabel),
-			style::margins(0, 0, 0, 2));
+		inner->add(object_ptr<GrayLine>(inner, groups), style::margins(0, 4, 0, 0));
 		auto people = QString::fromUtf8("参与小号：");
 		const auto missing = TableSend::MissingRoles(task);
 		if (missing > 0) {
@@ -402,25 +1101,25 @@ void FillTableSendList(
 					+ QString::fromUtf8(" 秒后");
 			}
 		}
-		inner->add(
-			object_ptr<Ui::FlatLabel>(inner, people, st::defaultFlatLabel),
-			style::margins(0, 0, 0, 6));
-		const auto actions = inner->add(object_ptr<Ui::RpWidget>(inner));
-		actions->resize(1, 32);
+		inner->add(object_ptr<GrayLine>(inner, people), style::margins(0, 2, 0, 6));
+		const auto bar = inner->add(object_ptr<ProgressBarWidget>(inner));
+		bar->setProgress(task.sentCount + task.skippedCount, int(task.rows.size()));
+		const auto actions = inner->add(
+			object_ptr<Ui::RpWidget>(inner),
+			style::margins(0, 8, 0, 0));
+		actions->resize(1, 28);
 		const auto id = task.id;
-		const auto running = task.status == TableSend::TaskStatus::Running
-			|| task.status == TableSend::TaskStatus::WaitingSlot;
-		auto buttons = std::vector<ColorButton*>();
+		auto buttons = std::vector<SoftPillButton*>();
 		if (running) {
-			buttons.push_back(Ui::CreateChild<ColorButton>(
-				actions, QString::fromUtf8("暂停"), QColor(234, 179, 8)));
+			buttons.push_back(Ui::CreateChild<SoftPillButton>(
+				actions, QString::fromUtf8("暂停"), PillTone::Yellow));
 			buttons.back()->setClickedCallback([=] {
 				TableSend::Engine::Instance().pause(id);
 				refresh();
 			});
 		} else {
-			buttons.push_back(Ui::CreateChild<ColorButton>(
-				actions, QString::fromUtf8("开始"), QColor(22, 163, 74)));
+			buttons.push_back(Ui::CreateChild<SoftPillButton>(
+				actions, QString::fromUtf8("开始"), PillTone::Green));
 			buttons.back()->setClickedCallback([=] {
 				TableSend::Engine::Instance().start(id);
 				if (TableSend::Engine::Instance().validate(id).isEmpty()) {
@@ -431,15 +1130,15 @@ void FillTableSendList(
 			});
 		}
 		if (!task.queue.empty()) {
-			buttons.push_back(Ui::CreateChild<ColorButton>(
-				actions, QString::fromUtf8("看进度"), QColor(37, 99, 235)));
+			buttons.push_back(Ui::CreateChild<SoftPillButton>(
+				actions, QString::fromUtf8("看进度"), PillTone::Blue));
 			buttons.back()->setClickedCallback([=] { openLive(id); });
 		}
-		buttons.push_back(Ui::CreateChild<ColorButton>(
-			actions, QString::fromUtf8("编辑"), QColor(22, 163, 74)));
+		buttons.push_back(Ui::CreateChild<SoftPillButton>(
+			actions, QString::fromUtf8("编辑"), PillTone::Green));
 		buttons.back()->setClickedCallback([=] { openEdit(id); });
-		buttons.push_back(Ui::CreateChild<ColorButton>(
-			actions, QString::fromUtf8("删除"), QColor(220, 38, 38)));
+		buttons.push_back(Ui::CreateChild<SoftPillButton>(
+			actions, QString::fromUtf8("删除"), PillTone::Red));
 		buttons.back()->setClickedCallback([=] {
 			TableSend::Engine::Instance().removeTask(id);
 			refresh();
@@ -448,7 +1147,7 @@ void FillTableSendList(
 			auto right = width;
 			for (auto i = int(buttons.size()) - 1; i >= 0; --i) {
 				right -= buttons[i]->width();
-				buttons[i]->moveToLeft(right, 2, width);
+				buttons[i]->moveToLeft(right, 1, width);
 				right -= 6;
 			}
 		}, actions->lifetime());
@@ -467,33 +1166,48 @@ void FillTableSendEdit(
 	if (!task) {
 		return;
 	}
-	const auto name = layout->add(
-		object_ptr<Ui::InputField>(
-			layout,
-			st::ayuRelayField,
-			Ui::InputField::Mode::SingleLine,
-			rpl::single(QString::fromUtf8("任务名"))),
+
+	const auto nameRow = layout->add(
+		object_ptr<Ui::RpWidget>(layout),
 		style::margins(12, 10, 12, 8));
+	nameRow->resize(1, 30);
+	const auto nameLabel = Ui::CreateChild<Ui::FlatLabel>(
+		nameRow,
+		QString::fromUtf8("任务名"),
+		st::defaultFlatLabel);
+	nameLabel->setTextColorOverride(QColor(107, 114, 128));
+	const auto name = Ui::CreateChild<QLineEdit>(nameRow);
+	StyleLine(name);
+	name->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 	name->setText(task->name);
+	nameRow->widthValue() | rpl::on_next([=](int width) {
+		nameLabel->moveToLeft(0, 6, width);
+		name->setGeometry(56, 2, std::max(width - 56, 40), 26);
+	}, nameRow->lifetime());
+	QObject::connect(name, &QLineEdit::textChanged, [=](const QString &text) {
+		auto *current = TableSend::Engine::Instance().task(taskId);
+		if (!current) {
+			return;
+		}
+		current->name = text.trimmed().isEmpty()
+			? QString::fromUtf8("未命名任务")
+			: text.trimmed();
+		TableSend::Engine::Instance().saveTask(*current);
+	});
 
 	const auto groupsCard = layout->add(
 		object_ptr<Card>(layout),
 		style::margins(10, 0, 10, 10));
 	const auto groupsInner = groupsCard->inner();
-	groupsInner->add(
-		object_ptr<Ui::FlatLabel>(
-			groupsInner,
-			QString::fromUtf8("① 发到哪些群    可多选 · 已选 ")
-				+ QString::number(task->targets.size())
-				+ QString::fromUtf8(" 个"),
-			st::defaultFlatLabel),
-		style::margins(0, 0, 0, 6));
-	groupsInner->add(
-		object_ptr<Ui::SettingsButton>(
-			groupsInner,
-			rpl::single(QString::fromUtf8("+ 添加群")),
-			st::defaultSettingsButton)
-	)->setClickedCallback([=] {
+	const auto groupsHeader = groupsInner->add(object_ptr<CardHeaderRow>(
+		groupsInner,
+		QString::fromUtf8("1"),
+		QString::fromUtf8("发到哪些群"),
+		QString::fromUtf8("可多选 · 已选 ")
+			+ QString::number(task->targets.size())
+			+ QString::fromUtf8(" 个"),
+		QString::fromUtf8("+ 添加群")));
+	groupsHeader->setActionCallback([=] {
 		ShowJoinedGroupPicker(
 			window,
 			nullptr,
@@ -521,14 +1235,18 @@ void FillTableSendEdit(
 				refresh();
 			});
 	});
-	for (auto index = 0; index < int(task->targets.size()); ++index) {
-		const auto title = task->targets[index].title;
+	if (task->targets.empty()) {
 		groupsInner->add(
-			object_ptr<Ui::SettingsButton>(
+			object_ptr<GrayLine>(
 				groupsInner,
-				rpl::single(title + QString::fromUtf8("    ×")),
-				st::defaultSettingsButton)
-		)->setClickedCallback([=] {
+				QString::fromUtf8("还没选目标群，点右上角「+ 添加群」选择")),
+			style::margins(0, 8, 0, 0));
+	}
+	for (auto index = 0; index < int(task->targets.size()); ++index) {
+		const auto row = groupsInner->add(
+			object_ptr<GroupRow>(groupsInner, task->targets[index].title, index),
+			style::margins(0, 6, 0, 0));
+		row->setRemoveCallback([=] {
 			auto *current = TableSend::Engine::Instance().task(taskId);
 			if (!current || index >= int(current->targets.size())) {
 				return;
@@ -543,93 +1261,53 @@ void FillTableSendEdit(
 		object_ptr<Card>(layout),
 		style::margins(10, 0, 10, 10));
 	const auto tableInner = tableCard->inner();
-	tableInner->add(
-		object_ptr<Ui::FlatLabel>(
-			tableInner,
-			QString::fromUtf8("② 导入聊天表格（4列）"),
-			st::defaultFlatLabel),
-		style::margins(0, 0, 0, 6));
-	if (task->fileName.isEmpty()) {
-		tableInner->add(
-			object_ptr<Ui::SettingsButton>(
-				tableInner,
-				rpl::single(QString::fromUtf8("选择 Excel 或 CSV")),
-				st::defaultSettingsButton)
-		)->setClickedCallback([=] {
-			FileDialog::GetOpenPath(
-				window->widget().get(),
-				QString::fromUtf8("导入聊天表格"),
-				QString::fromUtf8("表格 (*.xlsx *.csv *.tsv)"),
-				[=](FileDialog::OpenResult &&result) {
-					if (result.paths.isEmpty()) {
-						return;
+	const auto tableHeader = tableInner->add(object_ptr<CardHeaderRow>(
+		tableInner,
+		QString::fromUtf8("2"),
+		QString::fromUtf8("导入聊天表格（4列）"),
+		QString(),
+		task->fileName.isEmpty() ? QString() : QString::fromUtf8("预览内容")));
+	tableHeader->setActionCallback([=] {
+		window->uiShow()->show(Box([=](not_null<Ui::GenericBox*> box) {
+			box->setTitle(rpl::single(QString::fromUtf8("预览内容")));
+			auto text = QString();
+			const auto *current = TableSend::Engine::Instance().task(taskId);
+			if (current) {
+				auto shown = 0;
+				for (const auto &row : current->rows) {
+					if (shown++ >= 12) {
+						break;
 					}
-					TableSend::Engine::Instance().importFile(taskId, result.paths.front());
-					refresh();
-				});
-		});
-	} else {
-		const auto roles = TableSend::TaskRoles(*task);
-		tableInner->add(
-			object_ptr<Ui::FlatLabel>(
-				tableInner,
-				task->fileName
-					+ QString::fromUtf8("\n共 ")
-					+ QString::number(task->rows.size())
-					+ QString::fromUtf8(" 句话 · ")
-					+ QString::number(roles.size())
-					+ QString::fromUtf8(" 个发言人"),
-				st::defaultFlatLabel),
-			style::margins(0, 0, 0, 4));
-		tableInner->add(
-			object_ptr<Ui::SettingsButton>(
-				tableInner,
-				rpl::single(QString::fromUtf8("换一个表")),
-				st::defaultSettingsButton)
-		)->setClickedCallback([=] {
-			FileDialog::GetOpenPath(
-				window->widget().get(),
-				QString::fromUtf8("导入聊天表格"),
-				QString::fromUtf8("表格 (*.xlsx *.csv *.tsv)"),
-				[=](FileDialog::OpenResult &&result) {
-					if (!result.paths.isEmpty()) {
-						TableSend::Engine::Instance().importFile(taskId, result.paths.front());
-						refresh();
-					}
-				});
-		});
-		tableInner->add(
-			object_ptr<Ui::SettingsButton>(
-				tableInner,
-				rpl::single(QString::fromUtf8("预览内容")),
-				st::defaultSettingsButton)
-		)->setClickedCallback([=] {
-			window->uiShow()->show(Box([=](not_null<Ui::GenericBox*> box) {
-				box->setTitle(rpl::single(QString::fromUtf8("预览内容")));
-				auto text = QString();
-				const auto *current = TableSend::Engine::Instance().task(taskId);
-				if (current) {
-					auto shown = 0;
-					for (const auto &row : current->rows) {
-						if (shown++ >= 12) {
-							break;
-						}
-						text += QString::fromUtf8("#")
-							+ row.seq
-							+ QString::fromUtf8(" ")
-							+ row.role
-							+ QString::fromUtf8("：")
-							+ row.text
-							+ QString::fromUtf8("\n");
-					}
+					text += QString::fromUtf8("#")
+						+ row.seq
+						+ QString::fromUtf8(" ")
+						+ row.role
+						+ QString::fromUtf8("：")
+						+ row.text
+						+ QString::fromUtf8("\n");
 				}
-				box->addRow(object_ptr<Ui::FlatLabel>(box, text, st::boxLabel));
-				box->addButton(rpl::single(QString::fromUtf8("关闭")), [=] {
-					box->closeBox();
-				});
-			}));
-		});
-	}
+			}
+			box->addRow(object_ptr<Ui::FlatLabel>(box, text, st::boxLabel));
+			box->addButton(rpl::single(QString::fromUtf8("关闭")), [=] {
+				box->closeBox();
+			});
+		}));
+	});
+	const auto roles = TableSend::TaskRoles(*task);
+	const auto importBox = tableInner->add(
+		object_ptr<ImportBox>(
+			tableInner,
+			task->fileName,
+			QString::fromUtf8("共 ")
+				+ QString::number(task->rows.size())
+				+ QString::fromUtf8(" 句话 · ")
+				+ QString::number(roles.size())
+				+ QString::fromUtf8(" 个发言人"),
+			task->fileName.isEmpty()
+				? QString::fromUtf8("选择表格")
+				: QString::fromUtf8("换一个表")),
+		style::margins(0, 8, 0, 0));
+	importBox->setActionCallback([=] { PickTable(window, taskId, refresh); });
 
 	const auto roleCard = layout->add(
 		object_ptr<Card>(layout),
@@ -647,37 +1325,39 @@ void FillTableSendEdit(
 			++mappedCount;
 		}
 	}
-	roleInner->add(
-		object_ptr<Ui::FlatLabel>(
-			roleInner,
-			QString::fromUtf8("③ 本机小号分配角色    已登 ")
-				+ QString::number(logged)
-				+ QString::fromUtf8(" 号 · 已配 ")
-				+ QString::number(mappedCount)
-				+ QString::fromUtf8(" 个"),
-			st::defaultFlatLabel),
-		style::margins(0, 0, 0, 4));
-	roleInner->add(
-		object_ptr<Ui::SettingsButton>(
-			roleInner,
-			rpl::single(QString::fromUtf8("按备注配好")),
-			st::defaultSettingsButton)
-	)->setClickedCallback([=] {
+	const auto roleHeader = roleInner->add(object_ptr<CardHeaderRow>(
+		roleInner,
+		QString::fromUtf8("3"),
+		QString::fromUtf8("本机小号分配角色"),
+		QString::fromUtf8("已登 ")
+			+ QString::number(logged)
+			+ QString::fromUtf8(" 号 · 已配 ")
+			+ QString::number(mappedCount)
+			+ QString::fromUtf8(" 个"),
+		QString::fromUtf8("按备注配好")));
+	roleHeader->setActionCallback([=] {
 		TableSend::Engine::Instance().autoMatch(taskId);
 		refresh();
 	});
-	const auto roles = TableSend::TaskRoles(*task);
+
+	const auto scrollHost = roleInner->add(
+		object_ptr<Ui::RpWidget>(roleInner),
+		style::margins(0, 8, 0, 0));
+	const auto scroll = Ui::CreateChild<QScrollArea>(scrollHost);
+	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setWidgetResizable(true);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	scroll->setStyleSheet(QString::fromUtf8("QScrollArea { background: transparent; border: none; }"));
+	const auto body = new Ui::RpWidget(scroll);
+	scroll->setWidget(body);
+	auto accountRows = std::vector<AccountRow*>();
+	auto accountIndex = 0;
 	for (const auto &account : Core::App().domain().orderedAccounts()) {
 		if (!account->sessionExists()) {
 			continue;
 		}
 		const auto session = &account->session();
 		const auto accountId = session->userId().bare;
-		const auto remark = ReadRemark(session->userId());
-		auto line = session->user()->name();
-		if (!remark.isEmpty()) {
-			line += QString::fromUtf8(" [") + remark + QString::fromUtf8("]");
-		}
 		auto muted = false;
 		for (const auto &target : task->targets) {
 			if (!TableSend::AccountMuted(session, target).isEmpty()) {
@@ -685,32 +1365,28 @@ void FillTableSendEdit(
 				break;
 			}
 		}
-		line += muted ? QString::fromUtf8("  ● 禁言") : QString::fromUtf8("  ● 正常");
 		const auto busy = TableSend::Engine::Instance().accountBusyTask(accountId, taskId);
-		if (!busy.isEmpty()) {
-			line += QString::fromUtf8("  ") + busy + QString::fromUtf8("占用");
-		}
-		roleInner->add(
-			object_ptr<Ui::FlatLabel>(roleInner, line, st::defaultFlatLabel),
-			style::margins(0, 4, 0, 2));
-		const auto combo = roleInner->add(
-			object_ptr<Ui::RpWidget>(roleInner));
-		combo->resize(1, 32);
-		const auto box = Ui::CreateChild<QComboBox>(combo);
-		box->addItem(QString::fromUtf8("不参与"));
+		const auto row = Ui::CreateChild<AccountRow>(
+			body,
+			session->user()->name(),
+			ReadRemark(session->userId()),
+			muted,
+			busy.isEmpty() ? QString() : (busy + QString::fromUtf8("占用")),
+			accountIndex++);
+		row->show();
+		auto *combo = row->combo();
+		combo->addItem(QString::fromUtf8("不参与"));
 		auto selected = 0;
 		const auto currentRole = task->accountRole[accountId];
 		for (auto i = 0; i < int(roles.size()); ++i) {
-			box->addItem(QString::fromUtf8("表里：") + roles[i]);
+			combo->addItem(QString::fromUtf8("表里：") + roles[i]);
 			if (roles[i] == currentRole) {
 				selected = i + 1;
 			}
 		}
-		box->setCurrentIndex(selected);
-		combo->widthValue() | rpl::on_next([=](int width) {
-			box->setGeometry(0, 0, width, 28);
-		}, combo->lifetime());
-		QObject::connect(box, QOverload<int>::of(&QComboBox::currentIndexChanged), [=](int index) {
+		combo->setCurrentIndex(selected);
+		combo->setStyleSheet(ComboStyle(selected > 0));
+		QObject::connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), [=](int index) {
 			auto *current = TableSend::Engine::Instance().task(taskId);
 			if (!current) {
 				return;
@@ -726,26 +1402,36 @@ void FillTableSendEdit(
 				}
 				current->accountRole[accountId] = role;
 			}
+			combo->setStyleSheet(ComboStyle(index > 0));
 			TableSend::Engine::Instance().saveTask(*current);
 		});
+		accountRows.push_back(row);
 	}
+	const auto rowCount = int(accountRows.size());
+	const auto contentHeight = rowCount * 46;
+	const auto viewHeight = (rowCount > 6) ? 264 : std::max(contentHeight, 1);
+	scrollHost->resize(1, viewHeight);
+	scrollHost->widthValue() | rpl::on_next([=](int width) {
+		scroll->setGeometry(0, 0, width, viewHeight);
+		body->resize(width, std::max(contentHeight, viewHeight));
+		auto top = 0;
+		for (const auto row : accountRows) {
+			row->setGeometry(0, top, width, 40);
+			top += 46;
+		}
+	}, scrollHost->lifetime());
 
 	const auto slotCard = layout->add(
 		object_ptr<Card>(layout),
 		style::margins(10, 0, 10, 10));
 	const auto slotInner = slotCard->inner();
-	slotInner->add(
-		object_ptr<Ui::FlatLabel>(
-			slotInner,
-			QString::fromUtf8("④ 每句隔多久发（分时段）"),
-			st::defaultFlatLabel),
-		style::margins(0, 0, 0, 6));
-	slotInner->add(
-		object_ptr<Ui::SettingsButton>(
-			slotInner,
-			rpl::single(QString::fromUtf8("+ 添加时段")),
-			st::defaultSettingsButton)
-	)->setClickedCallback([=] {
+	const auto slotHeader = slotInner->add(object_ptr<CardHeaderRow>(
+		slotInner,
+		QString::fromUtf8("4"),
+		QString::fromUtf8("每句隔多久发（分时段）"),
+		QString(),
+		QString::fromUtf8("+ 添加时段")));
+	slotHeader->setActionCallback([=] {
 		auto *current = TableSend::Engine::Instance().task(taskId);
 		if (!current) {
 			return;
@@ -760,56 +1446,29 @@ void FillTableSendEdit(
 		refresh();
 	});
 	for (auto index = 0; index < int(task->slots.size()); ++index) {
-		const auto row = slotInner->add(object_ptr<Ui::RpWidget>(slotInner));
-		row->resize(1, 36);
-		const auto start = Ui::CreateChild<Ui::InputField>(
-			row,
-			st::ayuRelayField,
-			Ui::InputField::Mode::SingleLine,
-			rpl::single(QString::fromUtf8("开始")));
-		const auto end = Ui::CreateChild<Ui::InputField>(
-			row,
-			st::ayuRelayField,
-			Ui::InputField::Mode::SingleLine,
-			rpl::single(QString::fromUtf8("结束")));
-		const auto minSec = Ui::CreateChild<Ui::InputField>(
-			row,
-			st::ayuRelayField,
-			Ui::InputField::Mode::SingleLine,
-			rpl::single(QString::fromUtf8("最少")));
-		const auto maxSec = Ui::CreateChild<Ui::InputField>(
-			row,
-			st::ayuRelayField,
-			Ui::InputField::Mode::SingleLine,
-			rpl::single(QString::fromUtf8("最多")));
-		start->setText(task->slots[index].start);
-		end->setText(task->slots[index].end);
-		minSec->setText(QString::number(task->slots[index].minSec));
-		maxSec->setText(QString::number(task->slots[index].maxSec));
-		const auto remove = Ui::CreateChild<Ui::LinkButton>(row, QString::fromUtf8("×"));
-		row->widthValue() | rpl::on_next([=](int width) {
-			start->setGeometry(0, 0, 64, 32);
-			end->setGeometry(78, 0, 64, 32);
-			minSec->setGeometry(156, 0, 48, 32);
-			maxSec->setGeometry(214, 0, 48, 32);
-			remove->moveToLeft(std::min(width - 20, 274), 6, width);
-		}, row->lifetime());
+		const auto row = slotInner->add(
+			object_ptr<SlotRow>(slotInner, task->slots[index]),
+			style::margins(0, 6, 0, 0));
 		const auto saveSlot = [=] {
 			auto *current = TableSend::Engine::Instance().task(taskId);
 			if (!current || index >= int(current->slots.size())) {
 				return;
 			}
-			current->slots[index].start = start->getLastText().trimmed();
-			current->slots[index].end = end->getLastText().trimmed();
-			current->slots[index].minSec = minSec->getLastText().toInt();
-			current->slots[index].maxSec = maxSec->getLastText().toInt();
+			current->slots[index].start = row->start()->text().trimmed();
+			current->slots[index].end = row->end()->text().trimmed();
+			current->slots[index].minSec = row->minSec()->text().toInt();
+			current->slots[index].maxSec = row->maxSec()->text().toInt();
 			TableSend::Engine::Instance().saveTask(*current);
 		};
-		start->submits() | rpl::on_next(saveSlot, start->lifetime());
-		end->submits() | rpl::on_next(saveSlot, end->lifetime());
-		minSec->submits() | rpl::on_next(saveSlot, minSec->lifetime());
-		maxSec->submits() | rpl::on_next(saveSlot, maxSec->lifetime());
-		remove->setClickedCallback([=] {
+		QObject::connect(row->start(), &QLineEdit::editingFinished, saveSlot);
+		QObject::connect(row->end(), &QLineEdit::editingFinished, saveSlot);
+		QObject::connect(row->minSec(), &QLineEdit::editingFinished, saveSlot);
+		QObject::connect(row->maxSec(), &QLineEdit::editingFinished, saveSlot);
+		QObject::connect(row->start(), &QLineEdit::textChanged, saveSlot);
+		QObject::connect(row->end(), &QLineEdit::textChanged, saveSlot);
+		QObject::connect(row->minSec(), &QLineEdit::textChanged, saveSlot);
+		QObject::connect(row->maxSec(), &QLineEdit::textChanged, saveSlot);
+		row->setRemoveCallback([=] {
 			auto *current = TableSend::Engine::Instance().task(taskId);
 			if (!current || index >= int(current->slots.size())) {
 				return;
@@ -825,7 +1484,7 @@ void FillTableSendEdit(
 			QString::fromUtf8("表里写了「回复哪句」时，自动引用回复"),
 			task->autoReply,
 			st::defaultBoxCheckbox),
-		style::margins(0, 6, 0, 4));
+		style::margins(0, 8, 0, 4));
 	reply->checkedChanges() | rpl::on_next([=](bool checked) {
 		auto *current = TableSend::Engine::Instance().task(taskId);
 		if (!current) {
@@ -840,7 +1499,7 @@ void FillTableSendEdit(
 			QString::fromUtf8("某个号被禁言发不出时，自动跳过继续发"),
 			task->skipOnMuted,
 			st::defaultBoxCheckbox),
-		style::margins(0, 0, 0, 4));
+		style::margins(0, 0, 0, 0));
 	skip->checkedChanges() | rpl::on_next([=](bool checked) {
 		auto *current = TableSend::Engine::Instance().task(taskId);
 		if (!current) {
@@ -862,7 +1521,7 @@ void FillTableSendEdit(
 		if (!current) {
 			return;
 		}
-		current->name = name->getLastText().trimmed();
+		current->name = name->text().trimmed();
 		if (current->name.isEmpty()) {
 			current->name = QString::fromUtf8("未命名任务");
 		}
@@ -889,69 +1548,54 @@ void FillTableSendLive(
 		object_ptr<Card>(layout),
 		style::margins(10, 10, 10, 10));
 	const auto inner = card->inner();
-	inner->add(
-		object_ptr<Ui::FlatLabel>(
-			inner,
-			task->name
-				+ QString::fromUtf8("（")
-				+ QString::number(task->targets.size())
-				+ QString::fromUtf8(" 个群）  ")
-				+ StatusText(*task),
-			st::defaultFlatLabel),
-		style::margins(0, 0, 0, 4));
-	const auto done = task->sentCount + task->skippedCount;
-	inner->add(
-		object_ptr<Ui::FlatLabel>(
-			inner,
-			QString::fromUtf8("已发 ")
-				+ QString::number(done)
-				+ QString::fromUtf8(" / ")
-				+ QString::number(task->rows.size())
-				+ QString::fromUtf8(" 句（成功 ")
-				+ QString::number(task->sentCount)
-				+ QString::fromUtf8(" · 跳过 ")
-				+ QString::number(task->skippedCount)
-				+ QString::fromUtf8("）  ")
-				+ ((task->status == TableSend::TaskStatus::WaitingSlot)
-					? (QString::fromUtf8("等待时段 ") + task->waitUntil)
-					: (QString::fromUtf8("下句 ")
-						+ QString::number(task->countdown)
-						+ QString::fromUtf8(" 秒后"))),
-			st::defaultFlatLabel),
-		style::margins(0, 0, 0, 6));
-	const auto paused = task->status == TableSend::TaskStatus::Paused;
-	inner->add(
-		object_ptr<Ui::SettingsButton>(
-			inner,
-			rpl::single(paused ? QString::fromUtf8("继续") : QString::fromUtf8("暂停")),
-			st::defaultSettingsButton)
-	)->setClickedCallback([=] {
+	const auto header = inner->add(object_ptr<LiveHeader>(inner, *task));
+	header->onPause([=] {
 		auto &engine = TableSend::Engine::Instance();
-		if (paused) {
+		const auto *current = engine.task(taskId);
+		if (current && current->status == TableSend::TaskStatus::Paused) {
 			engine.resume(taskId);
 		} else {
 			engine.pause(taskId);
 		}
 		refresh();
 	});
-	inner->add(
-		object_ptr<Ui::SettingsButton>(
-			inner,
-			rpl::single(QString::fromUtf8("跳过")),
-			st::defaultSettingsButton)
-	)->setClickedCallback([=] {
+	header->onSkip([=] {
 		TableSend::Engine::Instance().skipCurrent(taskId);
 		refresh();
 	});
-	inner->add(
-		object_ptr<Ui::SettingsButton>(
-			inner,
-			rpl::single(QString::fromUtf8("停止")),
-			st::defaultSettingsButton)
-	)->setClickedCallback([=] {
+	header->onStop([=] {
 		TableSend::Engine::Instance().stop(taskId);
 		refresh();
 	});
+	const auto bar = inner->add(
+		object_ptr<ProgressBarWidget>(inner),
+		style::margins(0, 8, 0, 6));
+	bar->setProgress(task->sentCount + task->skippedCount, int(task->rows.size()));
+	const auto meta = inner->add(object_ptr<Ui::RpWidget>(inner));
+	meta->resize(1, 20);
+	const auto done = task->sentCount + task->skippedCount;
+	const auto leftText = QString::fromUtf8("已发 ")
+		+ QString::number(done)
+		+ QString::fromUtf8(" / ")
+		+ QString::number(task->rows.size())
+		+ QString::fromUtf8(" 句（成功 ")
+		+ QString::number(task->sentCount)
+		+ QString::fromUtf8(" · 跳过 ")
+		+ QString::number(task->skippedCount)
+		+ QString::fromUtf8("）");
+	const auto rightText = (task->status == TableSend::TaskStatus::WaitingSlot)
+		? (QString::fromUtf8("等待时段 ") + task->waitUntil)
+		: (QString::fromUtf8("下句 ")
+			+ QString::number(task->countdown)
+			+ QString::fromUtf8(" 秒后"));
+	const auto left = Ui::CreateChild<Ui::FlatLabel>(meta, leftText, st::defaultFlatLabel);
+	left->setTextColorOverride(QColor(107, 114, 128));
+	const auto right = Ui::CreateChild<Ui::FlatLabel>(meta, rightText, st::defaultFlatLabel);
+	right->setTextColorOverride(QColor(37, 99, 235));
+	meta->widthValue() | rpl::on_next([=](int width) {
+		left->moveToLeft(0, 0, width);
+		right->moveToRight(0, 0, width);
+	}, meta->lifetime());
 
 	auto index = 0;
 	for (const auto &item : task->queue) {
@@ -959,93 +1603,110 @@ void FillTableSendLive(
 		const auto rowCard = layout->add(
 			object_ptr<Card>(layout),
 			style::margins(10, 0, 10, 8));
+		const auto active = rowIndex == task->cursor
+			&& (task->status == TableSend::TaskStatus::Running
+				|| item.state == TableSend::RowState::Countdown
+				|| item.state == TableSend::RowState::Sending);
+		if (item.state == TableSend::RowState::Sent) {
+			rowCard->setTone(CardTone::RunningGreen);
+		} else if (item.state == TableSend::RowState::Error) {
+			rowCard->setTone(CardTone::ErrorRed);
+		} else if (active) {
+			rowCard->setTone(CardTone::ActiveBlue);
+		}
 		const auto rowInner = rowCard->inner();
-		auto title = QString::fromUtf8("#") + item.row.seq + QString::fromUtf8("  ");
+		auto accountName = QString::fromUtf8("未分配");
 		for (const auto &account : Core::App().domain().orderedAccounts()) {
 			if (account->sessionExists()
 				&& account->session().userId().bare == item.accountId) {
-				title += account->session().user()->name();
+				accountName = account->session().user()->name();
 				break;
 			}
 		}
-		title += QString::fromUtf8("  ") + item.row.role;
+		auto status = QString::fromUtf8("排队中");
+		auto statusColor = QColor(107, 114, 128);
 		if (item.state == TableSend::RowState::Sent) {
-			title += QString::fromUtf8("    ✓ 已发送 ") + item.sentAt;
+			status = QString::fromUtf8("✓ 已发送 ") + item.sentAt;
+			statusColor = QColor(22, 163, 74);
 		} else if (item.state == TableSend::RowState::Error) {
-			title += QString::fromUtf8("    × ") + item.error;
-		} else if (rowIndex == task->cursor
-			&& (task->status == TableSend::TaskStatus::Running
-				|| item.state == TableSend::RowState::Countdown)) {
-			title += QString::fromUtf8("    ⏳ ")
+			status = QString::fromUtf8("× ") + item.error;
+			statusColor = QColor(220, 38, 38);
+		} else if (active) {
+			status = QString::fromUtf8("⏳ ")
 				+ QString::number(task->countdown)
 				+ QString::fromUtf8(" 秒后发送");
-		} else {
-			title += QString::fromUtf8("    排队中");
+			statusColor = QColor(37, 99, 235);
 		}
-		rowInner->add(
-			object_ptr<Ui::FlatLabel>(rowInner, title, st::defaultFlatLabel),
-			style::margins(0, 0, 0, 2));
+		rowInner->add(object_ptr<SentenceHead>(
+			rowInner,
+			QString::fromUtf8("#") + item.row.seq,
+			accountName,
+			item.row.role,
+			status,
+			statusColor,
+			rowIndex));
 		if (!item.row.replySeq.isEmpty()) {
 			rowInner->add(
-				object_ptr<Ui::FlatLabel>(
+				object_ptr<ReplyBadge>(
 					rowInner,
-					QString::fromUtf8("↩ 引用回复 #") + item.row.replySeq,
-					st::defaultFlatLabel),
-				style::margins(0, 0, 0, 2));
+					QString::fromUtf8("↩ 引用回复 #") + item.row.replySeq),
+				style::margins(0, 4, 0, 0));
 		}
 		rowInner->add(
-			object_ptr<Ui::FlatLabel>(rowInner, item.row.text, st::defaultFlatLabel),
-			style::margins(0, 0, 0, 4));
-		if (item.state == TableSend::RowState::Error) {
-			rowInner->add(
-				object_ptr<Ui::SettingsButton>(
-					rowInner,
-					rpl::single(QString::fromUtf8("换个号重发")),
-					st::defaultSettingsButton)
-			)->setClickedCallback([=] {
-				window->uiShow()->show(Box([=](not_null<Ui::GenericBox*> box) {
-					box->setTitle(rpl::single(QString::fromUtf8("换个号重发")));
-					for (const auto &account : Core::App().domain().orderedAccounts()) {
-						if (!account->sessionExists()) {
-							continue;
+			object_ptr<BodyText>(rowInner, item.row.text),
+			style::margins(0, 4, 0, 0));
+		if (item.state == TableSend::RowState::Error
+			|| active
+			|| item.state == TableSend::RowState::Queued) {
+			const auto actionRow = rowInner->add(
+				object_ptr<Ui::RpWidget>(rowInner),
+				style::margins(0, 4, 0, 0));
+			actionRow->resize(1, 22);
+			auto label = QString::fromUtf8("从这句开始发");
+			if (item.state == TableSend::RowState::Error) {
+				label = QString::fromUtf8("换个号重发");
+			} else if (active) {
+				label = QString::fromUtf8("马上发这句");
+			}
+			const auto action = Ui::CreateChild<TextLink>(actionRow, label);
+			actionRow->widthValue() | rpl::on_next([=](int width) {
+				action->moveToRight(0, 0, width);
+			}, actionRow->lifetime());
+			if (item.state == TableSend::RowState::Error) {
+				action->setClickedCallback([=] {
+					window->uiShow()->show(Box([=](not_null<Ui::GenericBox*> box) {
+						box->setTitle(rpl::single(QString::fromUtf8("换个号重发")));
+						for (const auto &account : Core::App().domain().orderedAccounts()) {
+							if (!account->sessionExists()) {
+								continue;
+							}
+							const auto id = account->session().userId().bare;
+							const auto name = account->session().user()->name();
+							box->addRow(object_ptr<Ui::SettingsButton>(
+								box,
+								rpl::single(name),
+								st::defaultSettingsButton)
+							)->setClickedCallback([=] {
+								TableSend::Engine::Instance().resend(taskId, rowIndex, id);
+								box->closeBox();
+							});
 						}
-						const auto id = account->session().userId().bare;
-						const auto name = account->session().user()->name();
-						box->addRow(object_ptr<Ui::SettingsButton>(
-							box,
-							rpl::single(name),
-							st::defaultSettingsButton)
-						)->setClickedCallback([=] {
-							TableSend::Engine::Instance().resend(taskId, rowIndex, id);
+						box->addButton(rpl::single(QString::fromUtf8("取消")), [=] {
 							box->closeBox();
 						});
-					}
-					box->addButton(rpl::single(QString::fromUtf8("取消")), [=] {
-						box->closeBox();
-					});
-				}));
-			});
-		} else if (rowIndex == task->cursor
-			&& task->status == TableSend::TaskStatus::Running) {
-			rowInner->add(
-				object_ptr<Ui::SettingsButton>(
-					rowInner,
-					rpl::single(QString::fromUtf8("马上发这句")),
-					st::defaultSettingsButton)
-			)->setClickedCallback([=] {
-				TableSend::Engine::Instance().sendNow(taskId);
-				refresh();
-			});
-		} else if (item.state == TableSend::RowState::Queued) {
-			rowInner->add(
-				object_ptr<Ui::SettingsButton>(
-					rowInner,
-					rpl::single(QString::fromUtf8("从这句开始发")),
-					st::defaultSettingsButton)
-			)->setClickedCallback([=] {
-				TableSend::Engine::Instance().startFrom(taskId, rowIndex);
-				refresh();
-			});
+					}));
+				});
+			} else if (active) {
+				action->setClickedCallback([=] {
+					TableSend::Engine::Instance().sendNow(taskId);
+					refresh();
+				});
+			} else {
+				action->setClickedCallback([=] {
+					TableSend::Engine::Instance().startFrom(taskId, rowIndex);
+					refresh();
+				});
+			}
 		}
 	}
 	Ui::AddSkip(layout, 8);
