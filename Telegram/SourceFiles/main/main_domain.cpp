@@ -324,7 +324,10 @@ Account *Domain::addImported(
 		}
 		return nullptr;
 	}
-	if (int(accounts().size()) >= maxAccounts()
+	const auto limit = std::min(
+		std::max(kMaxAccounts, maxAccounts()),
+		kPremiumMaxAccounts);
+	if (int(accounts().size()) >= limit
 		|| _accounts.size() >= size_t(kPremiumMaxAccounts)) {
 		if (error) {
 			*error = QString::fromUtf8("已达到账号数量上限");
@@ -567,7 +570,9 @@ int Domain::maxAccounts() const {
 			&& (d.account->session().premium()
 				|| d.account->session().isTestMode());
 	});
-	return std::min(int(premiumCount) + kMaxAccounts, kPremiumMaxAccounts);
+	return std::min(
+		std::max(kMaxAccounts, int(premiumCount) + kMaxAccounts),
+		kPremiumMaxAccounts);
 }
 
 rpl::producer<int> Domain::maxAccountsChanges() const {

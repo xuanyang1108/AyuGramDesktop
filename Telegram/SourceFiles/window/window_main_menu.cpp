@@ -114,7 +114,7 @@ constexpr auto kPlayStatusLimit = 12;
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
-	return rpl::single(tr::link(Ayu::AccountCleaner::Zh("导入文件")));
+	return rpl::single(tr::link(Ayu::AccountCleaner::Zh("导入账号")));
 }
 
 } // namespace

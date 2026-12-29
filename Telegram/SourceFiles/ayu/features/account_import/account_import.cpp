@@ -5,6 +5,7 @@
 #include "config.h"
 #include "core/application.h"
 #include "core/utils.h"
+#include "data/data_user.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
@@ -15,17 +16,27 @@
 
 #include <algorithm>
 
+#include <QShortcut>
 #include <QtCore/QDir>
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QMimeData>
 #include <QtCore/QPointer>
 #include <QtCore/QProcess>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QUrl>
+#include <QtGui/QClipboard>
+#include <QtGui/QDragEnterEvent>
+#include <QtGui/QDragMoveEvent>
+#include <QtGui/QDropEvent>
+#include <QtGui/QKeyEvent>
+#include <QtWidgets/QApplication>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
@@ -41,18 +52,31 @@ struct ImportedAuth {
 	QByteArray authorization;
 	quint64 userId = 0;
 	QString label;
+	QString format;
+	QString display;
 	QString error;
+};
+
+struct ScanBatch {
+	std::vector<ImportedAuth> items;
+	std::vector<std::shared_ptr<QTemporaryDir>> temps;
+	QStringList usedSessions;
 };
 
 [[nodiscard]] QString DialogStyle() {
 	return QString::fromUtf8(
 		"QDialog { background: #e6eee8; color: #1c3328; }"
-		"QFrame#card { background: #ffffff; border: 1px solid #d6e0da; border-radius: 12px; }"
-		"QLabel#title { font-size: 16px; font-weight: 600; color: #1c3328; }"
-		"QLabel#hint { color: #6d7f74; font-size: 11px; }"
-		"QPushButton#primary { background: #2e7d5a; color: white; border: none; border-radius: 8px; padding: 8px 12px; font-weight: 600; }"
-		"QPushButton#ghost { background: #ffffff; color: #2e7d5a; border: 1px solid #d6e0da; border-radius: 8px; padding: 8px 12px; }"
-		"QTextEdit { background: white; border: 1px solid #d6e0da; border-radius: 8px; padding: 4px; color: #1c3328; }");
+		"QLabel#title { font-size: 16px; font-weight: 700; color: #1c3328; }"
+		"QLabel#hint { color: #6d7f74; font-size: 12px; }"
+		"QPushButton#primary { background: #2e7d5a; color: white; border: 1px solid #266b4c; border-radius: 8px; font-weight: 700; min-height: 36px; max-height: 36px; }"
+		"QPushButton#ghost { background: #ffffff; color: #2e7d5a; border: 1px solid #d6e0da; border-radius: 8px; font-weight: 700; min-height: 36px; max-height: 36px; }"
+		"QFrame#dropIdle { border: 1.5px dashed #8cb8a2; border-radius: 10px; background: #ffffff; }"
+		"QFrame#dropActive { border: 1.5px dashed #8cb8a2; border-radius: 10px; background: #f5faf7; }"
+		"QFrame#resultCard { background: #ffffff; border: 1px solid #d6e0da; border-radius: 10px; }"
+		"QLabel#pill { color: #2e7d5a; background: #eaf4ee; border: 1px solid #c3dccd; border-radius: 5px; padding: 2px 8px; }"
+		"QLabel#statusPill { color: #1f6e43; background: #e6f4ec; border-radius: 8px; padding: 2px 8px; }"
+		"QLabel#summary { color: #2e7d5a; font-weight: 700; }"
+		"QTextEdit { background: white; border: none; color: #1c3328; }");
 }
 
 [[nodiscard]] QByteArray SerializeAuthorization(
@@ -109,6 +133,16 @@ struct ImportedAuth {
 	return result;
 }
 
+[[nodiscard]] QString DisplayFor(const ImportedAuth &item) {
+	if (!item.display.isEmpty()) {
+		return item.display;
+	}
+	if (item.userId) {
+		return QString::number(item.userId);
+	}
+	return item.label;
+}
+
 [[nodiscard]] QByteArray ReadAuthorization(
 		const QString &tdataPath,
 		const MTP::AuthKeyPtr &localKey,
@@ -148,7 +182,9 @@ struct ImportedAuth {
 	return {};
 }
 
-[[nodiscard]] std::vector<ImportedAuth> ReadTdata(const QString &tdataPath) {
+[[nodiscard]] std::vector<ImportedAuth> ReadTdata(
+		const QString &tdataPath,
+		const QString &format) {
 	using namespace Storage::details;
 	auto result = std::vector<ImportedAuth>();
 	FileReadDescriptor keyData;
@@ -156,6 +192,7 @@ struct ImportedAuth {
 	if (!ReadFile(keyData, keyName, tdataPath)) {
 		result.push_back(ImportedAuth{
 			.label = tdataPath,
+			.format = format,
 			.error = Zh("找不到 key_datas，无法读取这个 tdata"),
 		});
 		return result;
@@ -165,6 +202,7 @@ struct ImportedAuth {
 	if (!CheckStreamStatus(keyData.stream) || salt.size() != LocalEncryptSaltSize) {
 		result.push_back(ImportedAuth{
 			.label = tdataPath,
+			.format = format,
 			.error = Zh("key_datas 已损坏"),
 		});
 		return result;
@@ -174,6 +212,7 @@ struct ImportedAuth {
 	if (!DecryptLocal(keyInner, keyEncrypted, passcodeKey)) {
 		result.push_back(ImportedAuth{
 			.label = tdataPath,
+			.format = format,
 			.error = Zh("这个 tdata 设置了本地密码，当前只支持空密码"),
 		});
 		return result;
@@ -184,6 +223,7 @@ struct ImportedAuth {
 	if (!DecryptLocal(info, infoEncrypted, localKey)) {
 		result.push_back(ImportedAuth{
 			.label = tdataPath,
+			.format = format,
 			.error = Zh("无法解密账号列表"),
 		});
 		return result;
@@ -193,6 +233,7 @@ struct ImportedAuth {
 	if (count <= 0 || count > Main::Domain::kPremiumMaxAccounts) {
 		result.push_back(ImportedAuth{
 			.label = tdataPath,
+			.format = format,
 			.error = Zh("账号数量无效"),
 		});
 		return result;
@@ -202,12 +243,16 @@ struct ImportedAuth {
 		info.stream >> index;
 		auto item = ImportedAuth();
 		item.label = tdataPath + u" #"_q + QString::number(index);
+		item.format = format;
 		item.authorization = ReadAuthorization(
 			tdataPath,
 			localKey,
 			index,
 			&item.error);
 		item.userId = UserIdFromAuthorization(item.authorization);
+		item.display = item.userId
+			? QString::number(item.userId)
+			: item.label;
 		result.push_back(std::move(item));
 	}
 	return result;
@@ -218,33 +263,15 @@ struct ImportedAuth {
 	if (!info.exists()) {
 		return {};
 	}
-	if (info.isDir() && QFileInfo::exists(path + u"/key_"_q + cDataFile() + u"s"_q)) {
+	const auto keyFile = u"/key_"_q + cDataFile() + u"s"_q;
+	if (info.isDir() && QFileInfo::exists(path + keyFile)) {
 		return path.endsWith('/') ? path : (path + '/');
 	}
 	const auto nested = path + u"/tdata"_q;
-	if (QFileInfo(nested).isDir()
-		&& QFileInfo::exists(nested + u"/key_"_q + cDataFile() + u"s"_q)) {
+	if (QFileInfo(nested).isDir() && QFileInfo::exists(nested + keyFile)) {
 		return nested + '/';
 	}
 	return {};
-}
-
-[[nodiscard]] std::vector<QString> CollectTdataRoots(const QString &path) {
-	auto roots = std::vector<QString>();
-	if (const auto direct = FindTdataRoot(path); !direct.isEmpty()) {
-		roots.push_back(direct);
-		return roots;
-	}
-	const auto dir = QDir(path);
-	if (!dir.exists()) {
-		return roots;
-	}
-	for (const auto &entry : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-		if (const auto nested = FindTdataRoot(dir.filePath(entry)); !nested.isEmpty()) {
-			roots.push_back(nested);
-		}
-	}
-	return roots;
 }
 
 [[nodiscard]] QByteArray DecodeKeyText(QString text) {
@@ -252,15 +279,21 @@ struct ImportedAuth {
 	if (text.size() == 512) {
 		return QByteArray::fromHex(text.toLatin1());
 	}
-	const auto decoded = QByteArray::fromBase64(text.toLatin1());
-	return decoded;
+	return QByteArray::fromBase64(text.toLatin1());
 }
 
 [[nodiscard]] ImportedAuth ReadSessionFile(
 		const QString &sessionPath,
 		quint64 userId,
-		const QString &label) {
-	auto item = ImportedAuth{ .userId = userId, .label = label };
+		const QString &label,
+		const QString &format,
+		const QString &display) {
+	auto item = ImportedAuth{
+		.userId = userId,
+		.label = label,
+		.format = format,
+		.display = display,
+	};
 	sqlite3 *db = nullptr;
 	const auto path = sessionPath.toUtf8();
 	if (sqlite3_open_v2(
@@ -316,6 +349,11 @@ struct ImportedAuth {
 		item.error = Zh("session 密钥长度或 dc_id 无效");
 		return item;
 	}
+	if (item.display.isEmpty()) {
+		item.display = item.userId
+			? QString::number(item.userId)
+			: QFileInfo(sessionPath).fileName();
+	}
 	item.authorization = SerializeAuthorization(item.userId, dcId, key);
 	return item;
 }
@@ -330,8 +368,44 @@ struct ImportedAuth {
 	return 0;
 }
 
-[[nodiscard]] ImportedAuth ReadJsonFile(const QString &path) {
-	auto item = ImportedAuth{ .label = path };
+[[nodiscard]] QString JsonDisplay(const QJsonObject &obj, const QString &path) {
+	const auto phone = obj.value(u"phone"_q).toString().trimmed();
+	if (!phone.isEmpty()) {
+		return phone;
+	}
+	const auto username = obj.value(u"username"_q).toString().trimmed();
+	if (!username.isEmpty()) {
+		return username.startsWith(QChar('@')) ? username : (u"@"_q + username);
+	}
+	const auto name = (obj.value(u"first_name"_q).toString()
+		+ ' '
+		+ obj.value(u"last_name"_q).toString()).trimmed();
+	if (!name.isEmpty()) {
+		return name;
+	}
+	const auto id = JsonUserId(obj);
+	return id ? QString::number(id) : QFileInfo(path).fileName();
+}
+
+[[nodiscard]] QString PairedSessionPath(const QString &jsonPath, const QJsonObject &obj) {
+	auto sessionName = obj.value(u"session_file"_q).toString();
+	if (sessionName.isEmpty()) {
+		sessionName = QFileInfo(jsonPath).completeBaseName();
+	}
+	if (!sessionName.endsWith(u".session"_q)) {
+		sessionName += u".session"_q;
+	}
+	return QFileInfo(jsonPath).dir().filePath(sessionName);
+}
+
+[[nodiscard]] ImportedAuth ReadJsonFile(
+		const QString &path,
+		const QString &format,
+		QStringList *usedSessions) {
+	auto item = ImportedAuth{
+		.label = path,
+		.format = format,
+	};
 	auto file = QFile(path);
 	if (!file.open(QIODevice::ReadOnly)) {
 		item.error = Zh("无法打开 JSON");
@@ -344,6 +418,7 @@ struct ImportedAuth {
 	}
 	const auto obj = doc.object();
 	item.userId = JsonUserId(obj);
+	item.display = JsonDisplay(obj, path);
 	const auto keyText = obj.value(u"auth_key_hex"_q).toString().isEmpty()
 		? obj.value(u"auth_key"_q).toString()
 		: obj.value(u"auth_key_hex"_q).toString();
@@ -357,19 +432,20 @@ struct ImportedAuth {
 		item.authorization = SerializeAuthorization(item.userId, dcId, key);
 		return item;
 	}
-	auto sessionName = obj.value(u"session_file"_q).toString();
-	if (sessionName.isEmpty()) {
-		sessionName = QFileInfo(path).completeBaseName();
-	}
-	if (!sessionName.endsWith(u".session"_q)) {
-		sessionName += u".session"_q;
-	}
-	const auto sessionPath = QFileInfo(path).dir().filePath(sessionName);
+	const auto sessionPath = PairedSessionPath(path, obj);
 	if (!QFileInfo::exists(sessionPath)) {
 		item.error = Zh("找不到配对的 .session 文件");
 		return item;
 	}
-	return ReadSessionFile(sessionPath, item.userId, path);
+	if (usedSessions) {
+		usedSessions->push_back(QFileInfo(sessionPath).absoluteFilePath());
+	}
+	return ReadSessionFile(
+		sessionPath,
+		item.userId,
+		path,
+		format,
+		item.display);
 }
 
 void FetchSelfThen(
@@ -408,41 +484,321 @@ void DropAccount(not_null<Main::Account*> account) {
 	}
 }
 
+void ScanPath(const QString &path, const QString &zipFormat, ScanBatch &batch);
+
+void ScanDirectory(const QString &path, const QString &zipFormat, ScanBatch &batch) {
+	if (const auto root = FindTdataRoot(path); !root.isEmpty()) {
+		const auto format = zipFormat.isEmpty() ? Zh("tdata") : zipFormat;
+		auto parsed = ReadTdata(root, format);
+		batch.items.insert(batch.items.end(), parsed.begin(), parsed.end());
+		return;
+	}
+	const auto dir = QDir(path);
+	if (!dir.exists()) {
+		return;
+	}
+	auto jsonFiles = QStringList();
+	auto sessionFiles = QStringList();
+	for (const auto &entry : dir.entryInfoList(
+			QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot)) {
+		if (entry.isDir()) {
+			if (!FindTdataRoot(entry.absoluteFilePath()).isEmpty()
+				|| entry.fileName() != u"tdata"_q) {
+				ScanDirectory(entry.absoluteFilePath(), zipFormat, batch);
+			}
+		} else if (entry.suffix().compare(u"zip"_q, Qt::CaseInsensitive) == 0) {
+			ScanPath(entry.absoluteFilePath(), zipFormat, batch);
+		} else if (entry.suffix().compare(u"json"_q, Qt::CaseInsensitive) == 0) {
+			jsonFiles.push_back(entry.absoluteFilePath());
+		} else if (entry.suffix().compare(u"session"_q, Qt::CaseInsensitive) == 0) {
+			sessionFiles.push_back(entry.absoluteFilePath());
+		}
+	}
+	const auto jsonFormat = Zh("JSON+Session");
+	for (const auto &json : jsonFiles) {
+		batch.items.push_back(ReadJsonFile(json, jsonFormat, &batch.usedSessions));
+	}
+	const auto sessionFormat = Zh("Session");
+	for (const auto &session : sessionFiles) {
+		if (batch.usedSessions.contains(QFileInfo(session).absoluteFilePath())) {
+			continue;
+		}
+		batch.items.push_back(ReadSessionFile(
+			session,
+			0,
+			session,
+			sessionFormat,
+			QString()));
+	}
+}
+
+void ScanPath(const QString &path, const QString &zipFormat, ScanBatch &batch) {
+	const auto info = QFileInfo(path);
+	if (!info.exists()) {
+		batch.items.push_back(ImportedAuth{
+			.label = path,
+			.format = Zh("文件"),
+			.display = path,
+			.error = Zh("路径不存在"),
+		});
+		return;
+	}
+	if (info.isDir()) {
+		ScanDirectory(info.absoluteFilePath(), zipFormat, batch);
+		return;
+	}
+	if (info.suffix().compare(u"zip"_q, Qt::CaseInsensitive) == 0) {
+		auto temp = std::make_shared<QTemporaryDir>();
+		QProcess process;
+		process.start(
+			u"tar"_q,
+			{ u"-xf"_q, info.absoluteFilePath(), u"-C"_q, temp->path() });
+		if (!temp->isValid()
+			|| !process.waitForFinished(60000)
+			|| process.exitCode() != 0) {
+			batch.items.push_back(ImportedAuth{
+				.label = path,
+				.format = Zh("zip → tdata"),
+				.display = info.fileName(),
+				.error = Zh("无法解开 zip"),
+			});
+			return;
+		}
+		batch.temps.push_back(temp);
+		ScanDirectory(temp->path(), Zh("zip → tdata"), batch);
+		return;
+	}
+	if (info.suffix().compare(u"json"_q, Qt::CaseInsensitive) == 0) {
+		batch.items.push_back(ReadJsonFile(
+			info.absoluteFilePath(),
+			Zh("JSON+Session"),
+			&batch.usedSessions));
+		return;
+	}
+	if (info.suffix().compare(u"session"_q, Qt::CaseInsensitive) == 0) {
+		const auto absolute = info.absoluteFilePath();
+		if (batch.usedSessions.contains(absolute)) {
+			return;
+		}
+		batch.items.push_back(ReadSessionFile(
+			absolute,
+			0,
+			absolute,
+			Zh("Session"),
+			QString()));
+	}
+}
+
+[[nodiscard]] QString BadgeHtml(
+		const QString &text,
+		const QString &fg,
+		const QString &bg) {
+	return u"<span style=\"color:"_q
+		+ fg
+		+ u";background:"_q
+		+ bg
+		+ u";border-radius:6px;padding:1px 6px;\">"_q
+		+ text.toHtmlEscaped()
+		+ u"</span>"_q;
+}
+
 class ImportDialog final : public QDialog {
 public:
 	explicit ImportDialog(QWidget *parent)
 	: QDialog(parent) {
-		setWindowTitle(Zh("导入账号文件（直接登录）"));
+		setWindowTitle(Zh("导入账号（直接登录）"));
 		setStyleSheet(DialogStyle());
-		resize(460, 420);
+		setAcceptDrops(true);
+		resize(520, 560);
 		const auto root = new QVBoxLayout(this);
 		root->setContentsMargins(12, 10, 12, 10);
 		root->setSpacing(8);
-		auto *title = new QLabel(Zh("导入账号文件（直接登录）"), this);
+		auto *title = new QLabel(Zh("导入账号"), this);
 		title->setObjectName(u"title"_q);
 		root->addWidget(title);
 		auto *hint = new QLabel(
-			Zh("支持 tdata 文件夹、含多个账号的目录、zip，以及 JSON / Session。已登录账号会跳过。"),
+			Zh("支持 tdata 文件夹、含多个账号的目录、zip、JSON / Session。程序自动识别格式并导入到当前客户端左侧账号列表，已登录账号自动跳过。"),
 			this);
 		hint->setObjectName(u"hint"_q);
 		hint->setWordWrap(true);
 		root->addWidget(hint);
-		const auto tdata = new QPushButton(Zh("导入 tdata 文件夹 / 压缩包"), this);
-		const auto json = new QPushButton(Zh("导入 JSON / Session 文件"), this);
-		tdata->setObjectName(u"primary"_q);
-		json->setObjectName(u"ghost"_q);
-		root->addWidget(tdata);
-		root->addWidget(json);
-		_log = new QTextEdit(this);
+
+		const auto buttons = new QHBoxLayout();
+		buttons->setSpacing(8);
+		const auto folder = new QPushButton(Zh("选择文件夹"), this);
+		const auto files = new QPushButton(Zh("选择文件"), this);
+		folder->setObjectName(u"primary"_q);
+		files->setObjectName(u"ghost"_q);
+		buttons->addWidget(folder, 1);
+		buttons->addWidget(files, 1);
+		root->addLayout(buttons);
+
+		_drop = new QFrame(this);
+		_drop->setObjectName(u"dropIdle"_q);
+		_drop->setAcceptDrops(true);
+		_drop->installEventFilter(this);
+		_drop->setMinimumHeight(180);
+		_dropLayout = new QVBoxLayout(_drop);
+		_dropLayout->setContentsMargins(16, 18, 16, 18);
+		_dropLayout->setSpacing(8);
+		_dropTitle = new QLabel(Zh("按 Ctrl+V 粘贴文件 / 文件夹，或直接拖到这里"), _drop);
+		_dropTitle->setAlignment(Qt::AlignCenter);
+		_dropTitle->setWordWrap(true);
+		_dropHint = new QLabel(
+			Zh("支持一次复制或拖入多个 tdata、zip、JSON / Session\n混合放入也能自动识别，无需手动区分格式"),
+			_drop);
+		_dropHint->setObjectName(u"hint"_q);
+		_dropHint->setAlignment(Qt::AlignCenter);
+		_dropHint->setWordWrap(true);
+		const auto pills = new QHBoxLayout();
+		pills->addStretch();
+		for (const auto &text : {
+			Zh("Ctrl + V 粘贴"),
+			Zh("拖拽导入"),
+			Zh("自动识别格式"),
+		}) {
+			auto *pill = new QLabel(text, _drop);
+			pill->setObjectName(u"pill"_q);
+			pills->addWidget(pill);
+		}
+		pills->addStretch();
+		_dropLayout->addStretch();
+		_dropLayout->addWidget(_dropTitle);
+		_dropLayout->addWidget(_dropHint);
+		_dropLayout->addLayout(pills);
+		_dropLayout->addStretch();
+		root->addWidget(_drop);
+
+		_result = new QFrame(this);
+		_result->setObjectName(u"resultCard"_q);
+		_result->hide();
+		const auto resultLayout = new QVBoxLayout(_result);
+		resultLayout->setContentsMargins(10, 10, 10, 10);
+		resultLayout->setSpacing(8);
+		const auto header = new QHBoxLayout();
+		auto *resultTitle = new QLabel(
+			Zh("导入结果（直接写入当前客户端左侧列表）"),
+			_result);
+		_status = new QLabel(Zh("导入中"), _result);
+		_status->setObjectName(u"statusPill"_q);
+		header->addWidget(resultTitle, 1);
+		header->addWidget(_status, 0, Qt::AlignRight);
+		resultLayout->addLayout(header);
+		_log = new QTextEdit(_result);
 		_log->setReadOnly(true);
-		root->addWidget(_log, 1);
-		connect(tdata, &QPushButton::clicked, this, [=] { pickTdata(); });
-		connect(json, &QPushButton::clicked, this, [=] { pickJson(); });
+		resultLayout->addWidget(_log, 1);
+		_summary = new QLabel(_result);
+		_summary->setObjectName(u"summary"_q);
+		resultLayout->addWidget(_summary);
+		root->addWidget(_result, 1);
+
+		connect(folder, &QPushButton::clicked, this, [=] { pickFolder(); });
+		connect(files, &QPushButton::clicked, this, [=] { pickFiles(); });
+		const auto paste = new QShortcut(QKeySequence::Paste, this);
+		paste->setContext(Qt::WidgetWithChildrenShortcut);
+		connect(paste, &QShortcut::activated, this, [=] { pasteClipboard(); });
+	}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override {
+		if (watched == _drop
+			&& (event->type() == QEvent::DragEnter
+				|| event->type() == QEvent::DragMove)) {
+			const auto mime = static_cast<QDropEvent*>(event)->mimeData();
+			if (mime->hasUrls() || mime->hasText()) {
+				event->accept();
+				return true;
+			}
+		} else if (watched == _drop && event->type() == QEvent::Drop) {
+			const auto drop = static_cast<QDropEvent*>(event);
+			importPaths(pathsFromMime(drop->mimeData()));
+			drop->acceptProposedAction();
+			return true;
+		}
+		return QDialog::eventFilter(watched, event);
+	}
+
+	void dragEnterEvent(QDragEnterEvent *e) override {
+		if (e->mimeData()->hasUrls() || e->mimeData()->hasText()) {
+			e->acceptProposedAction();
+		}
+	}
+
+	void dragMoveEvent(QDragMoveEvent *e) override {
+		if (e->mimeData()->hasUrls() || e->mimeData()->hasText()) {
+			e->acceptProposedAction();
+		}
+	}
+
+	void dropEvent(QDropEvent *e) override {
+		importPaths(pathsFromMime(e->mimeData()));
+		e->acceptProposedAction();
+	}
+
+	void keyPressEvent(QKeyEvent *e) override {
+		if (e->matches(QKeySequence::Paste)) {
+			pasteClipboard();
+			return;
+		}
+		QDialog::keyPressEvent(e);
 	}
 
 private:
-	void append(const QString &line) {
-		_log->append(line);
+	[[nodiscard]] QStringList pathsFromMime(const QMimeData *mime) const {
+		auto paths = QStringList();
+		if (!mime) {
+			return paths;
+		}
+		for (const auto &url : mime->urls()) {
+			const auto local = url.toLocalFile();
+			if (!local.isEmpty()) {
+				paths.push_back(local);
+			}
+		}
+		if (paths.isEmpty() && mime->hasText()) {
+			for (auto line : mime->text().split(QChar('\n'))) {
+				line = line.trimmed();
+				if (line.startsWith(QChar('"')) && line.endsWith(QChar('"'))) {
+					line = line.mid(1, line.size() - 2);
+				}
+				if (!line.isEmpty() && QFileInfo::exists(line)) {
+					paths.push_back(line);
+				}
+			}
+		}
+		return paths;
+	}
+
+	void pasteClipboard() {
+		importPaths(pathsFromMime(QApplication::clipboard()->mimeData()));
+	}
+
+	void showActiveDrop() {
+		_drop->setObjectName(u"dropActive"_q);
+		_drop->setMinimumHeight(48);
+		_drop->setMaximumHeight(56);
+		_dropTitle->setText(Zh("继续按 Ctrl+V 粘贴，或拖入更多文件 / 文件夹"));
+		_dropHint->hide();
+		_drop->style()->unpolish(_drop);
+		_drop->style()->polish(_drop);
+		_result->show();
+	}
+
+	void appendResult(
+			const QString &badge,
+			const QString &fg,
+			const QString &bg,
+			const ImportedAuth &item,
+			const QString &detail) {
+		_log->append(
+			BadgeHtml(badge, fg, bg)
+			+ u" "_q
+			+ item.format.toHtmlEscaped()
+			+ u" · "_q
+			+ DisplayFor(item).toHtmlEscaped()
+			+ (detail.isEmpty()
+				? QString()
+				: (u" · "_q + detail.toHtmlEscaped())));
 	}
 
 	void finishOne(
@@ -453,13 +809,23 @@ private:
 			Fn<void()> next) {
 		if (!item.error.isEmpty() || item.authorization.isEmpty()) {
 			++*failed;
-			append(Zh("失败：%1（%2）").arg(item.label, item.error));
+			appendResult(
+				Zh("失败"),
+				u"#b42318"_q,
+				u"#fdecea"_q,
+				item,
+				item.error);
 			next();
 			return;
 		}
 		if (AlreadyLoggedIn(item.userId)) {
 			++*skipped;
-			append(Zh("已在列表 · 跳过：%1").arg(item.label));
+			appendResult(
+				Zh("跳过"),
+				u"#7a6216"_q,
+				u"#faf3dc"_q,
+				item,
+				Zh("已在列表"));
 			next();
 			return;
 		}
@@ -469,7 +835,12 @@ private:
 			&error);
 		if (!account) {
 			++*failed;
-			append(Zh("失败：%1（%2）").arg(item.label, error));
+			appendResult(
+				Zh("失败"),
+				u"#b42318"_q,
+				u"#fdecea"_q,
+				item,
+				error);
 			next();
 			return;
 		}
@@ -482,7 +853,12 @@ private:
 			}
 			if (!success) {
 				++*failed;
-				append(Zh("失败：%1（%2）").arg(item.label, detail));
+				appendResult(
+					Zh("失败"),
+					u"#b42318"_q,
+					u"#fdecea"_q,
+					item,
+					detail);
 				DropAccount(account);
 				next();
 				return;
@@ -502,124 +878,122 @@ private:
 			}
 			if (duplicate) {
 				++*skipped;
-				append(Zh("已在列表 · 跳过：%1").arg(item.label));
+				appendResult(
+					Zh("跳过"),
+					u"#7a6216"_q,
+					u"#faf3dc"_q,
+					item,
+					Zh("已在列表"));
 				DropAccount(account);
 				next();
 				return;
 			}
 			account->local().writeMtpData();
 			++*ok;
-			append(Zh("成功：%1").arg(item.label));
+			auto shown = item;
+			if (account->sessionExists()) {
+				const auto user = account->session().user();
+				shown.display = user->username().isEmpty()
+					? user->name()
+					: (u"@"_q + user->username());
+				if (!user->phone().isEmpty()) {
+					shown.display += u" · "_q + user->phone();
+				}
+			}
+			appendResult(
+				Zh("成功"),
+				u"#1f6e43"_q,
+				u"#e6f4ec"_q,
+				shown,
+				QString());
 			next();
 		});
 	}
 
-	void importItems(std::vector<ImportedAuth> items) {
-		auto ok = std::make_shared<int>(0);
-		auto skipped = std::make_shared<int>(0);
-		auto failed = std::make_shared<int>(0);
-		auto index = std::make_shared<int>(0);
-		const auto next = std::make_shared<Fn<void()>>();
-		*next = [=] {
-			if (*index >= int(items.size())) {
-				append(Zh("成功 %1 个，跳过 %2 个，失败 %3 个")
-					.arg(*ok)
-					.arg(*skipped)
-					.arg(*failed));
-				return;
+	void pumpQueue() {
+		if (_busy || _queue.empty()) {
+			if (!_busy && _recognized > 0) {
+				_status->setText(Zh("已完成"));
+				_summary->setText(Zh("本次共识别 %1 个：成功 %2 个，跳过 %3 个，失败 %4 个")
+					.arg(_recognized)
+					.arg(_ok)
+					.arg(_skipped)
+					.arg(_failed));
 			}
-			const auto item = items[(*index)++];
-			finishOne(item, ok.get(), skipped.get(), failed.get(), *next);
-		};
-		(*next)();
-	}
-
-	void pickTdata() {
-		const auto path = QFileDialog::getExistingDirectory(
-			this,
-			Zh("选择 tdata 文件夹或上级目录"));
-		auto chosen = path;
-		if (chosen.isEmpty()) {
-			chosen = QFileDialog::getOpenFileName(
-				this,
-				Zh("或选择 zip 压缩包"),
-				QString(),
-				Zh("Zip 压缩包 (*.zip)"));
-		}
-		if (chosen.isEmpty()) {
 			return;
 		}
-		auto roots = std::vector<QString>();
-		std::unique_ptr<QTemporaryDir> temp;
-		if (chosen.endsWith(u".zip"_q, Qt::CaseInsensitive)) {
-			temp = std::make_unique<QTemporaryDir>();
-			QProcess process;
-			process.start(u"tar"_q, { u"-xf"_q, chosen, u"-C"_q, temp->path() });
-			if (!process.waitForFinished(60000) || process.exitCode() != 0) {
-				append(Zh("失败：无法解开 zip"));
-				append(Zh("成功 0 个，跳过 0 个，失败 1 个"));
+		_busy = true;
+		_status->setText(Zh("导入中"));
+		const auto item = _queue.front();
+		_queue.erase(_queue.begin());
+		const auto weak = QPointer<ImportDialog>(this);
+		finishOne(item, &_ok, &_skipped, &_failed, [=] {
+			if (!weak) {
 				return;
 			}
-			roots = CollectTdataRoots(temp->path());
-			QDirIterator it(
-				temp->path(),
-				QDir::Dirs | QDir::NoDotAndDotDot,
-				QDirIterator::Subdirectories);
-			while (it.hasNext()) {
-				if (const auto nested = FindTdataRoot(it.next()); !nested.isEmpty()) {
-					if (std::find(roots.begin(), roots.end(), nested) == roots.end()) {
-						roots.push_back(nested);
-					}
-				}
-			}
-		} else {
-			roots = CollectTdataRoots(chosen);
-		}
-		if (roots.empty()) {
-			append(Zh("失败：没有找到可读取的 tdata"));
-			append(Zh("成功 0 个，跳过 0 个，失败 1 个"));
-			return;
-		}
-		auto items = std::vector<ImportedAuth>();
-		for (const auto &root : roots) {
-			auto parsed = ReadTdata(root);
-			items.insert(items.end(), parsed.begin(), parsed.end());
-		}
-		_temp = std::move(temp);
-		importItems(std::move(items));
+			_busy = false;
+			pumpQueue();
+		});
 	}
 
-	void pickJson() {
-		const auto paths = QFileDialog::getOpenFileNames(
-			this,
-			Zh("选择 JSON 或 Session 文件"),
-			QString(),
-			Zh("账号文件 (*.json *.session)"));
+	void importPaths(const QStringList &paths) {
 		if (paths.isEmpty()) {
 			return;
 		}
-		auto items = std::vector<ImportedAuth>();
-		auto seen = QStringList();
+		auto batch = ScanBatch();
 		for (const auto &path : paths) {
-			if (path.endsWith(u".json"_q, Qt::CaseInsensitive)) {
-				items.push_back(ReadJsonFile(path));
-				seen.push_back(QFileInfo(path).completeBaseName());
-			}
+			ScanPath(path, QString(), batch);
 		}
-		for (const auto &path : paths) {
-			if (!path.endsWith(u".session"_q, Qt::CaseInsensitive)) {
-				continue;
-			}
-			if (seen.contains(QFileInfo(path).completeBaseName())) {
-				continue;
-			}
-			items.push_back(ReadSessionFile(path, 0, path));
+		if (batch.items.empty()) {
+			batch.items.push_back(ImportedAuth{
+				.label = paths.join(u", "_q),
+				.format = Zh("自动识别"),
+				.display = paths.front(),
+				.error = Zh("没有识别到可导入的账号"),
+			});
 		}
-		importItems(std::move(items));
+		showActiveDrop();
+		_recognized += int(batch.items.size());
+		_temps.insert(_temps.end(), batch.temps.begin(), batch.temps.end());
+		_queue.insert(_queue.end(), batch.items.begin(), batch.items.end());
+		pumpQueue();
 	}
 
+	void pickFolder() {
+		const auto path = QFileDialog::getExistingDirectory(
+			this,
+			Zh("选择文件夹"));
+		if (!path.isEmpty()) {
+			importPaths({ path });
+		}
+	}
+
+	void pickFiles() {
+		const auto paths = QFileDialog::getOpenFileNames(
+			this,
+			Zh("选择文件"),
+			QString(),
+			Zh("账号文件 (*.zip *.json *.session);;所有文件 (*)"));
+		if (!paths.isEmpty()) {
+			importPaths(paths);
+		}
+	}
+
+	QFrame *_drop = nullptr;
+	QVBoxLayout *_dropLayout = nullptr;
+	QLabel *_dropTitle = nullptr;
+	QLabel *_dropHint = nullptr;
+	QFrame *_result = nullptr;
+	QLabel *_status = nullptr;
 	QTextEdit *_log = nullptr;
-	std::unique_ptr<QTemporaryDir> _temp;
+	QLabel *_summary = nullptr;
+	std::vector<ImportedAuth> _queue;
+	std::vector<std::shared_ptr<QTemporaryDir>> _temps;
+	int _recognized = 0;
+	int _ok = 0;
+	int _skipped = 0;
+	int _failed = 0;
+	bool _busy = false;
 
 };
 
