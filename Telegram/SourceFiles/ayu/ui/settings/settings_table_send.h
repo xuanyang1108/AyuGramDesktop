@@ -50,6 +50,7 @@ void FillTableSendLive(
 	not_null<Ui::VerticalLayout*> layout,
 	not_null<Window::Controller*> window,
 	const QString &taskId,
+	Fn<void(QString)> openLive,
 	Fn<void()> refresh);
 
 } // namespace Settings

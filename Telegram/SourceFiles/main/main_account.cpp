@@ -551,6 +551,14 @@ void Account::forcedLogOut() {
 	}
 }
 
+void Account::removeLocal() {
+	if (_loggingOut) {
+		return;
+	}
+	_loggingOut = true;
+	loggedOut();
+}
+
 void Account::loggedOut() {
 	_loggingOut = false;
 	Media::Player::mixer()->stopAndClear();

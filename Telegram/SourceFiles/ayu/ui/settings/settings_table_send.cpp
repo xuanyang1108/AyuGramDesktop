@@ -511,6 +511,42 @@ private:
 	QString _text;
 };
 
+class WrapLine final : public Ui::RpWidget {
+public:
+	WrapLine(QWidget *parent, const QString &text)
+	: RpWidget(parent)
+	, _text(text) {
+		resize(1, 20);
+	}
+
+	void setText(const QString &text) {
+		_text = text;
+		if (width() > 0) {
+			resize(width(), resizeGetHeight(width()));
+		}
+		update();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto bounds = QFontMetrics(st::normalFont).boundingRect(
+			QRect(0, 0, std::max(newWidth, 1), 4000),
+			Qt::TextWordWrap,
+			_text);
+		return std::max(bounds.height() + 4, 20);
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setFont(st::normalFont);
+		p.setPen(QColor(107, 114, 128));
+		p.drawText(rect(), Qt::TextWordWrap, _text);
+	}
+
+private:
+	QString _text;
+};
+
 class GroupRow final : public Ui::RpWidget {
 public:
 	GroupRow(QWidget *parent, const QString &title, int index)
@@ -819,175 +855,186 @@ private:
 	SoftPillButton *_stop = nullptr;
 };
 
-class SentenceHead final : public Ui::RpWidget {
-public:
-	SentenceHead(
-		QWidget *parent,
-		const QString &seq,
-		const QString &name,
-		const QString &role,
-		const QString &status,
-		QColor statusColor,
-		int index)
-	: RpWidget(parent)
-	, _seq(seq)
-	, _name(name)
-	, _role(role)
-	, _status(status)
-	, _statusColor(statusColor)
-	, _index(index) {
-		resize(1, 24);
+[[nodiscard]] QString GroupedNumber(int value) {
+	auto text = QString::number(value);
+	for (auto i = text.size() - 3; i > 0; i -= 3) {
+		text.insert(i, QLatin1Char(','));
 	}
+	return text;
+}
 
-	void setStatus(const QString &status, QColor color) {
-		_status = status;
-		_statusColor = color;
-		update();
+class StatTile final : public Ui::RpWidget {
+public:
+	StatTile(QWidget *parent, const QString &label, const QString &value, QColor color)
+	: RpWidget(parent)
+	, _label(label)
+	, _value(value)
+	, _color(color) {
+		resize(1, 64);
 	}
 
 protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = Painter(this);
 		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(QPen(QColor(229, 231, 235), 1));
+		p.setBrush(QColor(255, 255, 255));
+		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+		p.setPen(QColor(107, 114, 128));
 		p.setFont(st::normalFont);
-		p.setPen(_statusColor);
-		const auto statusWidth = st::normalFont->width(_status);
-		p.drawText(width() - statusWidth, 17, _status);
-		p.setPen(QColor(17, 24, 39));
+		p.drawText(QRect(8, 8, width() - 16, 18), Qt::AlignLeft | Qt::AlignVCenter, _label);
+		p.setPen(_color);
 		p.setFont(st::semiboldFont);
-		p.drawText(0, 17, _seq);
-		auto left = st::semiboldFont->width(_seq) + 6;
+		p.drawText(QRect(8, 28, width() - 16, 28), Qt::AlignLeft | Qt::AlignVCenter, _value);
+	}
+
+private:
+	QString _label;
+	QString _value;
+	QColor _color;
+};
+
+class StatGrid final : public Ui::RpWidget {
+public:
+	StatGrid(QWidget *parent, int total, int sent, int skipped, int left)
+	: RpWidget(parent) {
+		resize(1, 64);
+		_tiles[0] = Ui::CreateChild<StatTile>(this, QString::fromUtf8("总句数"), GroupedNumber(total), QColor(17, 24, 39));
+		_tiles[1] = Ui::CreateChild<StatTile>(this, QString::fromUtf8("已成功"), GroupedNumber(sent), QColor(22, 163, 74));
+		_tiles[2] = Ui::CreateChild<StatTile>(this, QString::fromUtf8("已跳过"), GroupedNumber(skipped), QColor(234, 88, 12));
+		_tiles[3] = Ui::CreateChild<StatTile>(this, QString::fromUtf8("剩余待发"), GroupedNumber(left), QColor(37, 99, 235));
+		for (auto *tile : _tiles) {
+			tile->show();
+		}
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto gap = 8;
+		const auto tile = std::max((newWidth - gap * 3) / 4, 40);
+		for (auto i = 0; i < 4; ++i) {
+			_tiles[i]->setGeometry(i * (tile + gap), 0, tile, 64);
+		}
+		return 64;
+	}
+
+private:
+	StatTile *_tiles[4] = { nullptr, nullptr, nullptr, nullptr };
+};
+
+class MiniBar final : public Ui::RpWidget {
+public:
+	MiniBar(QWidget *parent, int value, int total)
+	: RpWidget(parent)
+	, _value(value)
+	, _total(std::max(total, 0)) {
+		resize(64, 8);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
-		p.setBrush(AvatarColor(_index));
-		p.drawEllipse(QRect(left, 3, 18, 18));
-		p.setPen(QColor(255, 255, 255));
-		p.drawText(QRect(left, 3, 18, 18), Qt::AlignCenter, FirstChar(_name));
-		left += 24;
-		p.setPen(QColor(17, 24, 39));
-		p.drawText(left, 17, Elide(_name, st::semiboldFont, width() - statusWidth - left - 70));
-		left += st::semiboldFont->width(_name) + 6;
-		if (!_role.isEmpty()) {
-			const auto badge = st::normalFont->width(_role) + 10;
-			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(243, 244, 246));
-			p.drawRoundedRect(QRect(left, 3, badge, 18), 8, 8);
-			p.setPen(QColor(75, 85, 99));
-			p.setFont(st::normalFont);
-			p.drawText(QRect(left, 3, badge, 18), Qt::AlignCenter, _role);
+		p.setBrush(QColor(229, 231, 235));
+		p.drawRoundedRect(rect(), 4, 4);
+		if (_total > 0 && _value > 0) {
+			const auto width = std::max(4, this->width() * std::min(_value, _total) / _total);
+			p.setBrush(QColor(22, 163, 74));
+			p.drawRoundedRect(QRect(0, 0, width, height()), 4, 4);
 		}
 	}
 
 private:
-	QString _seq;
-	QString _name;
-	QString _role;
-	QString _status;
-	QColor _statusColor;
-	int _index = 0;
+	int _value = 0;
+	int _total = 0;
 };
 
-class ReplyBadge final : public Ui::RpWidget {
+class AccountStatRow final : public Ui::RpWidget {
 public:
-	ReplyBadge(QWidget *parent, const QString &text)
+	AccountStatRow(
+		QWidget *parent,
+		const QString &name,
+		const QString &role,
+		int sent,
+		int skipped,
+		int sentTotal,
+		const QString &status,
+		QColor statusColor)
 	: RpWidget(parent)
-	, _text(text) {
-		resize(st::normalFont->width(text) + 12, 20);
+	, _name(name)
+	, _role(role)
+	, _sent(sent)
+	, _skipped(skipped)
+	, _status(status)
+	, _statusColor(statusColor)
+	, _bar(Ui::CreateChild<MiniBar>(this, sent, sentTotal)) {
+		resize(1, 28);
+		_bar->show();
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		_bar->setGeometry(std::max(newWidth - 150, 180), 10, 64, 8);
+		return 28;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setFont(st::semiboldFont);
+		p.setPen(QColor(17, 24, 39));
+		const auto title = _role.isEmpty()
+			? _name
+			: (_name + QString::fromUtf8(" (") + _role + QString::fromUtf8(")"));
+		p.drawText(0, 19, Elide(title, st::semiboldFont, std::max(width() - 230, 40)));
+		p.setPen(QColor(22, 163, 74));
+		p.drawText(std::max(width() - 220, 120), 19, QString::number(_sent));
+		p.setPen(_skipped ? QColor(234, 88, 12) : QColor(107, 114, 128));
+		p.drawText(std::max(width() - 180, 150), 19, QString::number(_skipped));
+		p.setPen(_statusColor);
+		p.setFont(st::normalFont);
+		p.drawText(width() - st::normalFont->width(_status), 19, _status);
+	}
+
+private:
+	QString _name;
+	QString _role;
+	int _sent = 0;
+	int _skipped = 0;
+	QString _status;
+	QColor _statusColor;
+	MiniBar *_bar = nullptr;
+};
+
+class TaskPill final : public Ui::AbstractButton {
+public:
+	TaskPill(QWidget *parent, const QString &text, bool current, bool running)
+	: AbstractButton(parent)
+	, _text(text)
+	, _current(current)
+	, _running(running) {
+		resize(st::normalFont->width(text) + 22, 26);
 	}
 
 protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = Painter(this);
 		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(QPen(_current ? QColor(22, 163, 74) : QColor(209, 213, 219), 1));
+		p.setBrush(_current ? QColor(22, 163, 74) : QColor(255, 255, 255));
+		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 13, 13);
 		p.setPen(Qt::NoPen);
-		p.setBrush(QColor(219, 234, 254));
-		p.drawRoundedRect(rect(), 8, 8);
-		p.setPen(QColor(29, 78, 216));
+		p.setBrush(_current ? QColor(255, 255, 255) : (_running ? QColor(22, 163, 74) : QColor(156, 163, 175)));
+		p.drawEllipse(QRect(8, 9, 8, 8));
+		p.setPen(_current ? QColor(255, 255, 255) : QColor(55, 65, 81));
 		p.setFont(st::normalFont);
-		p.drawText(rect(), Qt::AlignCenter, _text);
+		p.drawText(QRect(20, 0, width() - 24, height()), Qt::AlignVCenter | Qt::AlignLeft, _text);
 	}
 
 private:
 	QString _text;
-};
-
-struct LivePageState {
-	bool followCursor = true;
-	int pageStart = 0;
-};
-
-[[nodiscard]] std::map<QString, LivePageState> &LivePages() {
-	static auto pages = std::map<QString, LivePageState>();
-	return pages;
-}
-
-class PagerBar final : public Ui::RpWidget {
-public:
-	PagerBar(QWidget *parent, const QString &text)
-	: RpWidget(parent)
-	, _text(text)
-	, _prev(Ui::CreateChild<SoftPillButton>(this, QString::fromUtf8("上一页"), PillTone::Gray))
-	, _back(Ui::CreateChild<SoftPillButton>(this, QString::fromUtf8("回到当前句"), PillTone::Blue))
-	, _next(Ui::CreateChild<SoftPillButton>(this, QString::fromUtf8("下一页"), PillTone::Gray)) {
-		resize(1, 32);
-		_prev->show();
-		_back->show();
-		_next->show();
-	}
-
-	void onPrev(Fn<void()> callback) { _prev->setClickedCallback(std::move(callback)); }
-	void onBack(Fn<void()> callback) { _back->setClickedCallback(std::move(callback)); }
-	void onNext(Fn<void()> callback) { _next->setClickedCallback(std::move(callback)); }
-
-protected:
-	int resizeGetHeight(int newWidth) override {
-		_next->moveToRight(0, 3, newWidth);
-		_back->moveToRight(_next->width() + 6, 3, newWidth);
-		_prev->moveToRight(_next->width() + _back->width() + 12, 3, newWidth);
-		return 32;
-	}
-
-	void paintEvent(QPaintEvent *) override {
-		auto p = Painter(this);
-		p.setFont(st::normalFont);
-		p.setPen(QColor(107, 114, 128));
-		const auto limit = width() - _prev->width() - _back->width() - _next->width() - 24;
-		p.drawText(0, 21, Elide(_text, st::normalFont, std::max(limit, 8)));
-	}
-
-private:
-	QString _text;
-	SoftPillButton *_prev = nullptr;
-	SoftPillButton *_back = nullptr;
-	SoftPillButton *_next = nullptr;
-
-};
-
-class BodyText final : public Ui::RpWidget {
-public:
-	BodyText(QWidget *parent, const QString &text)
-	: RpWidget(parent)
-	, _text(text) {
-		resize(1, 22);
-	}
-
-protected:
-	int resizeGetHeight(int newWidth) override {
-		const auto bounds = QFontMetrics(st::normalFont).boundingRect(
-			QRect(0, 0, std::max(newWidth, 1), 400),
-			Qt::TextWordWrap,
-			_text);
-		return std::max(bounds.height() + 4, 22);
-	}
-
-	void paintEvent(QPaintEvent *) override {
-		auto p = Painter(this);
-		p.setPen(QColor(17, 24, 39));
-		p.setFont(st::normalFont);
-		p.drawText(rect(), Qt::TextWordWrap, _text);
-	}
-
-private:
-	QString _text;
+	bool _current = false;
+	bool _running = false;
 };
 
 } // namespace
@@ -1132,7 +1179,7 @@ void FillTableSendList(
 	struct CountdownLine {
 		QString id;
 		QString base;
-		GrayLine *line = nullptr;
+		WrapLine *line = nullptr;
 	};
 	auto countdownLines = std::make_shared<std::vector<CountdownLine>>();
 	for (const auto &task : engine.tasks()) {
@@ -1156,7 +1203,8 @@ void FillTableSendList(
 			}
 		}
 		inner->add(object_ptr<GrayLine>(inner, groups), style::margins(0, 4, 0, 0));
-		auto people = QString::fromUtf8("参与小号：");
+		auto people = QString();
+		auto assignedPreview = 0;
 		const auto missing = TableSend::MissingRoles(task);
 		{
 			auto first = true;
@@ -1180,6 +1228,7 @@ void FillTableSendList(
 					+ mapped->second
 					+ QString::fromUtf8(")");
 			}
+			assignedPreview = assigned;
 			if (!assigned) {
 				people += QString::fromUtf8("还没分配");
 			} else if (missing > 0) {
@@ -1191,6 +1240,10 @@ void FillTableSendList(
 					+ QString::fromUtf8(" 秒后");
 			}
 		}
+		people = QString::fromUtf8("参与小号（共 ")
+			+ QString::number(assignedPreview)
+			+ QString::fromUtf8(" 个）：")
+			+ people;
 		auto peopleBase = people;
 		if (task.status == TableSend::TaskStatus::Running) {
 			const auto suffix = QString::fromUtf8(" · 下句 ")
@@ -1201,7 +1254,7 @@ void FillTableSendList(
 			}
 		}
 		const auto peopleLine = inner->add(
-			object_ptr<GrayLine>(inner, people),
+			object_ptr<WrapLine>(inner, people),
 			style::margins(0, 2, 0, 6));
 		if (task.status == TableSend::TaskStatus::Running) {
 			countdownLines->push_back({ task.id, peopleBase, peopleLine });
@@ -1234,11 +1287,12 @@ void FillTableSendList(
 				openLive(id);
 			});
 		}
-		if (!task.queue.empty()) {
-			buttons.push_back(Ui::CreateChild<SoftPillButton>(
-				actions, QString::fromUtf8("看进度"), PillTone::Blue));
-			buttons.back()->setClickedCallback([=] { openLive(id); });
-		}
+		buttons.push_back(Ui::CreateChild<SoftPillButton>(
+			actions, QString::fromUtf8("查看进度"), PillTone::Blue));
+		buttons.back()->setClickedCallback([=] {
+			TableSend::Engine::Instance().ensureQueue(id);
+			openLive(id);
+		});
 		buttons.push_back(Ui::CreateChild<SoftPillButton>(
 			actions, QString::fromUtf8("编辑"), PillTone::Green));
 		buttons.back()->setClickedCallback([=] { openEdit(id); });
@@ -1642,23 +1696,62 @@ void FillTableSendLive(
 		not_null<Ui::VerticalLayout*> layout,
 		not_null<Window::Controller*> window,
 		const QString &taskId,
+		Fn<void(QString)> openLive,
 		Fn<void()> refresh) {
-	const auto *task = TableSend::Engine::Instance().task(taskId);
+	auto &engine = TableSend::Engine::Instance();
+	engine.ensureQueue(taskId);
+	const auto *task = engine.task(taskId);
 	if (!task) {
 		return;
 	}
+	if (engine.tasks().size() >= 2) {
+		const auto pills = layout->add(
+			object_ptr<Ui::RpWidget>(layout),
+			style::margins(10, 8, 10, 4));
+		auto buttons = std::vector<TaskPill*>();
+		auto width = 0;
+		for (const auto &item : engine.tasks()) {
+			const auto total = std::max(int(item.rows.size()), 1);
+			const auto done = item.sentCount + item.skippedCount;
+			auto label = item.name + QString::fromUtf8(" ");
+			if (item.status == TableSend::TaskStatus::Idle) {
+				label += QString::fromUtf8("待开始");
+			} else {
+				label += QString::number(done * 100 / total) + QString::fromUtf8("%");
+			}
+			const auto running = item.status == TableSend::TaskStatus::Running
+				|| item.status == TableSend::TaskStatus::WaitingSlot;
+			const auto pill = Ui::CreateChild<TaskPill>(
+				pills,
+				label,
+				item.id == taskId,
+				running);
+			const auto id = item.id;
+			pill->setClickedCallback([=] { openLive(id); });
+			pill->show();
+			buttons.push_back(pill);
+			width += pill->width() + 6;
+		}
+		pills->resize(std::max(width, 1), 30);
+		auto left = 0;
+		for (auto *pill : buttons) {
+			pill->moveToLeft(left, 2, std::max(width, 1));
+			left += pill->width() + 6;
+		}
+	}
+
 	const auto card = layout->add(
 		object_ptr<Card>(layout),
-		style::margins(10, 10, 10, 10));
+		style::margins(10, 8, 10, 10));
 	const auto inner = card->inner();
 	const auto header = inner->add(object_ptr<LiveHeader>(inner, *task));
 	header->onPause([=] {
-		auto &engine = TableSend::Engine::Instance();
-		const auto *current = engine.task(taskId);
+		auto &currentEngine = TableSend::Engine::Instance();
+		const auto *current = currentEngine.task(taskId);
 		if (current && current->status == TableSend::TaskStatus::Paused) {
-			engine.resume(taskId);
+			currentEngine.resume(taskId);
 		} else {
-			engine.pause(taskId);
+			currentEngine.pause(taskId);
 		}
 		refresh();
 	});
@@ -1673,19 +1766,21 @@ void FillTableSendLive(
 	const auto bar = inner->add(
 		object_ptr<ProgressBarWidget>(inner),
 		style::margins(0, 8, 0, 6));
-	bar->setProgress(task->sentCount + task->skippedCount, int(task->rows.size()));
+	const auto total = int(task->rows.size());
+	const auto done = task->sentCount + task->skippedCount;
+	bar->setProgress(done, total);
 	const auto meta = inner->add(object_ptr<Ui::RpWidget>(inner));
 	meta->resize(1, 20);
-	const auto done = task->sentCount + task->skippedCount;
-	const auto leftText = QString::fromUtf8("已发 ")
+	const auto percent = total
+		? QString::number(done * 100.0 / total, 'f', 1)
+		: QString::fromUtf8("0.0");
+	const auto leftText = QString::fromUtf8("总进度 ")
+		+ percent
+		+ QString::fromUtf8("%（已处理 ")
 		+ QString::number(done)
 		+ QString::fromUtf8(" / ")
-		+ QString::number(task->rows.size())
-		+ QString::fromUtf8(" 句（成功 ")
-		+ QString::number(task->sentCount)
-		+ QString::fromUtf8(" · 跳过 ")
-		+ QString::number(task->skippedCount)
-		+ QString::fromUtf8("）");
+		+ QString::number(total)
+		+ QString::fromUtf8(" 句）");
 	const auto rightText = (task->status == TableSend::TaskStatus::WaitingSlot)
 		? (QString::fromUtf8("等待时段 ") + task->waitUntil)
 		: (QString::fromUtf8("下句 ")
@@ -1700,66 +1795,28 @@ void FillTableSendLive(
 		right->moveToRight(0, 0, width);
 	}, meta->lifetime());
 
-	const auto total = int(task->queue.size());
-	auto &page = LivePages()[taskId];
-	auto start = page.pageStart;
-	if (page.followCursor) {
-		start = std::max(0, task->cursor - 5);
-		if (start + 30 > total) {
-			start = std::max(0, total - 30);
-		}
-	} else {
-		start = std::max(0, std::min(start, std::max(total - 1, 0)));
-	}
-	page.pageStart = start;
-	const auto end = std::min(total, start + 30);
-	const auto pagerText = QString::fromUtf8("显示第 ")
-		+ QString::number(total ? start + 1 : 0)
-		+ QString::fromUtf8(" ~ ")
-		+ QString::number(end)
-		+ QString::fromUtf8(" 句 / 共 ")
-		+ QString::number(total)
-		+ QString::fromUtf8(" 句");
-	const auto pager = layout->add(
-		object_ptr<PagerBar>(layout, pagerText),
-		style::margins(12, 0, 12, 8));
-	pager->onPrev([=] {
-		auto &state = LivePages()[taskId];
-		state.followCursor = false;
-		state.pageStart = std::max(0, state.pageStart - 30);
-		refresh();
-	});
-	pager->onBack([=] {
-		LivePages()[taskId].followCursor = true;
-		refresh();
-	});
-	pager->onNext([=] {
-		auto &state = LivePages()[taskId];
-		const auto *current = TableSend::Engine::Instance().task(taskId);
-		const auto count = current ? int(current->queue.size()) : 0;
-		state.followCursor = false;
-		state.pageStart = std::min(std::max(count - 30, 0), state.pageStart + 30);
-		refresh();
-	});
+	layout->add(
+		object_ptr<StatGrid>(
+			layout,
+			total,
+			task->sentCount,
+			task->skippedCount,
+			std::max(total - done, 0)),
+		style::margins(10, 0, 10, 10));
 
-	SentenceHead *activeHead = nullptr;
-	for (auto rowIndex = start; rowIndex < end; ++rowIndex) {
-		const auto &item = task->queue[rowIndex];
-		const auto rowCard = layout->add(
-			object_ptr<Card>(layout),
-			style::margins(10, 0, 10, 8));
-		const auto active = rowIndex == task->cursor
-			&& (task->status == TableSend::TaskStatus::Running
-				|| item.state == TableSend::RowState::Countdown
-				|| item.state == TableSend::RowState::Sending);
-		if (item.state == TableSend::RowState::Sent) {
-			rowCard->setTone(CardTone::RunningGreen);
-		} else if (item.state == TableSend::RowState::Error) {
-			rowCard->setTone(CardTone::ErrorRed);
-		} else if (active) {
-			rowCard->setTone(CardTone::ActiveBlue);
-		}
-		const auto rowInner = rowCard->inner();
+	const auto nextCard = layout->add(
+		object_ptr<Card>(layout),
+		style::margins(10, 0, 10, 10));
+	nextCard->setTone(CardTone::ActiveBlue);
+	const auto nextInner = nextCard->inner();
+	const auto finished = task->queue.empty()
+		|| task->cursor < 0
+		|| task->cursor >= int(task->queue.size());
+	auto nextTitle = QString::fromUtf8("全部句子已处理完成");
+	auto nextBody = QString();
+	auto nextWait = QString();
+	if (!finished) {
+		const auto &item = task->queue[task->cursor];
 		auto accountName = QString::fromUtf8("未分配");
 		for (const auto &account : Core::App().domain().orderedAccounts()) {
 			if (account->sessionExists()
@@ -1768,95 +1825,162 @@ void FillTableSendLive(
 				break;
 			}
 		}
-		auto status = QString::fromUtf8("排队中");
-		auto statusColor = QColor(107, 114, 128);
-		if (item.state == TableSend::RowState::Sent) {
-			status = QString::fromUtf8("✓ 已发送 ") + item.sentAt;
-			statusColor = QColor(22, 163, 74);
-		} else if (item.state == TableSend::RowState::Error) {
-			status = QString::fromUtf8("× ") + item.error;
-			statusColor = QColor(220, 38, 38);
-		} else if (active) {
-			status = QString::fromUtf8("⏳ ")
-				+ QString::number(task->countdown)
-				+ QString::fromUtf8(" 秒后发送");
-			statusColor = QColor(37, 99, 235);
-		}
-		const auto head = rowInner->add(object_ptr<SentenceHead>(
-			rowInner,
-			QString::fromUtf8("#") + item.row.seq,
-			accountName,
-			item.row.role,
-			status,
-			statusColor,
-			rowIndex));
-		if (active) {
-			activeHead = head;
-		}
-		if (!item.row.replySeq.isEmpty()) {
-			rowInner->add(
-				object_ptr<ReplyBadge>(
-					rowInner,
-					QString::fromUtf8("↩ 引用回复 #") + item.row.replySeq),
-				style::margins(0, 4, 0, 0));
-		}
-		rowInner->add(
-			object_ptr<BodyText>(rowInner, item.row.text),
-			style::margins(0, 4, 0, 0));
-		if (item.state == TableSend::RowState::Error
-			|| active
-			|| item.state == TableSend::RowState::Queued) {
-			const auto actionRow = rowInner->add(
-				object_ptr<Ui::RpWidget>(rowInner),
-				style::margins(0, 4, 0, 0));
-			actionRow->resize(1, 22);
-			auto label = QString::fromUtf8("从这句开始发");
-			if (item.state == TableSend::RowState::Error) {
-				label = QString::fromUtf8("换个号重发");
-			} else if (active) {
-				label = QString::fromUtf8("马上发这句");
-			}
-			const auto action = Ui::CreateChild<TextLink>(actionRow, label);
-			actionRow->widthValue() | rpl::on_next([=](int width) {
-				action->moveToRight(0, 0, width);
-			}, actionRow->lifetime());
-			if (item.state == TableSend::RowState::Error) {
-				action->setClickedCallback([=] {
-					window->uiShow()->show(Box([=](not_null<Ui::GenericBox*> box) {
-						box->setTitle(rpl::single(QString::fromUtf8("换个号重发")));
-						for (const auto &account : Core::App().domain().orderedAccounts()) {
-							if (!account->sessionExists()) {
-								continue;
-							}
-							const auto id = account->session().userId().bare;
-							const auto name = account->session().user()->name();
-							box->addRow(object_ptr<Ui::SettingsButton>(
-								box,
-								rpl::single(name),
-								st::defaultSettingsButton)
-							)->setClickedCallback([=] {
-								TableSend::Engine::Instance().resend(taskId, rowIndex, id);
-								box->closeBox();
-							});
-						}
-						box->addButton(rpl::single(QString::fromUtf8("取消")), [=] {
-							box->closeBox();
-						});
-					}));
-				});
-			} else if (active) {
-				action->setClickedCallback([=] {
-					TableSend::Engine::Instance().sendNow(taskId);
-					refresh();
-				});
-			} else {
-				action->setClickedCallback([=] {
-					TableSend::Engine::Instance().startFrom(taskId, rowIndex);
-					refresh();
-				});
-			}
-		}
+		nextTitle = QString::fromUtf8("下一句：#")
+			+ item.row.seq
+			+ QString::fromUtf8(" · ")
+			+ accountName
+			+ QString::fromUtf8("（表里：")
+			+ item.row.role
+			+ QString::fromUtf8("）");
+		nextBody = QString::fromUtf8("「") + item.row.text + QString::fromUtf8("」");
+		nextWait = QString::fromUtf8("⏳ ")
+			+ QString::number(task->countdown)
+			+ QString::fromUtf8(" 秒后发送");
 	}
+	const auto nextHead = nextInner->add(object_ptr<Ui::RpWidget>(nextInner));
+	nextHead->resize(1, 22);
+	const auto nextTitleLabel = Ui::CreateChild<Ui::FlatLabel>(
+		nextHead,
+		nextTitle,
+		st::defaultFlatLabel);
+	nextTitleLabel->setTextColorOverride(QColor(37, 99, 235));
+	const auto nextWaitLabel = Ui::CreateChild<Ui::FlatLabel>(
+		nextHead,
+		nextWait,
+		st::defaultFlatLabel);
+	nextWaitLabel->setTextColorOverride(QColor(37, 99, 235));
+	nextHead->widthValue() | rpl::on_next([=](int width) {
+		nextTitleLabel->moveToLeft(0, 0, width);
+		nextWaitLabel->moveToRight(0, 0, width);
+	}, nextHead->lifetime());
+	if (!nextBody.isEmpty()) {
+		nextInner->add(
+			object_ptr<GrayLine>(nextInner, nextBody),
+			style::margins(0, 4, 0, 0));
+	}
+	const auto jumpRow = nextInner->add(
+		object_ptr<Ui::RpWidget>(nextInner),
+		style::margins(0, 6, 0, 0));
+	jumpRow->resize(1, 28);
+	const auto jumpLabel = Ui::CreateChild<Ui::FlatLabel>(
+		jumpRow,
+		QString::fromUtf8("从第"),
+		st::defaultFlatLabel);
+	const auto jumpField = Ui::CreateChild<QLineEdit>(jumpRow);
+	StyleLine(jumpField);
+	jumpField->setFixedWidth(56);
+	const auto jumpTail = Ui::CreateChild<Ui::FlatLabel>(
+		jumpRow,
+		QString::fromUtf8("句开始"),
+		st::defaultFlatLabel);
+	const auto jumpButton = Ui::CreateChild<SoftPillButton>(
+		jumpRow,
+		QString::fromUtf8("跳转"),
+		PillTone::Blue);
+	const auto sendButton = Ui::CreateChild<SoftPillButton>(
+		jumpRow,
+		QString::fromUtf8("马上发这句"),
+		PillTone::Blue);
+	jumpRow->widthValue() | rpl::on_next([=](int width) {
+		jumpLabel->moveToLeft(0, 4, width);
+		jumpField->setGeometry(jumpLabel->width() + 6, 1, 56, 26);
+		jumpTail->moveToLeft(jumpLabel->width() + 68, 4, width);
+		sendButton->moveToRight(0, 1, width);
+		jumpButton->moveToRight(sendButton->width() + 6, 1, width);
+	}, jumpRow->lifetime());
+	jumpButton->setClickedCallback([=] {
+		const auto *current = TableSend::Engine::Instance().task(taskId);
+		if (!current) {
+			return;
+		}
+		const auto typed = jumpField->text().trimmed();
+		auto index = typed.toInt() - 1;
+		if (index < 0 || index >= int(current->queue.size())) {
+			index = -1;
+			for (auto i = 0; i < int(current->queue.size()); ++i) {
+				if (current->queue[i].row.seq == typed) {
+					index = i;
+					break;
+				}
+			}
+		}
+		if (index < 0) {
+			window->uiShow()->showToast(QString::fromUtf8("请输入有效的句号"));
+			return;
+		}
+		TableSend::Engine::Instance().startFrom(taskId, index);
+		refresh();
+	});
+	sendButton->setClickedCallback([=] {
+		TableSend::Engine::Instance().sendNow(taskId);
+		refresh();
+	});
+
+	const auto stats = layout->add(
+		object_ptr<Card>(layout),
+		style::margins(10, 0, 10, 10));
+	const auto statsInner = stats->inner();
+	const auto statsHead = statsInner->add(object_ptr<Ui::RpWidget>(statsInner));
+	statsHead->resize(1, 22);
+	const auto statsTitle = Ui::CreateChild<Ui::FlatLabel>(
+		statsHead,
+		QString::fromUtf8("各小号发送数据统计"),
+		st::defaultFlatLabel);
+	const auto statsHint = Ui::CreateChild<Ui::FlatLabel>(
+		statsHead,
+		QString::fromUtf8("实时刷新 · 无列表负担"),
+		st::defaultFlatLabel);
+	statsHint->setTextColorOverride(QColor(107, 114, 128));
+	statsHead->widthValue() | rpl::on_next([=](int width) {
+		statsTitle->moveToLeft(0, 0, width);
+		statsHint->moveToRight(0, 0, width);
+	}, statsHead->lifetime());
+	statsInner->add(
+		object_ptr<GrayLine>(
+			statsInner,
+			QString::fromUtf8("小号（角色）    已发    跳过    占比    状态")),
+		style::margins(0, 6, 0, 0));
+	const auto sentTotal = std::max(task->sentCount, 1);
+	for (const auto &account : Core::App().domain().orderedAccounts()) {
+		if (!account->sessionExists()) {
+			continue;
+		}
+		const auto accountId = account->session().userId().bare;
+		const auto mapped = task->accountRole.find(accountId);
+		if (mapped == task->accountRole.end() || mapped->second.isEmpty()) {
+			continue;
+		}
+		auto muted = false;
+		for (const auto &target : task->targets) {
+			if (!TableSend::AccountMuted(&account->session(), target).isEmpty()) {
+				muted = true;
+				break;
+			}
+		}
+		statsInner->add(
+			object_ptr<AccountStatRow>(
+				statsInner,
+				account->session().user()->name(),
+				mapped->second,
+				task->sentByAccount.value(accountId),
+				task->skippedByAccount.value(accountId),
+				sentTotal,
+				muted ? QString::fromUtf8("● 禁言") : QString::fromUtf8("● 正常"),
+				muted ? QColor(220, 38, 38) : QColor(22, 163, 74)),
+			style::margins(0, 4, 0, 0));
+	}
+	statsInner->add(
+		object_ptr<AccountStatRow>(
+			statsInner,
+			QString::fromUtf8("未分配角色"),
+			QString(),
+			0,
+			task->skippedUnassigned,
+			sentTotal,
+			QString::fromUtf8("自动跳过"),
+			QColor(107, 114, 128)),
+		style::margins(0, 4, 0, 0));
+
 	TableSend::Engine::Instance().countdownTicks() | rpl::on_next([=] {
 		const auto *current = TableSend::Engine::Instance().task(taskId);
 		if (!current) {
@@ -1872,12 +1996,15 @@ void FillTableSendLive(
 		if (meta->width() > 0) {
 			right->moveToRight(0, 0, meta->width());
 		}
-		if (activeHead) {
-			activeHead->setStatus(
+		if (!finished) {
+			nextWaitLabel->setText(
 				QString::fromUtf8("⏳ ")
 					+ QString::number(current->countdown)
-					+ QString::fromUtf8(" 秒后发送"),
-				QColor(37, 99, 235));
+					+ QString::fromUtf8(" 秒后发送"));
+			nextWaitLabel->resizeToWidth(nextWaitLabel->textMaxWidth());
+			if (nextHead->width() > 0) {
+				nextWaitLabel->moveToRight(0, 0, nextHead->width());
+			}
 		}
 	}, layout->lifetime());
 	Ui::AddSkip(layout, 8);

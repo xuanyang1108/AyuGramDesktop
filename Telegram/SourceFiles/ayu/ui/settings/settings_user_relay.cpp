@@ -1582,12 +1582,12 @@ public:
 	, _table(Ui::CreateChild<SideAction>(this, u"表格发送"_q, false))
 	, _enableAll(Ui::CreateChild<SideAction>(this, u"全部开启"_q, false))
 	, _pauseAll(Ui::CreateChild<SideAction>(this, u"全部暂停"_q, false))
-	, _back(Ui::CreateChild<SideAction>(this, u"← 返回全部"_q, false))
+	, _back(Ui::CreateChild<SideAction>(this, u"← 返回全部账号"_q, false))
 	, _template(Ui::CreateChild<SideAction>(this, u"+ 新建任务"_q, false))
 	, _returnSetup(Ui::CreateChild<SideAction>(this, u"← 任务列表"_q, false)) {
 		resize(1, st::ayuRelayHeaderHeight);
 		_all->show();
-		_rules->show();
+		_rules->hide();
 		_table->show();
 		_enableAll->show();
 		_pauseAll->show();
@@ -1599,8 +1599,8 @@ public:
 	void setTab(int tab, int tablePage) {
 		_tab = tab;
 		_live = tablePage != 0;
-		_all->setActive(tab == 0);
-		_rules->setActive(tab == 1);
+		_all->setActive(tab == 0 || tab == 1);
+		_rules->setActive(false);
 		_table->setActive(tab == 2);
 		_enableAll->setVisible(tab == 0);
 		_pauseAll->setVisible(tab == 0);
@@ -1629,8 +1629,7 @@ protected:
 	int resizeGetHeight(int newWidth) override {
 		const auto top = (st::ayuRelayHeaderHeight - _all->height()) / 2;
 		_all->moveToLeft(12, top, newWidth);
-		_rules->moveToLeft(12 + _all->width() + 6, top, newWidth);
-		_table->moveToLeft(12 + _all->width() + _rules->width() + 12, top, newWidth);
+		_table->moveToLeft(12 + _all->width() + 6, top, newWidth);
 		if (_tab == 1) {
 			_back->moveToRight(12, top, newWidth);
 		} else if (_tab == 2 && _live) {
@@ -1651,7 +1650,7 @@ protected:
 		const auto track = QRect(
 			8,
 			(height() - _all->height() - 8) / 2,
-			_all->width() + _rules->width() + _table->width() + 20,
+			_all->width() + _table->width() + 14,
 			_all->height() + 8);
 		p.setPen(Qt::NoPen);
 		p.setBrush(QColor(194, 224, 200));
@@ -1813,7 +1812,7 @@ public:
 		_header->show();
 		_summary->show();
 		_header->onAll([=] { showOverview(); });
-		_header->onRules([=] { showRules(_editSession); });
+		_header->onRules([=] {});
 		_header->onTable([=] { showTableList(); });
 		_header->onBack([=] { showOverview(); });
 		_header->onEnableAll([=] { setAllEnabled(true); });
@@ -1990,7 +1989,12 @@ private:
 		_save = nullptr;
 		_header->setTab(2, 2);
 		auto owned = object_ptr<Ui::VerticalLayout>(_scroll);
-		FillTableSendLive(owned.data(), _window, id, [=] { showTableLive(id); });
+		FillTableSendLive(
+			owned.data(),
+			_window,
+			id,
+			[=](QString liveId) { showTableLive(liveId); },
+			[=] { showTableLive(id); });
 		_inner = _scroll->setOwnedWidget(std::move(owned));
 		_inner->resizeToWidth(std::max(width(), 1));
 		updateControls();
@@ -2012,7 +2016,9 @@ private:
 	}
 
 	void showOverview() {
-		const auto top = (!_rulesTab && !_tableTab) ? _scroll->scrollTop() : 0;
+		const auto top = (!_rulesTab && !_tableTab)
+			? _scroll->scrollTop()
+			: (_rulesTab ? _overviewScroll : 0);
 		_rulesTab = false;
 		_tableTab = false;
 		_save = nullptr;
@@ -2063,6 +2069,9 @@ private:
 		}
 		if (!session) {
 			return;
+		}
+		if (!_rulesTab && !_tableTab) {
+			_overviewScroll = _scroll->scrollTop();
 		}
 		_rulesTab = true;
 		_tableTab = false;
@@ -2147,6 +2156,7 @@ private:
 	int _tablePage = 0;
 	QString _tableTaskId;
 	bool _enabled = false;
+	int _overviewScroll = 0;
 
 };
 

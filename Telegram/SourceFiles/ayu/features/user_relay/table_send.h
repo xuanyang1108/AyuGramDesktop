@@ -93,7 +93,10 @@ struct ScriptTask {
 	int cursor = 0;
 	int sentCount = 0;
 	int skippedCount = 0;
+	int skippedUnassigned = 0;
 	int countdown = 0;
+	QHash<std::uint64_t, int> sentByAccount;
+	QHash<std::uint64_t, int> skippedByAccount;
 	QString waitUntil;
 	QString slotNote;
 	std::vector<QueueItem> queue;
@@ -127,6 +130,7 @@ public:
 	void skipCurrent(const QString &id);
 	void sendNow(const QString &id);
 	void startFrom(const QString &id, int index);
+	void ensureQueue(const QString &id);
 	void resend(const QString &id, int index, std::uint64_t accountId);
 
 	[[nodiscard]] int runningCount() const;
@@ -147,6 +151,11 @@ private:
 	void tick();
 	void rebuildQueue(ScriptTask &task);
 	void rebuildRoleIndex(ScriptTask &task);
+	void clearAccountStats(ScriptTask &task);
+	void recountAccountStats(ScriptTask &task);
+	void noteSent(ScriptTask &task, std::uint64_t accountId);
+	void noteSkip(ScriptTask &task, std::uint64_t accountId);
+	void undoResult(ScriptTask &task, const QueueItem &item);
 	void pump(const QString &id);
 	void schedule(const QString &id, int seconds);
 	void sendRow(const QString &id, int index, std::uint64_t accountId, bool advance);

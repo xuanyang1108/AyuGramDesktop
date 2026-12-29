@@ -560,6 +560,7 @@ bool Engine::importFile(const QString &id, const QString &path) {
 	task->cursor = 0;
 	task->sentCount = 0;
 	task->skippedCount = 0;
+	clearAccountStats(*task);
 	task->status = TaskStatus::Idle;
 	if (task->name.isEmpty() || task->name == QString::fromUtf8("未命名任务")) {
 		task->name = QFileInfo(path).completeBaseName();
@@ -663,6 +664,7 @@ void Engine::start(const QString &id) {
 		task->cursor = 0;
 		task->sentCount = 0;
 		task->skippedCount = 0;
+		clearAccountStats(*task);
 	} else {
 		for (auto &item : task->queue) {
 			if (item.state == RowState::Queued || item.state == RowState::Countdown) {
@@ -729,6 +731,7 @@ void Engine::skipCurrent(const QString &id) {
 	auto &item = task->queue[task->cursor];
 	if (item.state != RowState::Error) {
 		++task->skippedCount;
+		noteSkip(*task, item.accountId);
 	}
 	item.state = RowState::Error;
 	item.error = QString::fromUtf8("已手动跳过");
@@ -757,12 +760,29 @@ void Engine::sendNow(const QString &id) {
 
 void Engine::startFrom(const QString &id, int index) {
 	auto *task = this->task(id);
+	if (!task) {
+		return;
+	}
+	ensureQueue(id);
+	task = this->task(id);
 	if (!task || index < 0 || index >= int(task->queue.size())) {
 		return;
 	}
 	task->cursor = index;
+	recountAccountStats(*task);
 	task->status = TaskStatus::Running;
 	pump(id);
+}
+
+void Engine::ensureQueue(const QString &id) {
+	auto *task = this->task(id);
+	if (!task || task->rows.empty()) {
+		return;
+	}
+	if (task->queue.size() != task->rows.size()) {
+		rebuildQueue(*task);
+		recountAccountStats(*task);
+	}
 }
 
 void Engine::resend(const QString &id, int index, std::uint64_t accountId) {
@@ -869,6 +889,7 @@ void Engine::pump(const QString &id) {
 		}
 		if (item.state != RowState::Error) {
 			++task->skippedCount;
+			noteSkip(*task, 0);
 		}
 		item.state = RowState::Error;
 		item.error = QString::fromUtf8("未分配小号（已跳过）");
@@ -1200,6 +1221,9 @@ void Engine::finishGroup(
 			? QString::fromUtf8("这句没有发出去")
 			: firstError;
 	}
+	if (previous == RowState::Sent || previous == RowState::Error) {
+		undoResult(*task, QueueItem{ item.row, previous, item.error, item.sentAt, item.accountId, item.groups });
+	}
 	if (previous == RowState::Sent) {
 		--task->sentCount;
 	} else if (previous == RowState::Error) {
@@ -1207,8 +1231,10 @@ void Engine::finishGroup(
 	}
 	if (item.state == RowState::Sent) {
 		++task->sentCount;
+		noteSent(*task, item.accountId);
 	} else {
 		++task->skippedCount;
+		noteSkip(*task, item.accountId);
 	}
 	task->sentCount = std::max(task->sentCount, 0);
 	task->skippedCount = std::max(task->skippedCount, 0);
@@ -1266,6 +1292,57 @@ void Engine::rebuildRoleIndex(ScriptTask &task) {
 	}
 }
 
+void Engine::clearAccountStats(ScriptTask &task) {
+	task.sentByAccount.clear();
+	task.skippedByAccount.clear();
+	task.skippedUnassigned = 0;
+}
+
+void Engine::noteSent(ScriptTask &task, std::uint64_t accountId) {
+	if (accountId) {
+		task.sentByAccount[accountId] = task.sentByAccount.value(accountId) + 1;
+	}
+}
+
+void Engine::noteSkip(ScriptTask &task, std::uint64_t accountId) {
+	if (accountId) {
+		task.skippedByAccount[accountId] = task.skippedByAccount.value(accountId) + 1;
+	} else {
+		++task.skippedUnassigned;
+	}
+}
+
+void Engine::undoResult(ScriptTask &task, const QueueItem &item) {
+	if (item.state == RowState::Sent && item.accountId) {
+		task.sentByAccount[item.accountId] = std::max(
+			task.sentByAccount.value(item.accountId) - 1,
+			0);
+	} else if (item.state == RowState::Error) {
+		if (item.accountId) {
+			task.skippedByAccount[item.accountId] = std::max(
+				task.skippedByAccount.value(item.accountId) - 1,
+				0);
+		} else {
+			task.skippedUnassigned = std::max(task.skippedUnassigned - 1, 0);
+		}
+	}
+}
+
+void Engine::recountAccountStats(ScriptTask &task) {
+	clearAccountStats(task);
+	task.sentCount = 0;
+	task.skippedCount = 0;
+	for (const auto &item : task.queue) {
+		if (item.state == RowState::Sent) {
+			++task.sentCount;
+			noteSent(task, item.accountId);
+		} else if (item.state == RowState::Error) {
+			++task.skippedCount;
+			noteSkip(task, item.accountId);
+		}
+	}
+}
+
 void Engine::rebuildQueue(ScriptTask &task) {
 	rebuildRoleIndex(task);
 	task.queue.clear();
@@ -1304,6 +1381,21 @@ void Engine::load() {
 			task.cursor = entry.value("cursor", 0);
 			task.sentCount = entry.value("sentCount", 0);
 			task.skippedCount = entry.value("skippedCount", 0);
+			task.skippedUnassigned = entry.value("skippedUnassigned", 0);
+			if (entry.contains("sentByAccount") && entry["sentByAccount"].is_object()) {
+				for (const auto &[key, value] : entry["sentByAccount"].items()) {
+					task.sentByAccount.insert(
+						QString::fromStdString(key).toULongLong(),
+						value.get<int>());
+				}
+			}
+			if (entry.contains("skippedByAccount") && entry["skippedByAccount"].is_object()) {
+				for (const auto &[key, value] : entry["skippedByAccount"].items()) {
+					task.skippedByAccount.insert(
+						QString::fromStdString(key).toULongLong(),
+						value.get<int>());
+				}
+			}
 			if (entry.contains("targets") && entry["targets"].is_array()) {
 				for (const auto &target : entry["targets"]) {
 					auto group = TargetGroup();
@@ -1416,6 +1508,14 @@ void Engine::save() const {
 		for (const auto &[accountId, role] : task.accountRole) {
 			roles[QString::number(qulonglong(accountId)).toStdString()] = role.toStdString();
 		}
+		auto sentByAccount = json::object();
+		for (auto i = task.sentByAccount.cbegin(); i != task.sentByAccount.cend(); ++i) {
+			sentByAccount[QString::number(qulonglong(i.key())).toStdString()] = i.value();
+		}
+		auto skippedByAccount = json::object();
+		for (auto i = task.skippedByAccount.cbegin(); i != task.skippedByAccount.cend(); ++i) {
+			skippedByAccount[QString::number(qulonglong(i.key())).toStdString()] = i.value();
+		}
 		tasks.push_back({
 			{ "id", task.id.toStdString() },
 			{ "name", task.name.toStdString() },
@@ -1427,6 +1527,9 @@ void Engine::save() const {
 			{ "cursor", task.cursor },
 			{ "sentCount", task.sentCount },
 			{ "skippedCount", task.skippedCount },
+			{ "skippedUnassigned", task.skippedUnassigned },
+			{ "sentByAccount", sentByAccount },
+			{ "skippedByAccount", skippedByAccount },
 			{ "targets", targets },
 			{ "slots", slots },
 			{ "roles", roles },

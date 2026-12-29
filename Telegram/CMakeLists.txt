@@ -259,6 +259,8 @@ set(ayugram_files
         ayu/features/user_relay/relay_errors.h
         ayu/features/user_relay/table_send.cpp
         ayu/features/user_relay/table_send.h
+        ayu/features/account_import/account_import.cpp
+        ayu/features/account_import/account_import.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h
