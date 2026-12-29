@@ -760,15 +760,16 @@ Widget::Widget(
 	});
 	_observerSearch->setClickedCallback([=] {
 		Ayu::Observer::TogglePanel(controller);
-		const auto open = Ayu::Observer::PanelOpen();
-		_observerSearch->setBrushOverride(std::optional<QBrush>(QBrush(open
-			? QColor(0x25, 0x63, 0xEB)
-			: QColor(0xF1, 0xF5, 0xF9))));
-		_observerSearch->setTextFgOverride(std::optional<QColor>(open
-			? QColor(0xFF, 0xFF, 0xFF)
-			: QColor(0x33, 0x41, 0x55)));
 	});
 	_observerSearch->setAccessibleName(u"观察"_q);
+	const auto refreshObserverButton = [=] {
+		const auto open = Ayu::Observer::PanelOpen();
+		_observerSearch->setBrushOverride(std::optional<QBrush>(QBrush(open
+			? QColor(0x1D, 0x4E, 0xD8)
+			: QColor(0x25, 0x63, 0xEB))));
+		_observerSearch->setTextFgOverride(std::optional<QColor>(QColor(0xFF, 0xFF, 0xFF)));
+	};
+	refreshObserverButton();
 
 	setupMainMenuToggle();
 	setupShortcuts();
@@ -4684,7 +4685,7 @@ void Widget::updateControlsGeometry() {
 	const auto filterRight = st::dialogsFilterSkip
 		+ st::dialogsFilterPadding.x();
 	const auto observerWidth = (_observerSearch && _layout != Layout::Child)
-		? (_observerSearch->width() + st::observerPadding)
+		? (_observerSearch->width() + st::observerSearchSkip)
 		: 0;
 	const auto filterWidth = std::max(
 		0,
@@ -4712,13 +4713,11 @@ void Widget::updateControlsGeometry() {
 		if (observerVisible) {
 			const auto open = Ayu::Observer::PanelOpen();
 			_observerSearch->setBrushOverride(std::optional<QBrush>(QBrush(open
-				? QColor(0x25, 0x63, 0xEB)
-				: QColor(0xF1, 0xF5, 0xF9))));
-			_observerSearch->setTextFgOverride(std::optional<QColor>(open
-				? QColor(0xFF, 0xFF, 0xFF)
-				: QColor(0x33, 0x41, 0x55)));
+				? QColor(0x1D, 0x4E, 0xD8)
+				: QColor(0x25, 0x63, 0xEB))));
+			_observerSearch->setTextFgOverride(std::optional<QColor>(QColor(0xFF, 0xFF, 0xFF)));
 			_observerSearch->moveToLeft(
-				filterLeft + filterWidth + st::observerPadding,
+				filterLeft + filterWidth + st::observerSearchSkip,
 				filterTop + (_search->height() - _observerSearch->height()) / 2);
 		}
 	}

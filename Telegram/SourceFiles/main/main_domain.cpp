@@ -315,6 +315,51 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 	return account;
 }
 
+Account *Domain::addImported(
+		const QByteArray &authorization,
+		QString *error) {
+	if (!started()) {
+		if (error) {
+			*error = u"客户端尚未完成启动"_q;
+		}
+		return nullptr;
+	}
+	if (int(accounts().size()) >= maxAccounts()
+		|| _accounts.size() >= size_t(kPremiumMaxAccounts)) {
+		if (error) {
+			*error = u"已达到账号数量上限"_q;
+		}
+		return nullptr;
+	}
+	const auto environment = MTP::Environment::Production;
+	auto config = std::make_unique<MTP::Config>(
+		Core::App().fallbackProductionConfig());
+	if (_active.current()
+		&& _active.current()->mtp().environment() == environment) {
+		config = std::make_unique<MTP::Config>(_active.current()->mtp().config());
+	}
+	auto index = 0;
+	while (ranges::contains(_accounts, index, &AccountWithIndex::index)) {
+		++index;
+	}
+	_accounts.push_back(AccountWithIndex{
+		.index = index,
+		.account = std::make_unique<Account>(this, _dataName, index)
+	});
+	const auto account = _accounts.back().account.get();
+	_local->startAddedAuthorized(account, std::move(config), authorization);
+	watchSession(account);
+	_accountsChanges.fire({});
+	scheduleWriteAccounts();
+
+	auto &settings = Core::App().settings();
+	if (_accounts.size() == 2 && !settings.mainMenuAccountsShown()) {
+		settings.setMainMenuAccountsShown(true);
+		Core::App().saveSettingsDelayed();
+	}
+	return account;
+}
+
 void Domain::addActivated(MTP::Environment environment, bool newWindow) {
 	const auto added = [&](not_null<Main::Account*> account) {
 		if (newWindow) {

@@ -25,7 +25,13 @@ observerCardRadius: 10px;
 observerRailButton: 56px;
 observerDialogsWidth: 260px;
 
+observerSearchSkip: 6px;
 observerTopBarButton: RoundButton(defaultActiveButton) {
 	height: 28px;
-	padding: margins(10px, 4px, 10px, 4px);
+	radius: 14px;
+	textTop: 5px;
+	padding: margins(10px, 0px, 10px, 0px);
+	style: TextStyle(semiboldTextStyle) {
+		font: font(13px semibold);
+	}
 }
