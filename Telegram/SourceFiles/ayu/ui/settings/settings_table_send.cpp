@@ -44,6 +44,8 @@
 
 #include <map>
 #include <memory>
+#include <utility>
+#include <vector>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QResizeEvent>
 #include <QtWidgets/QComboBox>
@@ -492,6 +494,11 @@ public:
 		resize(1, 20);
 	}
 
+	void setText(const QString &text) {
+		_text = text;
+		update();
+	}
+
 protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = Painter(this);
@@ -832,6 +839,12 @@ public:
 		resize(1, 24);
 	}
 
+	void setStatus(const QString &status, QColor color) {
+		_status = status;
+		_statusColor = color;
+		update();
+	}
+
 protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = Painter(this);
@@ -895,6 +908,58 @@ protected:
 
 private:
 	QString _text;
+};
+
+struct LivePageState {
+	bool followCursor = true;
+	int pageStart = 0;
+};
+
+[[nodiscard]] std::map<QString, LivePageState> &LivePages() {
+	static auto pages = std::map<QString, LivePageState>();
+	return pages;
+}
+
+class PagerBar final : public Ui::RpWidget {
+public:
+	PagerBar(QWidget *parent, const QString &text)
+	: RpWidget(parent)
+	, _text(text)
+	, _prev(Ui::CreateChild<SoftPillButton>(this, QString::fromUtf8("上一页"), PillTone::Gray))
+	, _back(Ui::CreateChild<SoftPillButton>(this, QString::fromUtf8("回到当前句"), PillTone::Blue))
+	, _next(Ui::CreateChild<SoftPillButton>(this, QString::fromUtf8("下一页"), PillTone::Gray)) {
+		resize(1, 32);
+		_prev->show();
+		_back->show();
+		_next->show();
+	}
+
+	void onPrev(Fn<void()> callback) { _prev->setClickedCallback(std::move(callback)); }
+	void onBack(Fn<void()> callback) { _back->setClickedCallback(std::move(callback)); }
+	void onNext(Fn<void()> callback) { _next->setClickedCallback(std::move(callback)); }
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		_next->moveToRight(0, 3, newWidth);
+		_back->moveToRight(_next->width() + 6, 3, newWidth);
+		_prev->moveToRight(_next->width() + _back->width() + 12, 3, newWidth);
+		return 32;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = Painter(this);
+		p.setFont(st::normalFont);
+		p.setPen(QColor(107, 114, 128));
+		const auto limit = width() - _prev->width() - _back->width() - _next->width() - 24;
+		p.drawText(0, 21, Elide(_text, st::normalFont, std::max(limit, 8)));
+	}
+
+private:
+	QString _text;
+	SoftPillButton *_prev = nullptr;
+	SoftPillButton *_back = nullptr;
+	SoftPillButton *_next = nullptr;
+
 };
 
 class BodyText final : public Ui::RpWidget {
@@ -1064,6 +1129,12 @@ void FillTableSendList(
 	}, summary->lifetime());
 	download->setClickedCallback([=] { DownloadTemplate(window); });
 
+	struct CountdownLine {
+		QString id;
+		QString base;
+		GrayLine *line = nullptr;
+	};
+	auto countdownLines = std::make_shared<std::vector<CountdownLine>>();
 	for (const auto &task : engine.tasks()) {
 		const auto card = layout->add(
 			object_ptr<Card>(layout),
@@ -1120,7 +1191,21 @@ void FillTableSendList(
 					+ QString::fromUtf8(" 秒后");
 			}
 		}
-		inner->add(object_ptr<GrayLine>(inner, people), style::margins(0, 2, 0, 6));
+		auto peopleBase = people;
+		if (task.status == TableSend::TaskStatus::Running) {
+			const auto suffix = QString::fromUtf8(" · 下句 ")
+				+ QString::number(task.countdown)
+				+ QString::fromUtf8(" 秒后");
+			if (peopleBase.endsWith(suffix)) {
+				peopleBase.chop(suffix.size());
+			}
+		}
+		const auto peopleLine = inner->add(
+			object_ptr<GrayLine>(inner, people),
+			style::margins(0, 2, 0, 6));
+		if (task.status == TableSend::TaskStatus::Running) {
+			countdownLines->push_back({ task.id, peopleBase, peopleLine });
+		}
 		const auto bar = inner->add(object_ptr<ProgressBarWidget>(inner));
 		bar->setProgress(task.sentCount + task.skippedCount, int(task.rows.size()));
 		const auto actions = inner->add(
@@ -1172,6 +1257,18 @@ void FillTableSendList(
 			}
 		}, actions->lifetime());
 	}
+	engine.countdownTicks() | rpl::on_next([=] {
+		for (const auto &entry : *countdownLines) {
+			const auto *current = TableSend::Engine::Instance().task(entry.id);
+			if (!current || !entry.line) {
+				continue;
+			}
+			entry.line->setText(entry.base
+				+ QString::fromUtf8(" · 下句 ")
+				+ QString::number(current->countdown)
+				+ QString::fromUtf8(" 秒后"));
+		}
+	}, layout->lifetime());
 	Ui::AddSkip(layout, 8);
 }
 
@@ -1295,7 +1392,7 @@ void FillTableSendEdit(
 			if (current) {
 				auto shown = 0;
 				for (const auto &row : current->rows) {
-					if (shown++ >= 12) {
+					if (shown++ >= 20) {
 						break;
 					}
 					text += QString::fromUtf8("#")
@@ -1603,9 +1700,51 @@ void FillTableSendLive(
 		right->moveToRight(0, 0, width);
 	}, meta->lifetime());
 
-	auto index = 0;
-	for (const auto &item : task->queue) {
-		const auto rowIndex = index++;
+	const auto total = int(task->queue.size());
+	auto &page = LivePages()[taskId];
+	auto start = page.pageStart;
+	if (page.followCursor) {
+		start = std::max(0, task->cursor - 5);
+		if (start + 30 > total) {
+			start = std::max(0, total - 30);
+		}
+	} else {
+		start = std::max(0, std::min(start, std::max(total - 1, 0)));
+	}
+	page.pageStart = start;
+	const auto end = std::min(total, start + 30);
+	const auto pagerText = QString::fromUtf8("显示第 ")
+		+ QString::number(total ? start + 1 : 0)
+		+ QString::fromUtf8(" ~ ")
+		+ QString::number(end)
+		+ QString::fromUtf8(" 句 / 共 ")
+		+ QString::number(total)
+		+ QString::fromUtf8(" 句");
+	const auto pager = layout->add(
+		object_ptr<PagerBar>(layout, pagerText),
+		style::margins(12, 0, 12, 8));
+	pager->onPrev([=] {
+		auto &state = LivePages()[taskId];
+		state.followCursor = false;
+		state.pageStart = std::max(0, state.pageStart - 30);
+		refresh();
+	});
+	pager->onBack([=] {
+		LivePages()[taskId].followCursor = true;
+		refresh();
+	});
+	pager->onNext([=] {
+		auto &state = LivePages()[taskId];
+		const auto *current = TableSend::Engine::Instance().task(taskId);
+		const auto count = current ? int(current->queue.size()) : 0;
+		state.followCursor = false;
+		state.pageStart = std::min(std::max(count - 30, 0), state.pageStart + 30);
+		refresh();
+	});
+
+	SentenceHead *activeHead = nullptr;
+	for (auto rowIndex = start; rowIndex < end; ++rowIndex) {
+		const auto &item = task->queue[rowIndex];
 		const auto rowCard = layout->add(
 			object_ptr<Card>(layout),
 			style::margins(10, 0, 10, 8));
@@ -1643,7 +1782,7 @@ void FillTableSendLive(
 				+ QString::fromUtf8(" 秒后发送");
 			statusColor = QColor(37, 99, 235);
 		}
-		rowInner->add(object_ptr<SentenceHead>(
+		const auto head = rowInner->add(object_ptr<SentenceHead>(
 			rowInner,
 			QString::fromUtf8("#") + item.row.seq,
 			accountName,
@@ -1651,6 +1790,9 @@ void FillTableSendLive(
 			status,
 			statusColor,
 			rowIndex));
+		if (active) {
+			activeHead = head;
+		}
 		if (!item.row.replySeq.isEmpty()) {
 			rowInner->add(
 				object_ptr<ReplyBadge>(
@@ -1715,6 +1857,29 @@ void FillTableSendLive(
 			}
 		}
 	}
+	TableSend::Engine::Instance().countdownTicks() | rpl::on_next([=] {
+		const auto *current = TableSend::Engine::Instance().task(taskId);
+		if (!current) {
+			return;
+		}
+		const auto text = (current->status == TableSend::TaskStatus::WaitingSlot)
+			? (QString::fromUtf8("等待时段 ") + current->waitUntil)
+			: (QString::fromUtf8("下句 ")
+				+ QString::number(current->countdown)
+				+ QString::fromUtf8(" 秒后"));
+		right->setText(text);
+		right->resizeToWidth(right->textMaxWidth());
+		if (meta->width() > 0) {
+			right->moveToRight(0, 0, meta->width());
+		}
+		if (activeHead) {
+			activeHead->setStatus(
+				QString::fromUtf8("⏳ ")
+					+ QString::number(current->countdown)
+					+ QString::fromUtf8(" 秒后发送"),
+				QColor(37, 99, 235));
+		}
+	}, layout->lifetime());
 	Ui::AddSkip(layout, 8);
 }
 

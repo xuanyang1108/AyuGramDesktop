@@ -27,7 +27,9 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QHash>
 #include <QtCore/QSaveFile>
+#include <QtCore/QSet>
 #include <QtCore/QTextCodec>
 #include <QtCore/QTime>
 #include <QtCore/QUuid>
@@ -143,7 +145,7 @@ using json = nlohmann::json;
 	const auto bytes = zip.readFileContent(
 		name,
 		zlib::kCaseInsensitive,
-		8 * 1024 * 1024);
+		256 * 1024 * 1024);
 	return QString::fromUtf8(bytes);
 }
 
@@ -230,6 +232,7 @@ using json = nlohmann::json;
 	if (!table.empty() && HeaderRow(table.front())) {
 		start = 1;
 	}
+	rows.reserve(table.size() > size_t(start) ? table.size() - size_t(start) : 0);
 	auto index = 0;
 	for (auto i = start; i < int(table.size()); ++i) {
 		const auto &cells = table[i];
@@ -386,16 +389,53 @@ using json = nlohmann::json;
 	return slots;
 }
 
-void Recount(ScriptTask &task) {
-	task.sentCount = 0;
-	task.skippedCount = 0;
-	for (const auto &item : task.queue) {
-		if (item.state == RowState::Sent) {
-			++task.sentCount;
-		} else if (item.state == RowState::Error) {
-			++task.skippedCount;
+void FillRoles(ScriptTask &task) {
+	task.roles.clear();
+	auto seen = QSet<QString>();
+	task.roles.reserve(16);
+	for (const auto &row : task.rows) {
+		if (row.role.isEmpty() || seen.contains(row.role)) {
+			continue;
 		}
+		seen.insert(row.role);
+		task.roles.push_back(row.role);
 	}
+}
+
+[[nodiscard]] bool ReadTableFile(
+		const QString &path,
+		std::vector<Row> &rows,
+		QString &error) {
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		error = QString::fromUtf8("打不开这个文件");
+		return false;
+	}
+	const auto bytes = file.readAll();
+	auto table = std::vector<QStringList>();
+	const auto suffix = QFileInfo(path).suffix().toLower();
+	if (suffix == QStringLiteral("xlsx")) {
+		auto zip = zlib::FileToRead(bytes);
+		const auto shared = ParseSharedStrings(
+			ReadZipEntry(zip, "xl/sharedStrings.xml"));
+		const auto sheet = ReadZipEntry(zip, "xl/worksheets/sheet1.xml");
+		if (sheet.isEmpty()) {
+			error = QString::fromUtf8("这个 Excel 里没有可读取的工作表");
+			return false;
+		}
+		table = ParseSheet(sheet, shared);
+	} else {
+		const auto separator = (suffix == QStringLiteral("tsv"))
+			? QLatin1Char('\t')
+			: QLatin1Char(',');
+		table = ParseCsv(DecodeBytes(bytes), separator);
+	}
+	rows = RowsFromTable(table);
+	if (rows.empty()) {
+		error = QString::fromUtf8("表格里没有可发送的内容");
+		return false;
+	}
+	return true;
 }
 
 } // namespace
@@ -463,20 +503,19 @@ void Engine::removeTask(const QString &id) {
 
 void Engine::saveTask(const ScriptTask &task) {
 	if (auto *current = this->task(task.id)) {
-		const auto status = current->status;
-		const auto queue = current->queue;
-		const auto sentIds = current->sentIds;
-		const auto cursor = current->cursor;
-		const auto countdown = current->countdown;
-		*current = task;
-		if (status == TaskStatus::Running || status == TaskStatus::WaitingSlot || status == TaskStatus::Paused) {
-			current->status = status;
-			current->queue = queue;
-			current->sentIds = sentIds;
-			current->cursor = cursor;
-			current->countdown = countdown;
-			Recount(*current);
+		current->name = task.name;
+		current->targets = task.targets;
+		current->excelPath = task.excelPath;
+		current->fileName = task.fileName;
+		current->accountRole = task.accountRole;
+		current->slots = task.slots;
+		current->autoReply = task.autoReply;
+		current->skipOnMuted = task.skipOnMuted;
+		if (current->rows.empty() && !task.rows.empty()) {
+			current->rows = task.rows;
+			current->roles = task.roles;
 		}
+		rebuildRoleIndex(*current);
 	}
 	save();
 	bump();
@@ -493,39 +532,37 @@ bool Engine::importFile(const QString &id, const QString &path) {
 		_importError = QString::fromUtf8("找不到这个任务");
 		return false;
 	}
-	auto file = QFile(path);
-	if (!file.open(QIODevice::ReadOnly)) {
-		_importError = QString::fromUtf8("打不开这个文件");
+	auto rows = std::vector<Row>();
+	if (!ReadTableFile(path, rows, _importError)) {
 		return false;
 	}
-	const auto bytes = file.readAll();
-	auto table = std::vector<QStringList>();
+	task->rows = std::move(rows);
+	FillRoles(*task);
 	const auto suffix = QFileInfo(path).suffix().toLower();
-	if (suffix == QStringLiteral("xlsx")) {
-		auto zip = zlib::FileToRead(bytes);
-		const auto shared = ParseSharedStrings(
-			ReadZipEntry(zip, "xl/sharedStrings.xml"));
-		const auto sheet = ReadZipEntry(zip, "xl/worksheets/sheet1.xml");
-		if (sheet.isEmpty()) {
-			_importError = QString::fromUtf8("这个 Excel 里没有可读取的工作表");
-			return false;
+	const auto stored = cWorkingDir()
+		+ u"tdata/ayu_table_"_q
+		+ id
+		+ u"."_q
+		+ (suffix.isEmpty() ? u"csv"_q : suffix);
+	if (QFileInfo(path).absoluteFilePath() != QFileInfo(stored).absoluteFilePath()) {
+		QFile::remove(stored);
+		if (!QFile::copy(path, stored)) {
+			task->excelPath = path;
+		} else {
+			task->excelPath = stored;
 		}
-		table = ParseSheet(sheet, shared);
 	} else {
-		const auto separator = (suffix == QStringLiteral("tsv"))
-			? QLatin1Char('\t')
-			: QLatin1Char(',');
-		table = ParseCsv(DecodeBytes(bytes), separator);
+		task->excelPath = path;
 	}
-	task->rows = RowsFromTable(table);
-	task->excelPath = path;
 	task->fileName = QFileInfo(path).fileName();
+	task->queue.clear();
+	task->sentIds.clear();
+	task->cursor = 0;
+	task->sentCount = 0;
+	task->skippedCount = 0;
+	task->status = TaskStatus::Idle;
 	if (task->name.isEmpty() || task->name == QString::fromUtf8("未命名任务")) {
 		task->name = QFileInfo(path).completeBaseName();
-	}
-	if (task->rows.empty()) {
-		_importError = QString::fromUtf8("表格里没有可发送的内容");
-		return false;
 	}
 	autoMatch(id);
 	save();
@@ -538,7 +575,10 @@ void Engine::autoMatch(const QString &id) {
 	if (!task) {
 		return;
 	}
-	const auto roles = TaskRoles(*task);
+	if (task->roles.empty() && !task->rows.empty()) {
+		FillRoles(*task);
+	}
+	rebuildRoleIndex(*task);
 	for (const auto &account : Core::App().domain().orderedAccounts()) {
 		if (!account->sessionExists()) {
 			continue;
@@ -550,21 +590,15 @@ void Engine::autoMatch(const QString &id) {
 		}
 		const auto remark = ReadRemark(session.userId());
 		const auto name = session.user()->name();
-		for (const auto &role : roles) {
-			auto taken = false;
-			for (const auto &[otherId, otherRole] : task->accountRole) {
-				if (otherRole == role) {
-					taken = true;
-					break;
-				}
-			}
-			if (taken) {
+		for (const auto &role : task->roles) {
+			if (task->roleAccount.contains(role)) {
 				continue;
 			}
 			if (remark == role || name == role
 				|| (!remark.isEmpty() && remark.contains(role))
 				|| name.contains(role)) {
 				task->accountRole[accountId] = role;
+				task->roleAccount.insert(role, accountId);
 				break;
 			}
 		}
@@ -597,6 +631,7 @@ QString Engine::validate(const QString &id) const {
 	for (const auto &row : task->rows) {
 		if (accountForRole(*task, row.role)) {
 			++sendable;
+			break;
 		}
 	}
 	if (!sendable) {
@@ -616,24 +651,28 @@ void Engine::start(const QString &id) {
 		bump();
 		return;
 	}
-	task->queue.clear();
-	task->sentIds.clear();
-	for (const auto &row : task->rows) {
-		auto item = QueueItem();
-		item.row = row;
-		item.accountId = accountForRole(*task, row.role);
-		for (const auto &target : task->targets) {
-			auto group = GroupResult();
-			group.peerId = target.peerId;
-			item.groups.push_back(group);
+	rebuildRoleIndex(*task);
+	const auto resume = task->queue.size() == task->rows.size()
+		&& !task->rows.empty()
+		&& task->cursor > 0
+		&& task->cursor < int(task->queue.size())
+		&& task->status != TaskStatus::Finished;
+	if (!resume) {
+		rebuildQueue(*task);
+		task->sentIds.clear();
+		task->cursor = 0;
+		task->sentCount = 0;
+		task->skippedCount = 0;
+	} else {
+		for (auto &item : task->queue) {
+			if (item.state == RowState::Queued || item.state == RowState::Countdown) {
+				item.accountId = accountForRole(*task, item.row.role);
+			}
 		}
-		task->queue.push_back(std::move(item));
 	}
-	task->cursor = 0;
-	task->sentCount = 0;
-	task->skippedCount = 0;
 	task->status = TaskStatus::Running;
 	_pending[id] = 0;
+	save();
 	pump(id);
 }
 
@@ -688,13 +727,16 @@ void Engine::skipCurrent(const QString &id) {
 	}
 	_pending[id] = 0;
 	auto &item = task->queue[task->cursor];
+	if (item.state != RowState::Error) {
+		++task->skippedCount;
+	}
 	item.state = RowState::Error;
 	item.error = QString::fromUtf8("已手动跳过");
 	++task->cursor;
-	Recount(*task);
 	if (task->status == TaskStatus::Running || task->status == TaskStatus::WaitingSlot) {
 		pump(id);
 	} else {
+		save();
 		bump();
 	}
 }
@@ -776,6 +818,10 @@ rpl::producer<> Engine::changes() const {
 	return _changes.events();
 }
 
+rpl::producer<> Engine::countdownTicks() const {
+	return _ticks.events();
+}
+
 void Engine::pump(const QString &id) {
 	auto *task = this->task(id);
 	if (!task || (task->status != TaskStatus::Running && task->status != TaskStatus::WaitingSlot)) {
@@ -814,16 +860,32 @@ void Engine::pump(const QString &id) {
 		+ QString::fromUtf8(" ~ ")
 		+ QString::number(slot->maxSec)
 		+ QString::fromUtf8(" 秒");
-	auto &item = task->queue[task->cursor];
-	item.accountId = accountForRole(*task, item.row.role);
-	if (!item.accountId) {
+	auto skipped = false;
+	while (task->cursor < int(task->queue.size())) {
+		auto &item = task->queue[task->cursor];
+		item.accountId = accountForRole(*task, item.row.role);
+		if (item.accountId) {
+			break;
+		}
+		if (item.state != RowState::Error) {
+			++task->skippedCount;
+		}
 		item.state = RowState::Error;
 		item.error = QString::fromUtf8("未分配小号（已跳过）");
 		++task->cursor;
-		Recount(*task);
-		pump(id);
+		skipped = true;
+	}
+	if (task->cursor >= int(task->queue.size())) {
+		task->status = TaskStatus::Finished;
+		task->countdown = 0;
+		save();
+		bump();
 		return;
 	}
+	if (skipped) {
+		save();
+	}
+	auto &item = task->queue[task->cursor];
 	item.state = RowState::Countdown;
 	schedule(id, RandomBetween(slot->minSec, slot->maxSec));
 }
@@ -846,7 +908,7 @@ void Engine::schedule(const QString &id, int seconds) {
 		if (current->status == TaskStatus::WaitingSlot) {
 			if (current->countdown > 1) {
 				--current->countdown;
-				bump();
+				tick();
 				if (const auto timer = _timers.find(id); timer != _timers.end()) {
 					timer->second->timer.callOnce(1000);
 				}
@@ -861,7 +923,7 @@ void Engine::schedule(const QString &id, int seconds) {
 		}
 		if (current->countdown > 1) {
 			--current->countdown;
-			bump();
+			tick();
 			if (const auto timer = _timers.find(id); timer != _timers.end()) {
 				timer->second->timer.callOnce(1000);
 			}
@@ -1000,14 +1062,14 @@ void Engine::sendGroup(
 	auto flags = MTPmessages_SendMessage::Flags(Flag::f_no_webpage);
 	auto reply = MTPInputReplyTo();
 	if (task->autoReply && !item.row.replySeq.isEmpty()) {
-		const auto groupIds = task->sentIds.find(GroupKey(group.peerId));
-		if (groupIds != task->sentIds.end()) {
-			const auto found = groupIds->second.find(item.row.replySeq);
-			if (found != groupIds->second.end() && found->second) {
+		const auto groupIds = task->sentIds.constFind(GroupKey(group.peerId));
+		if (groupIds != task->sentIds.cend()) {
+			const auto found = groupIds->constFind(item.row.replySeq);
+			if (found != groupIds->cend() && found.value()) {
 				flags |= Flag::f_reply_to;
 				reply = MTP_inputReplyToMessage(
 					MTP_flags(0),
-					MTP_int(int(found->second)),
+					MTP_int(int(found.value())),
 					MTP_int(0),
 					MTPInputPeer(),
 					MTP_string(QString()),
@@ -1123,6 +1185,7 @@ void Engine::finishGroup(
 			firstError = result.error;
 		}
 	}
+	const auto previous = item.state;
 	if (anySent && firstError.isEmpty()) {
 		item.state = RowState::Sent;
 		item.sentAt = sentAt;
@@ -1137,9 +1200,21 @@ void Engine::finishGroup(
 			? QString::fromUtf8("这句没有发出去")
 			: firstError;
 	}
-	Recount(*task);
+	if (previous == RowState::Sent) {
+		--task->sentCount;
+	} else if (previous == RowState::Error) {
+		--task->skippedCount;
+	}
+	if (item.state == RowState::Sent) {
+		++task->sentCount;
+	} else {
+		++task->skippedCount;
+	}
+	task->sentCount = std::max(task->sentCount, 0);
+	task->skippedCount = std::max(task->skippedCount, 0);
 	if (advance && index == task->cursor) {
 		++task->cursor;
+		save();
 		if (task->status == TaskStatus::Running || task->status == TaskStatus::WaitingSlot) {
 			pump(id);
 			return;
@@ -1152,6 +1227,10 @@ void Engine::finishGroup(
 std::uint64_t Engine::accountForRole(
 		const ScriptTask &task,
 		const QString &role) const {
+	const auto found = task.roleAccount.constFind(role);
+	if (found != task.roleAccount.cend()) {
+		return found.value();
+	}
 	for (const auto &[accountId, mapped] : task.accountRole) {
 		if (mapped == role) {
 			return accountId;
@@ -1174,6 +1253,31 @@ void Engine::bump() {
 	_changes.fire({});
 }
 
+void Engine::tick() {
+	_ticks.fire({});
+}
+
+void Engine::rebuildRoleIndex(ScriptTask &task) {
+	task.roleAccount.clear();
+	for (const auto &[accountId, role] : task.accountRole) {
+		if (!role.isEmpty()) {
+			task.roleAccount.insert(role, accountId);
+		}
+	}
+}
+
+void Engine::rebuildQueue(ScriptTask &task) {
+	rebuildRoleIndex(task);
+	task.queue.clear();
+	task.queue.reserve(task.rows.size());
+	for (const auto &row : task.rows) {
+		auto item = QueueItem();
+		item.row = row;
+		item.accountId = accountForRole(task, row.role);
+		task.queue.push_back(std::move(item));
+	}
+}
+
 void Engine::load() {
 	auto file = QFile(Path());
 	if (!file.open(QIODevice::ReadOnly)) {
@@ -1191,10 +1295,15 @@ void Engine::load() {
 			auto task = ScriptTask();
 			task.id = QString::fromStdString(entry.value("id", std::string()));
 			task.name = QString::fromStdString(entry.value("name", std::string()));
-			task.excelPath = QString::fromStdString(entry.value("excelPath", std::string()));
+			task.excelPath = QString::fromStdString(entry.value(
+				"filePath",
+				entry.value("excelPath", std::string())));
 			task.fileName = QString::fromStdString(entry.value("fileName", std::string()));
 			task.autoReply = entry.value("autoReply", true);
 			task.skipOnMuted = entry.value("skipOnMuted", true);
+			task.cursor = entry.value("cursor", 0);
+			task.sentCount = entry.value("sentCount", 0);
+			task.skippedCount = entry.value("skippedCount", 0);
 			if (entry.contains("targets") && entry["targets"].is_array()) {
 				for (const auto &target : entry["targets"]) {
 					auto group = TargetGroup();
@@ -1204,7 +1313,13 @@ void Engine::load() {
 					task.targets.push_back(std::move(group));
 				}
 			}
-			if (entry.contains("rows") && entry["rows"].is_array()) {
+			auto loadedRows = false;
+			if (!task.excelPath.isEmpty() && QFileInfo::exists(task.excelPath)) {
+				auto error = QString();
+				loadedRows = ReadTableFile(task.excelPath, task.rows, error);
+			}
+			if (!loadedRows && entry.contains("rows") && entry["rows"].is_array()) {
+				task.rows.reserve(entry["rows"].size());
 				for (const auto &row : entry["rows"]) {
 					auto item = Row();
 					item.seq = QString::fromStdString(row.value("seq", std::string()));
@@ -1235,6 +1350,25 @@ void Engine::load() {
 			}
 			if (task.id.isEmpty()) {
 				task.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+			}
+			FillRoles(task);
+			rebuildRoleIndex(task);
+			if (!task.rows.empty()) {
+				rebuildQueue(task);
+				if (task.cursor < 0) {
+					task.cursor = 0;
+				}
+				if (task.cursor > int(task.queue.size())) {
+					task.cursor = int(task.queue.size());
+				}
+				for (auto i = 0; i < task.cursor && i < int(task.queue.size()); ++i) {
+					task.queue[i].state = RowState::Sent;
+				}
+				if (task.cursor > 0 && task.cursor < int(task.queue.size())) {
+					task.status = TaskStatus::Paused;
+				} else if (task.cursor >= int(task.queue.size()) && !task.queue.empty()) {
+					task.status = TaskStatus::Finished;
+				}
 			}
 			_tasks.push_back(std::move(task));
 		}
@@ -1269,15 +1403,6 @@ void Engine::save() const {
 				{ "username", target.username.toStdString() },
 			});
 		}
-		auto rows = json::array();
-		for (const auto &row : task.rows) {
-			rows.push_back({
-				{ "seq", row.seq.toStdString() },
-				{ "role", row.role.toStdString() },
-				{ "text", row.text.toStdString() },
-				{ "replySeq", row.replySeq.toStdString() },
-			});
-		}
 		auto slots = json::array();
 		for (const auto &slot : task.slots) {
 			slots.push_back({
@@ -1294,12 +1419,15 @@ void Engine::save() const {
 		tasks.push_back({
 			{ "id", task.id.toStdString() },
 			{ "name", task.name.toStdString() },
+			{ "filePath", task.excelPath.toStdString() },
 			{ "excelPath", task.excelPath.toStdString() },
 			{ "fileName", task.fileName.toStdString() },
 			{ "autoReply", task.autoReply },
 			{ "skipOnMuted", task.skipOnMuted },
+			{ "cursor", task.cursor },
+			{ "sentCount", task.sentCount },
+			{ "skippedCount", task.skippedCount },
 			{ "targets", targets },
-			{ "rows", rows },
 			{ "slots", slots },
 			{ "roles", roles },
 		});
@@ -1344,14 +1472,17 @@ QString AccountMuted(Main::Session *session, const TargetGroup &target) {
 }
 
 std::vector<QString> TaskRoles(const ScriptTask &task) {
+	if (!task.roles.empty() || task.rows.empty()) {
+		return task.roles;
+	}
 	auto result = std::vector<QString>();
+	auto seen = QSet<QString>();
 	for (const auto &row : task.rows) {
-		if (row.role.isEmpty()) {
+		if (row.role.isEmpty() || seen.contains(row.role)) {
 			continue;
 		}
-		if (std::find(result.begin(), result.end(), row.role) == result.end()) {
-			result.push_back(row.role);
-		}
+		seen.insert(row.role);
+		result.push_back(row.role);
 	}
 	return result;
 }
@@ -1359,15 +1490,17 @@ std::vector<QString> TaskRoles(const ScriptTask &task) {
 int MissingRoles(const ScriptTask &task) {
 	auto missing = 0;
 	for (const auto &role : TaskRoles(task)) {
-		auto found = false;
-		for (const auto &[accountId, mapped] : task.accountRole) {
-			if (mapped == role) {
-				found = true;
-				break;
+		if (!task.roleAccount.contains(role)) {
+			auto found = false;
+			for (const auto &[accountId, mapped] : task.accountRole) {
+				if (mapped == role) {
+					found = true;
+					break;
+				}
 			}
-		}
-		if (!found) {
-			++missing;
+			if (!found) {
+				++missing;
+			}
 		}
 	}
 	return missing;

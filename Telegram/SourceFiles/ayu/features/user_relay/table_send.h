@@ -8,6 +8,7 @@
 
 #include "rpl/event_stream.h"
 
+#include <QtCore/QHash>
 #include <QtCore/QString>
 
 #include <cstdint>
@@ -82,7 +83,9 @@ struct ScriptTask {
 	QString excelPath;
 	QString fileName;
 	std::vector<Row> rows;
+	std::vector<QString> roles;
 	std::map<std::uint64_t, QString> accountRole;
+	QHash<QString, std::uint64_t> roleAccount;
 	std::vector<TimeSlot> slots;
 	bool autoReply = true;
 	bool skipOnMuted = true;
@@ -94,7 +97,7 @@ struct ScriptTask {
 	QString waitUntil;
 	QString slotNote;
 	std::vector<QueueItem> queue;
-	std::map<QString, std::map<QString, std::int64_t>> sentIds;
+	QHash<QString, QHash<QString, std::int64_t>> sentIds;
 };
 
 class Engine final {
@@ -133,6 +136,7 @@ public:
 		const QString &exceptId) const;
 
 	[[nodiscard]] rpl::producer<> changes() const;
+	[[nodiscard]] rpl::producer<> countdownTicks() const;
 
 private:
 	Engine();
@@ -140,6 +144,9 @@ private:
 	void load();
 	void save() const;
 	void bump();
+	void tick();
+	void rebuildQueue(ScriptTask &task);
+	void rebuildRoleIndex(ScriptTask &task);
 	void pump(const QString &id);
 	void schedule(const QString &id, int seconds);
 	void sendRow(const QString &id, int index, std::uint64_t accountId, bool advance);
@@ -168,6 +175,8 @@ private:
 	QString _importError;
 	bool _loaded = false;
 	rpl::event_stream<> _changes;
+	rpl::event_stream<> _ticks;
+
 };
 
 [[nodiscard]] bool WriteTemplate(const QString &path);
