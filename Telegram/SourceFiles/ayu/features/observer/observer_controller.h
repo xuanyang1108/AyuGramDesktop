@@ -34,6 +34,7 @@ public:
 	void syncTargets();
 	void backfillSelected();
 	void backfillToday();
+	void backfillPeer(std::int64_t peerId);
 
 	[[nodiscard]] const Config &config() const;
 	[[nodiscard]] const CollectedData &data() const;
@@ -59,6 +60,10 @@ public:
 
 	[[nodiscard]] QString exportCsv();
 	[[nodiscard]] QString exportExcel();
+	[[nodiscard]] QString exportExcelSplit();
+	[[nodiscard]] QString exportExcelCombined();
+	[[nodiscard]] QString exportBlacklist();
+	[[nodiscard]] QString exportChannelLinks(std::int64_t peerId);
 	void openExportDir();
 	void pushNow();
 	void setBotToken(const QString &token);
@@ -70,6 +75,10 @@ public:
 	[[nodiscard]] std::vector<SpamHit> previewSpam() const;
 	[[nodiscard]] int spamCountForSelected() const;
 	[[nodiscard]] QString pushStatusText() const;
+	[[nodiscard]] bool blacklisted(std::int64_t userId) const;
+	[[nodiscard]] const std::vector<BlacklistEntry> &blacklist() const;
+	void addBlacklist(std::int64_t userId, const QString &name, const QString &source);
+	void removeBlacklist(std::int64_t userId);
 
 private:
 	explicit Controller(not_null<Main::Session*> session);
@@ -89,6 +98,7 @@ private:
 	const not_null<Main::Session*> _session;
 	Config _config;
 	CollectedData _data;
+	std::vector<BlacklistEntry> _blacklist;
 	MTP::Sender _api;
 	base::Timer _saveTimer;
 	base::Timer _pushTimer;

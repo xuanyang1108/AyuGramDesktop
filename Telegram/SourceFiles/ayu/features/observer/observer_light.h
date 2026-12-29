@@ -10,6 +10,7 @@
 
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QDialog>
+#include <QtGui/QPainter>
 #include <QtWidgets/QLineEdit>
 
 namespace Ayu::Observer {
@@ -93,6 +94,7 @@ protected:
 };
 
 void PaintLightSurface(QWidget *widget, QColor color);
+void PaintChatWallpaper(QPainter &p, const QRect &rect);
 void StyleLightField(QLineEdit *field);
 [[nodiscard]] QLineEdit *MakeLightField(QWidget *parent, const QString &placeholder);
 

@@ -7,7 +7,9 @@ using "window/window.style";
 
 observerCollapsedWidth: 800px;
 observerPanelWidth: 500px;
+observerDetailWidth: 460px;
 observerExpandedWidth: 1300px;
+observerDetailExpandedWidth: 1760px;
 observerHeaderHeight: 44px;
 observerStatusHeight: 32px;
 observerRowHeight: 42px;

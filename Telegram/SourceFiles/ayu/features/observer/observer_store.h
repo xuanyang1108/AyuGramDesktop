@@ -16,6 +16,7 @@ namespace Ayu::Observer {
 [[nodiscard]] QString ConfigPath();
 [[nodiscard]] QString DataPath();
 [[nodiscard]] QString ExportDir();
+[[nodiscard]] QString BlacklistPath();
 
 [[nodiscard]] Config LoadConfig();
 void SaveConfig(const Config &config);
@@ -23,6 +24,9 @@ void SaveConfig(const Config &config);
 
 [[nodiscard]] CollectedData LoadData();
 void SaveData(const CollectedData &data);
+
+[[nodiscard]] std::vector<BlacklistEntry> LoadBlacklist();
+void SaveBlacklist(const std::vector<BlacklistEntry> &rows);
 
 [[nodiscard]] TargetToggle *FindTarget(Config &config, std::int64_t peerId);
 [[nodiscard]] const TargetToggle *FindTarget(

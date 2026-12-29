@@ -8,6 +8,7 @@
 
 #include "styles/style_observer.h"
 #include "ui/painter.h"
+#include "window/themes/window_theme.h"
 
 #include <QtGui/QPainterPath>
 
@@ -63,6 +64,23 @@ void PaintLightSurface(QWidget *widget, QColor color) {
 	palette.setColor(QPalette::WindowText, QColor(0x0F, 0x17, 0x2A));
 	palette.setColor(QPalette::Text, QColor(0x0F, 0x17, 0x2A));
 	widget->setPalette(palette);
+}
+
+void PaintChatWallpaper(QPainter &p, const QRect &rect) {
+	const auto background = Window::Theme::Background();
+	const auto &image = background->prepared();
+	if (image.isNull()) {
+		p.fillRect(rect, QColor(0xD7, 0xE6, 0xC8));
+		return;
+	}
+	if (background->tile()) {
+		const auto &tile = background->preparedForTiled().isNull()
+			? image
+			: background->preparedForTiled();
+		p.drawTiledPixmap(rect, QPixmap::fromImage(tile));
+		return;
+	}
+	p.drawImage(rect, image);
 }
 
 void StyleLightField(QLineEdit *field) {

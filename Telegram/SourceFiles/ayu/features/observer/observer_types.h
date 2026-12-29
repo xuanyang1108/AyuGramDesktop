@@ -87,9 +87,20 @@ struct ChannelRow {
 	std::string title;
 	std::string link;
 	std::string note;
+	std::string extracted;
+	int views = 0;
+	int linkCount = 0;
+	int buttonCount = 0;
 	bool spam = false;
 	int repeatIndex = 1;
 	std::int64_t timestamp = 0;
+};
+
+struct BlacklistEntry {
+	std::int64_t userId = 0;
+	std::string displayName;
+	std::string source;
+	std::string addedAt;
 };
 
 struct SpamHit {

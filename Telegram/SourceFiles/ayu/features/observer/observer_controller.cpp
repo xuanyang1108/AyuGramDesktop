@@ -46,6 +46,7 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 
+#include <algorithm>
 #include <deque>
 #include <map>
 #include <set>
@@ -109,6 +110,7 @@ Controller::Controller(not_null<Main::Session*> session)
 , _chunkTimer([=] { sendNextChunk(); }) {
 	_config = LoadConfig();
 	_data = LoadData();
+	_blacklist = LoadBlacklist();
 	if (_config.selectedDate.empty()) {
 		_config.selectedDate = TodayBeijing().toStdString();
 	}
@@ -222,6 +224,14 @@ void Controller::syncTargets() {
 }
 
 void Controller::backfillToday() {
+	_config.selectedDate = TodayBeijing().toStdString();
+	saveSoon();
+	backfillSelected();
+	bump();
+}
+
+void Controller::backfillPeer(std::int64_t peerId) {
+	_config.selectedPeerId = peerId;
 	_config.selectedDate = TodayBeijing().toStdString();
 	saveSoon();
 	backfillSelected();
@@ -547,7 +557,8 @@ std::vector<SpeakerRow> Controller::previewSpeakers() const {
 	auto result = std::vector<SpeakerRow>();
 	for (const auto &row : _data.speakers) {
 		if (row.peerId == _config.selectedPeerId
-			&& row.date == _config.selectedDate) {
+			&& row.date == _config.selectedDate
+			&& !blacklisted(row.userId)) {
 			result.push_back(row);
 		}
 	}
@@ -558,7 +569,8 @@ std::vector<TextRow> Controller::previewTexts() const {
 	auto result = std::vector<TextRow>();
 	for (const auto &row : _data.texts) {
 		if (row.peerId == _config.selectedPeerId
-			&& row.date == _config.selectedDate) {
+			&& row.date == _config.selectedDate
+			&& !blacklisted(row.userId)) {
 			result.push_back(row);
 		}
 	}
@@ -865,6 +877,48 @@ void Controller::collectChannel(
 	}
 	const auto snippet = FirstLineSnippet(
 		text.isEmpty() ? u"无文字内容"_q : text);
+	auto extracted = QStringList();
+	auto links = 0;
+	auto buttons = 0;
+	auto rest = text;
+	while (true) {
+		const auto http = rest.indexOf(u"http"_q);
+		const auto at = rest.indexOf(u'@');
+		const auto tme = rest.indexOf(u"t.me/"_q);
+		auto pos = -1;
+		if (http >= 0) {
+			pos = http;
+		}
+		if (tme >= 0 && (pos < 0 || tme < pos)) {
+			pos = tme;
+		}
+		if (at >= 0 && (pos < 0 || at < pos)) {
+			pos = at;
+		}
+		if (pos < 0) {
+			break;
+		}
+		auto end = pos;
+		while (end < rest.size() && !rest[end].isSpace()) {
+			++end;
+		}
+		extracted.push_back(rest.mid(pos, end - pos));
+		++links;
+		rest = rest.mid(end);
+	}
+	if (const auto markup = item->inlineReplyMarkup()) {
+		for (const auto &row : markup->data.rows) {
+			for (const auto &button : row) {
+				++buttons;
+				if (button.type == HistoryMessageMarkupButton::Type::Url) {
+					extracted.push_back(
+						button.text + '(' + QString::fromUtf8(button.data) + ')');
+				} else {
+					extracted.push_back(button.text);
+				}
+			}
+		}
+	}
 	_data.channels.push_back({
 		.date = BeijingDate(item->date()).toStdString(),
 		.time = BeijingTime(item->date()).toStdString(),
@@ -878,12 +932,86 @@ void Controller::collectChannel(
 			peer->username(),
 			BareId(peer),
 			std::int32_t(item->id.bare)).toStdString(),
+		.note = QString(),
+		.extracted = extracted.join(u" | "_q).toStdString(),
+		.views = item->viewsCount(),
+		.linkCount = links,
+		.buttonCount = buttons,
 		.spam = false,
 		.timestamp = item->date(),
 	});
 	RecountSpam(_data, _config.spam);
 	saveSoon();
 	bump();
+}
+
+bool Controller::blacklisted(std::int64_t userId) const {
+	for (const auto &row : _blacklist) {
+		if (row.userId == userId) {
+			return true;
+		}
+	}
+	return false;
+}
+
+const std::vector<BlacklistEntry> &Controller::blacklist() const {
+	return _blacklist;
+}
+
+void Controller::addBlacklist(
+		std::int64_t userId,
+		const QString &name,
+		const QString &source) {
+	if (!userId || blacklisted(userId)) {
+		return;
+	}
+	_blacklist.push_back({
+		.userId = userId,
+		.displayName = name.toStdString(),
+		.source = source.toStdString(),
+		.addedAt = BeijingStamp(base::unixtime::now()).toStdString(),
+	});
+	SaveBlacklist(_blacklist);
+	bump();
+}
+
+void Controller::removeBlacklist(std::int64_t userId) {
+	_blacklist.erase(
+		std::remove_if(_blacklist.begin(), _blacklist.end(), [&](const BlacklistEntry &row) {
+			return row.userId == userId;
+		}),
+		_blacklist.end());
+	SaveBlacklist(_blacklist);
+	bump();
+}
+
+QString Controller::exportExcelSplit() {
+	auto last = QString();
+	for (const auto &target : _config.targets) {
+		if (!target.collect.enabled) {
+			continue;
+		}
+		auto copy = _config;
+		copy.selectedPeerId = target.peerId;
+		last = WriteExcel(_data, copy, ExportDir());
+	}
+	return last.isEmpty() ? ExportDir() : last;
+}
+
+QString Controller::exportExcelCombined() {
+	auto copy = _config;
+	copy.selectedPeerId = 0;
+	return WriteExcel(_data, copy, ExportDir());
+}
+
+QString Controller::exportBlacklist() {
+	return WriteBlacklistExcel(_blacklist, ExportDir());
+}
+
+QString Controller::exportChannelLinks(std::int64_t peerId) {
+	auto copy = _config;
+	copy.selectedPeerId = peerId;
+	return WriteExcel(_data, copy, ExportDir());
 }
 
 void Start(not_null<Main::Session*> session) {

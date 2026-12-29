@@ -75,6 +75,10 @@ QString ExportDir() {
 	return InstanceDir() + u"observer_export"_q;
 }
 
+QString BlacklistPath() {
+	return InstanceDir() + u"observer_blacklist.json"_q;
+}
+
 Config LoadConfigFrom(const QString &path) {
 	auto config = Config();
 	const auto root = ReadJson(path);
@@ -271,6 +275,10 @@ CollectedData LoadData() {
 				.title = row.value("title", std::string()),
 				.link = row.value("link", std::string()),
 				.note = row.value("note", std::string()),
+				.extracted = row.value("extracted", std::string()),
+				.views = row.value("views", 0),
+				.linkCount = row.value("linkCount", 0),
+				.buttonCount = row.value("buttonCount", 0),
 				.spam = row.value("spam", false),
 				.repeatIndex = row.value("repeatIndex", 1),
 				.timestamp = row.value("timestamp", std::int64_t(0)),
@@ -331,6 +339,10 @@ void SaveData(const CollectedData &data) {
 			{ "title", row.title },
 			{ "link", row.link },
 			{ "note", row.note },
+			{ "extracted", row.extracted },
+			{ "views", row.views },
+			{ "linkCount", row.linkCount },
+			{ "buttonCount", row.buttonCount },
 			{ "spam", row.spam },
 			{ "repeatIndex", row.repeatIndex },
 			{ "timestamp", row.timestamp },
@@ -359,6 +371,36 @@ const TargetToggle *FindTarget(const Config &config, std::int64_t peerId) {
 		}
 	}
 	return nullptr;
+}
+
+std::vector<BlacklistEntry> LoadBlacklist() {
+	auto rows = std::vector<BlacklistEntry>();
+	const auto root = ReadJson(BlacklistPath());
+	if (!root.is_array()) {
+		return rows;
+	}
+	for (const auto &row : root) {
+		rows.push_back({
+			.userId = row.value("userId", std::int64_t(0)),
+			.displayName = row.value("displayName", std::string()),
+			.source = row.value("source", std::string()),
+			.addedAt = row.value("addedAt", std::string()),
+		});
+	}
+	return rows;
+}
+
+void SaveBlacklist(const std::vector<BlacklistEntry> &rows) {
+	auto array = json::array();
+	for (const auto &row : rows) {
+		array.push_back({
+			{ "userId", row.userId },
+			{ "displayName", row.displayName },
+			{ "source", row.source },
+			{ "addedAt", row.addedAt },
+		});
+	}
+	WriteJson(BlacklistPath(), array);
 }
 
 } // namespace Ayu::Observer

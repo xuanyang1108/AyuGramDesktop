@@ -17,4 +17,8 @@ namespace Ayu::Observer {
 	const Config &config,
 	const QString &directory);
 
+[[nodiscard]] QString WriteBlacklistExcel(
+	const std::vector<BlacklistEntry> &rows,
+	const QString &directory);
+
 } // namespace Ayu::Observer

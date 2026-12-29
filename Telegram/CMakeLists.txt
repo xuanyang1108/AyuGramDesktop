@@ -269,6 +269,10 @@ set(ayugram_files
         ayu/features/observer/observer_light.h
         ayu/features/observer/observer_panel.cpp
         ayu/features/observer/observer_panel.h
+        ayu/features/observer/observer_detail.cpp
+        ayu/features/observer/observer_detail.h
+        ayu/features/observer/observer_env_dialog.cpp
+        ayu/features/observer/observer_env_dialog.h
         ayu/features/observer/observer_window.cpp
         ayu/features/observer/observer_window.h
         ayu/features/observer/observer_types.h

@@ -6,6 +6,8 @@
 // Copyright @Radolyn, 2026
 #pragma once
 
+#include <cstdint>
+
 namespace Window {
 class SessionController;
 class MainWindow;
@@ -19,6 +21,10 @@ void SetPanelOpen(not_null<Window::SessionController*> controller, bool open);
 [[nodiscard]] bool PanelOpen();
 [[nodiscard]] int PanelWidth();
 [[nodiscard]] int LockedWidth();
+void OpenDetail(std::int64_t peerId);
+void CloseDetail();
+[[nodiscard]] bool DetailOpen();
+[[nodiscard]] std::int64_t DetailPeer();
 void ApplyWindowLock(not_null<Window::MainWindow*> window);
 void LayoutPanel(not_null<Window::MainWindow*> window);
 

@@ -83,9 +83,9 @@ QString WriteExcel(
 		const Config &config,
 		const QString &directory) {
 	const auto target = FindTarget(config, config.selectedPeerId);
-	const auto title = target
-		? QString::fromStdString(target->title)
-		: u"observer"_q;
+	const auto title = (config.selectedPeerId == 0)
+		? u"整体汇总"_q
+		: (target ? QString::fromStdString(target->title) : u"observer"_q);
 	QDir().mkpath(directory);
 	const auto path = directory
 		+ '/'
@@ -94,9 +94,126 @@ QString WriteExcel(
 		+ QString::fromStdString(config.selectedDate)
 		+ u".xlsx"_q;
 
+	if (target && target->kind == TargetKind::Channel) {
+		auto posts = std::vector<ChannelRow>();
+		for (const auto &row : data.channels) {
+			if (row.peerId == config.selectedPeerId
+				&& row.date == config.selectedDate) {
+				posts.push_back(row);
+			}
+		}
+		auto sheet = QByteArray(
+			"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+			"<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\">");
+		const auto headers = std::array{
+			u"频道名字"_q, u"发布时间"_q, u"浏览量"_q, u"正文内容"_q, u"提取链接与按钮"_q, u"备注"_q };
+		for (auto i = 0; i != 6; ++i) {
+			sheet += Cell(QChar('A' + i) + u"1"_q, headers[i], 1);
+		}
+		sheet += "</row>";
+		auto excelRow = 2;
+		for (const auto &row : posts) {
+			const auto style = (row.repeatIndex >= config.spam.threshold)
+				? 3
+				: (row.repeatIndex >= config.spam.yellowThreshold ? 2 : 0);
+			sheet += "<row r=\"" + QByteArray::number(excelRow) + "\">";
+			sheet += Cell(u"A"_q + QString::number(excelRow), QString::fromStdString(row.channelTitle), style);
+			sheet += Cell(u"B"_q + QString::number(excelRow), QString::fromStdString(row.time), style);
+			sheet += Cell(u"C"_q + QString::number(excelRow), QString::number(row.views), style);
+			sheet += Cell(u"D"_q + QString::number(excelRow), QString::fromStdString(row.title), style);
+			sheet += Cell(u"E"_q + QString::number(excelRow), QString::fromStdString(row.extracted), style);
+			sheet += Cell(u"F"_q + QString::number(excelRow), QString::fromStdString(row.note), style);
+			sheet += "</row>";
+			++excelRow;
+		}
+		sheet += "</sheetData></worksheet>";
+		auto links = QByteArray(
+			"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+			"<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\">");
+		links += Cell(u"A1"_q, u"类型"_q, 1);
+		links += Cell(u"B1"_q, u"文字"_q, 1);
+		links += Cell(u"C1"_q, u"链接"_q, 1);
+		links += Cell(u"D1"_q, u"次数"_q, 1);
+		links += Cell(u"E1"_q, u"频道"_q, 1);
+		links += "</row>";
+		auto linkRow = 2;
+		for (const auto &row : posts) {
+			if (row.extracted.empty()) {
+				continue;
+			}
+			links += "<row r=\"" + QByteArray::number(linkRow) + "\">";
+			links += Cell(u"A"_q + QString::number(linkRow), u"链接"_q, 0);
+			links += Cell(u"B"_q + QString::number(linkRow), QString::fromStdString(row.extracted), 0);
+			links += Cell(u"C"_q + QString::number(linkRow), QString::fromStdString(row.link), 0);
+			links += Cell(u"D"_q + QString::number(linkRow), u"1"_q, 0);
+			links += Cell(u"E"_q + QString::number(linkRow), QString::fromStdString(row.channelTitle), 0);
+			links += "</row>";
+			++linkRow;
+		}
+		links += "</sheetData></worksheet>";
+		const auto zip = zipOpen(path.toUtf8().constData(), APPEND_STATUS_CREATE);
+		if (!zip) {
+			return QString();
+		}
+		const auto ok = AddFile(zip, u"[Content_Types].xml"_q,
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+				"<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+				"<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+				"<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+				"<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+				"<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+				"<Override PartName=\"/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+				"</Types>")
+			&& AddFile(zip, u"_rels/.rels"_q,
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+				"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>"
+				"</Relationships>")
+			&& AddFile(zip, u"xl/workbook.xml"_q,
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
+				" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+				"<sheets>"
+				"<sheet name=\"频道帖子明细\" sheetId=\"1\" r:id=\"rId1\"/>"
+				"<sheet name=\"去重链接与按钮表\" sheetId=\"2\" r:id=\"rId2\"/>"
+				"</sheets></workbook>")
+			&& AddFile(zip, u"xl/_rels/workbook.xml.rels"_q,
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+				"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+				"<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/>"
+				"<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
+				"</Relationships>")
+			&& AddFile(zip, u"xl/styles.xml"_q,
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+				"<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font>"
+				"<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Calibri\"/></font></fonts>"
+				"<fills count=\"5\">"
+				"<fill><patternFill patternType=\"none\"/></fill>"
+				"<fill><patternFill patternType=\"gray125\"/></fill>"
+				"<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF2563EB\"/></patternFill></fill>"
+				"<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFFEF9C3\"/></patternFill></fill>"
+				"<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFFEE2E2\"/></patternFill></fill>"
+				"</fills>"
+				"<borders count=\"1\"><border/></borders>"
+				"<cellStyleXfs count=\"1\"><xf/></cellStyleXfs>"
+				"<cellXfs count=\"4\">"
+				"<xf fontId=\"0\" fillId=\"0\"/>"
+				"<xf fontId=\"1\" fillId=\"2\" applyFont=\"1\" applyFill=\"1\"/>"
+				"<xf fontId=\"0\" fillId=\"3\" applyFill=\"1\"/>"
+				"<xf fontId=\"0\" fillId=\"4\" applyFill=\"1\"/>"
+				"</cellXfs></styleSheet>")
+			&& AddFile(zip, u"xl/worksheets/sheet1.xml"_q, sheet)
+			&& AddFile(zip, u"xl/worksheets/sheet2.xml"_q, links);
+		zipClose(zip, nullptr);
+		return ok ? path : QString();
+	}
+
 	auto rows = std::vector<TextRow>();
 	for (const auto &row : data.texts) {
-		if (row.peerId == config.selectedPeerId
+		if ((config.selectedPeerId == 0 || row.peerId == config.selectedPeerId)
 			&& row.date == config.selectedDate) {
 			rows.push_back(row);
 		}
@@ -253,6 +370,77 @@ QString WriteExcel(
 		&& AddFile(zip, u"xl/worksheets/sheet2.xml"_q, stats)
 		&& (relId == 1
 			|| AddFile(zip, u"xl/worksheets/_rels/sheet1.xml.rels"_q, rels));
+	zipClose(zip, nullptr);
+	return ok ? path : QString();
+}
+
+QString WriteBlacklistExcel(
+		const std::vector<BlacklistEntry> &rows,
+		const QString &directory) {
+	QDir().mkpath(directory);
+	const auto path = directory + u"/黑名单.xlsx"_q;
+	auto sheet = QByteArray(
+		"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+		"<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\">");
+	sheet += Cell(u"A1"_q, u"显示名"_q, 1);
+	sheet += Cell(u"B1"_q, u"用户 ID"_q, 1);
+	sheet += Cell(u"C1"_q, u"来源"_q, 1);
+	sheet += Cell(u"D1"_q, u"加入时间"_q, 1);
+	sheet += "</row>";
+	auto excelRow = 2;
+	for (const auto &row : rows) {
+		sheet += "<row r=\"" + QByteArray::number(excelRow) + "\">";
+		sheet += Cell(u"A"_q + QString::number(excelRow), QString::fromStdString(row.displayName), 0);
+		sheet += Cell(u"B"_q + QString::number(excelRow), QString::number(row.userId), 0);
+		sheet += Cell(u"C"_q + QString::number(excelRow), QString::fromStdString(row.source), 0);
+		sheet += Cell(u"D"_q + QString::number(excelRow), QString::fromStdString(row.addedAt), 0);
+		sheet += "</row>";
+		++excelRow;
+	}
+	sheet += "</sheetData></worksheet>";
+	const auto zip = zipOpen(path.toUtf8().constData(), APPEND_STATUS_CREATE);
+	if (!zip) {
+		return QString();
+	}
+	const auto ok = AddFile(zip, u"[Content_Types].xml"_q,
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+			"<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+			"<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+			"<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+			"<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+			"<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+			"</Types>")
+		&& AddFile(zip, u"_rels/.rels"_q,
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+			"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>"
+			"</Relationships>")
+		&& AddFile(zip, u"xl/workbook.xml"_q,
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
+			" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+			"<sheets><sheet name=\"黑名单\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")
+		&& AddFile(zip, u"xl/_rels/workbook.xml.rels"_q,
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+			"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+			"<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
+			"</Relationships>")
+		&& AddFile(zip, u"xl/styles.xml"_q,
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+			"<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font>"
+			"<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Calibri\"/></font></fonts>"
+			"<fills count=\"3\"><fill><patternFill patternType=\"none\"/></fill>"
+			"<fill><patternFill patternType=\"gray125\"/></fill>"
+			"<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF2563EB\"/></patternFill></fill></fills>"
+			"<borders count=\"1\"><border/></borders>"
+			"<cellStyleXfs count=\"1\"><xf/></cellStyleXfs>"
+			"<cellXfs count=\"2\"><xf fontId=\"0\" fillId=\"0\"/>"
+			"<xf fontId=\"1\" fillId=\"2\" applyFont=\"1\" applyFill=\"1\"/></cellXfs>"
+			"</styleSheet>")
+		&& AddFile(zip, u"xl/worksheets/sheet1.xml"_q, sheet);
 	zipClose(zip, nullptr);
 	return ok ? path : QString();
 }

@@ -89,6 +89,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ui/settings/settings_main.h"
 #include "styles/style_info.h"
 #include "ayu/features/account_import/account_import.h"
+#include "ayu/features/observer/observer_env_dialog.h"
 
 
 
@@ -909,6 +910,12 @@ void MainMenu::setupMenu() {
 			},
 			ghostModeToggle->lifetime());
 	}
+	addAction(
+		rpl::single(u"环境隔离"_q),
+		{ &st::menuIconSettings }
+	)->setClickedCallback([=] {
+		Ayu::Observer::ShowEnvDialog(this, _controller);
+	});
 
 	if (settings.showStreamerToggleInDrawer()) {
 		const auto streamerModeToggle = addAction(

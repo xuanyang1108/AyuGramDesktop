@@ -7,6 +7,7 @@
 #include "ayu/features/observer/observer_window.h"
 
 #include "ayu/features/observer/observer_controller.h"
+#include "ayu/features/observer/observer_detail.h"
 #include "ayu/features/observer/observer_panel.h"
 #include "main/main_session.h"
 #include "mainwindow.h"
@@ -19,8 +20,11 @@ namespace Ayu::Observer {
 namespace {
 
 base::weak_qptr<Panel> ActivePanel;
+base::weak_qptr<DetailPanel> ActiveDetail;
 base::weak_ptr<Window::SessionController> ActiveController;
 bool Open = false;
+bool DetailShown = false;
+std::int64_t DetailPeerId = 0;
 bool Locking = false;
 
 } // namespace
@@ -34,6 +38,12 @@ void Attach(not_null<Window::SessionController*> controller) {
 		ActivePanel = panel.get();
 		panel->hide();
 		panel.release();
+	}
+	if (!ActiveDetail) {
+		auto detail = base::make_unique_q<DetailPanel>(window->body(), controller);
+		ActiveDetail = detail.get();
+		detail->hide();
+		detail.release();
 	}
 	Open = Controller::Get(&controller->session()).config().panelOpen;
 	if (ActivePanel) {
@@ -64,12 +74,19 @@ void TogglePanel(not_null<Window::SessionController*> controller) {
 
 void SetPanelOpen(not_null<Window::SessionController*> controller, bool open) {
 	Open = open;
+	if (!open) {
+		DetailShown = false;
+		DetailPeerId = 0;
+	}
 	Controller::Get(&controller->session()).setPanelOpen(open);
 	if (ActivePanel) {
 		ActivePanel->setVisible(open);
 		if (open) {
 			ActivePanel->refresh();
 		}
+	}
+	if (ActiveDetail) {
+		ActiveDetail->setVisible(open && DetailShown);
 	}
 	ApplyWindowLock(controller->widget());
 	controller->widget()->resize(
@@ -88,7 +105,53 @@ int PanelWidth() {
 }
 
 int LockedWidth() {
-	return Open ? st::observerExpandedWidth : st::observerCollapsedWidth;
+	if (!Open) {
+		return st::observerCollapsedWidth;
+	}
+	return DetailShown
+		? st::observerDetailExpandedWidth
+		: st::observerExpandedWidth;
+}
+
+void OpenDetail(std::int64_t peerId) {
+	if (!ActiveController || !Open) {
+		return;
+	}
+	DetailShown = true;
+	DetailPeerId = peerId;
+	if (ActiveDetail) {
+		ActiveDetail->showPeer(peerId);
+		ActiveDetail->setVisible(true);
+	}
+	const auto window = ActiveController->widget();
+	ApplyWindowLock(window);
+	window->resize(LockedWidth(), window->height());
+	LayoutPanel(window);
+	ActiveController->updateColumnLayout();
+}
+
+void CloseDetail() {
+	DetailShown = false;
+	DetailPeerId = 0;
+	if (ActiveDetail) {
+		ActiveDetail->hide();
+	}
+	if (!ActiveController) {
+		return;
+	}
+	const auto window = ActiveController->widget();
+	ApplyWindowLock(window);
+	window->resize(LockedWidth(), window->height());
+	LayoutPanel(window);
+	ActiveController->updateColumnLayout();
+}
+
+bool DetailOpen() {
+	return DetailShown;
+}
+
+std::int64_t DetailPeer() {
+	return DetailPeerId;
 }
 
 void ApplyWindowLock(not_null<Window::MainWindow*> window) {
@@ -104,12 +167,23 @@ void LayoutPanel(not_null<Window::MainWindow*> window) {
 	}
 	const auto body = window->body();
 	const auto width = PanelWidth();
+	const auto detail = (Open && DetailShown) ? st::observerDetailWidth : 0;
 	ActivePanel->setGeometry(
-		body->width() - width,
+		body->width() - width - detail,
 		0,
 		width,
 		body->height());
 	ActivePanel->raise();
+	if (ActiveDetail) {
+		ActiveDetail->setGeometry(
+			body->width() - detail,
+			0,
+			detail,
+			body->height());
+		if (detail) {
+			ActiveDetail->raise();
+		}
+	}
 }
 
 } // namespace Ayu::Observer
