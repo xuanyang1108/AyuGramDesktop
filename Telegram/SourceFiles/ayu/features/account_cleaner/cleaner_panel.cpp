@@ -26,7 +26,7 @@
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
-#include <QtWidgets/QWheelEvent>
+#include <QtGui/QWheelEvent>
 
 namespace Ayu::AccountCleaner {
 namespace {

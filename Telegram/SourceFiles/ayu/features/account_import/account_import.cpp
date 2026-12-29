@@ -155,8 +155,8 @@ struct ImportedAuth {
 	const auto keyName = u"key_"_q + cDataFile();
 	if (!ReadFile(keyData, keyName, tdataPath)) {
 		result.push_back(ImportedAuth{
-			.error = Zh("找不到 key_datas，无法读取这个 tdata"),
 			.label = tdataPath,
+			.error = Zh("找不到 key_datas，无法读取这个 tdata"),
 		});
 		return result;
 	}
@@ -164,8 +164,8 @@ struct ImportedAuth {
 	keyData.stream >> salt >> keyEncrypted >> infoEncrypted;
 	if (!CheckStreamStatus(keyData.stream) || salt.size() != LocalEncryptSaltSize) {
 		result.push_back(ImportedAuth{
-			.error = Zh("key_datas 已损坏"),
 			.label = tdataPath,
+			.error = Zh("key_datas 已损坏"),
 		});
 		return result;
 	}
@@ -173,8 +173,8 @@ struct ImportedAuth {
 	EncryptedDescriptor keyInner;
 	if (!DecryptLocal(keyInner, keyEncrypted, passcodeKey)) {
 		result.push_back(ImportedAuth{
-			.error = Zh("这个 tdata 设置了本地密码，当前只支持空密码"),
 			.label = tdataPath,
+			.error = Zh("这个 tdata 设置了本地密码，当前只支持空密码"),
 		});
 		return result;
 	}
@@ -183,8 +183,8 @@ struct ImportedAuth {
 	EncryptedDescriptor info;
 	if (!DecryptLocal(info, infoEncrypted, localKey)) {
 		result.push_back(ImportedAuth{
-			.error = Zh("无法解密账号列表"),
 			.label = tdataPath,
+			.error = Zh("无法解密账号列表"),
 		});
 		return result;
 	}
@@ -192,8 +192,8 @@ struct ImportedAuth {
 	info.stream >> count;
 	if (count <= 0 || count > Main::Domain::kPremiumMaxAccounts) {
 		result.push_back(ImportedAuth{
-			.error = Zh("账号数量无效"),
 			.label = tdataPath,
+			.error = Zh("账号数量无效"),
 		});
 		return result;
 	}
