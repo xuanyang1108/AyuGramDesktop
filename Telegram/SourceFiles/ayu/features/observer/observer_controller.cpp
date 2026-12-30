@@ -919,27 +919,25 @@ void Controller::collectChannel(
 			}
 		}
 	}
-	_data.channels.push_back({
-		.date = BeijingDate(item->date()).toStdString(),
-		.time = BeijingTime(item->date()).toStdString(),
-		.peerId = PeerKey(peer),
-		.bareId = BareId(peer),
-		.messageId = std::int32_t(item->id.bare),
-		.channelTitle = peer->name().toStdString(),
-		.channelUsername = peer->username().toStdString(),
-		.title = snippet.toStdString(),
-		.link = ChannelPostLink(
-			peer->username(),
-			BareId(peer),
-			std::int32_t(item->id.bare)).toStdString(),
-		.note = QString(),
-		.extracted = extracted.join(u" | "_q).toStdString(),
-		.views = item->viewsCount(),
-		.linkCount = links,
-		.buttonCount = buttons,
-		.spam = false,
-		.timestamp = item->date(),
-	});
+	auto channelRow = ChannelRow();
+	channelRow.date = BeijingDate(item->date()).toStdString();
+	channelRow.time = BeijingTime(item->date()).toStdString();
+	channelRow.peerId = PeerKey(peer);
+	channelRow.bareId = BareId(peer);
+	channelRow.messageId = std::int32_t(item->id.bare);
+	channelRow.channelTitle = peer->name().toStdString();
+	channelRow.channelUsername = peer->username().toStdString();
+	channelRow.title = snippet.toStdString();
+	channelRow.link = ChannelPostLink(
+		peer->username(),
+		BareId(peer),
+		std::int32_t(item->id.bare)).toStdString();
+	channelRow.extracted = extracted.join(u" | "_q).toStdString();
+	channelRow.views = item->viewsCount();
+	channelRow.linkCount = links;
+	channelRow.buttonCount = buttons;
+	channelRow.timestamp = item->date();
+	_data.channels.push_back(std::move(channelRow));
 	RecountSpam(_data, _config.spam);
 	saveSoon();
 	bump();

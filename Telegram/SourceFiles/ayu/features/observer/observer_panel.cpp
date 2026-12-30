@@ -139,7 +139,6 @@ public:
 
 protected:
 	void resizeEvent(QResizeEvent *e) override {
-		const auto h = height();
 		_detail->setGeometry(width() - 72, 6, 66, 30);
 		_toggle->move(width() - 112, 12);
 		_collect->setGeometry(width() - 210, 6, 92, 30);
@@ -343,8 +342,8 @@ void Panel::showPage(int page) {
 }
 
 void Panel::syncRows() {
-	auto &controller = Controller::Get(&_controller->session());
-	const auto targets = controller.visibleTargets();
+	const auto controller = &Controller::Get(&_controller->session());
+	const auto targets = controller->visibleTargets();
 	auto groups = 0;
 	auto channels = 0;
 	for (const auto &target : targets) {
@@ -358,8 +357,8 @@ void Panel::syncRows() {
 	_channelTab->setLabel(u"频道 ("_q + QString::number(channels) + ')');
 	_groupTab->setKind(_channelMode ? PillKind::TabOff : PillKind::TabOn);
 	_channelTab->setKind(_channelMode ? PillKind::TabOn : PillKind::TabOff);
-	_groupIcon->setActive(!_channelMode);
-	_channelIcon->setActive(_channelMode);
+	static_cast<KindIcon*>(_groupIcon)->setActive(!_channelMode);
+	static_cast<KindIcon*>(_channelIcon)->setActive(_channelMode);
 	const auto status = CurrentStatus();
 	_status->setLabel(
 		u"● 出口 "_q
@@ -367,12 +366,12 @@ void Panel::syncRows() {
 			+ u" · "_q
 			+ QString::fromStdString(status.deviceModel.empty() ? "本机默认" : status.deviceModel)
 			+ (status.killSwitch ? u"  |  已锁定"_q : u"  |  未锁定"_q));
-	_pushToggle->setChecked(controller.config().push.enabled);
-	_channel->setLabel(controller.config().push.title.empty()
+	_pushToggle->setChecked(controller->config().push.enabled);
+	_channel->setLabel(controller->config().push.title.empty()
 		? u"频道：未选择 v"_q
-		: (u"频道："_q + QString::fromStdString(controller.config().push.title) + u" v"_q));
+		: (u"频道："_q + QString::fromStdString(controller->config().push.title) + u" v"_q));
 	_freq->setLabel(
-		u"每 "_q + QString::number(controller.config().push.intervalMinutes) + u" 分钟 v"_q);
+		u"每 "_q + QString::number(controller->config().push.intervalMinutes) + u" 分钟 v"_q);
 
 	auto same = int(_rows.size()) == int(targets.size());
 	if (same) {
@@ -393,7 +392,7 @@ void Panel::syncRows() {
 			_listLayout->addWidget(row);
 			_rows.push_back(row);
 			connect(row->nameButton(), &QAbstractButton::clicked, this, [=] {
-				controller.selectPeer(target.peerId);
+				controller->selectPeer(target.peerId);
 			});
 			connect(row->collectButton(), &QAbstractButton::clicked, this, [=] {
 				showCollectMenu(
@@ -401,7 +400,7 @@ void Panel::syncRows() {
 					row->collectButton()->mapToGlobal(QPoint(0, row->collectButton()->height())));
 			});
 			connect(row->toggle(), &QAbstractButton::toggled, this, [=](bool on) {
-				controller.setCollectEnabled(target.peerId, on);
+				controller->setCollectEnabled(target.peerId, on);
 			});
 			connect(row->detailButton(), &QAbstractButton::clicked, this, [=] {
 				OpenDetail(target.peerId);
@@ -413,7 +412,7 @@ void Panel::syncRows() {
 		row->toggle()->blockSignals(true);
 		row->apply(
 			targets[i],
-			targets[i].peerId == controller.config().selectedPeerId,
+			targets[i].peerId == controller->config().selectedPeerId,
 			DetailOpen() && DetailPeer() == targets[i].peerId);
 		row->toggle()->blockSignals(false);
 	}
