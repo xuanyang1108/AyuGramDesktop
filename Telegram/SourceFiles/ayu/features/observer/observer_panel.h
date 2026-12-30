@@ -24,6 +24,7 @@ namespace Ayu::Observer {
 class LightLabel;
 class LightPillButton;
 class LightToggleSwitch;
+class ObserverSearch;
 
 class Panel final : public Ui::RpWidget {
 public:
@@ -57,9 +58,7 @@ private:
 	LightPillButton *_status = nullptr;
 	LightPillButton *_groupTab = nullptr;
 	LightPillButton *_channelTab = nullptr;
-	Ui::RpWidget *_groupIcon = nullptr;
-	Ui::RpWidget *_channelIcon = nullptr;
-	QLineEdit *_search = nullptr;
+	ObserverSearch *_search = nullptr;
 	QWidget *_collectPage = nullptr;
 	QWidget *_pushPage = nullptr;
 	QWidget *_blackPage = nullptr;

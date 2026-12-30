@@ -20,6 +20,7 @@ enum class PillKind {
 	Primary,
 	Green,
 	TabOn,
+	TabOnGreen,
 	TabOff,
 	Row,
 	RowOn,
@@ -43,12 +44,19 @@ private:
 
 };
 
+enum class PillGlyph {
+	None,
+	Group,
+	Channel,
+};
+
 class LightPillButton final : public QAbstractButton {
 public:
 	LightPillButton(QWidget *parent, const QString &text, PillKind kind);
 
 	void setKind(PillKind kind);
 	void setLabel(const QString &text);
+	void setGlyph(PillGlyph glyph);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -56,6 +64,7 @@ protected:
 
 private:
 	PillKind _kind = PillKind::Ghost;
+	PillGlyph _glyph = PillGlyph::None;
 
 };
 
@@ -84,6 +93,31 @@ private:
 
 };
 
+class ObserverSearch final : public Ui::RpWidget {
+public:
+	ObserverSearch(QWidget *parent, const QString &placeholder);
+
+	[[nodiscard]] QLineEdit *field() const;
+	void setPlaceholderText(const QString &placeholder);
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	void resizeEvent(QResizeEvent *e) override;
+
+private:
+	QLineEdit *_field = nullptr;
+
+};
+
+class LightHeader final : public Ui::RpWidget {
+public:
+	explicit LightHeader(QWidget *parent);
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+
+};
+
 class LightDialog : public QDialog {
 public:
 	explicit LightDialog(QWidget *parent);
@@ -95,6 +129,8 @@ protected:
 
 void PaintLightSurface(QWidget *widget, QColor color);
 void PaintChatWallpaper(QPainter &p, const QRect &rect);
+void PaintObserverWallpaper(QPainter &p, const QRect &rect);
+void MakeObserverTransparent(QWidget *widget);
 void StyleLightField(QLineEdit *field);
 [[nodiscard]] QLineEdit *MakeLightField(QWidget *parent, const QString &placeholder);
 

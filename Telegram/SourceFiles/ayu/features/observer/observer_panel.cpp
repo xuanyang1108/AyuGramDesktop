@@ -13,10 +13,11 @@
 #include "ayu/features/observer/observer_store.h"
 #include "ayu/features/observer/observer_window.h"
 #include "main/main_session.h"
+#include "styles/style_observer.h"
 #include "ui/painter.h"
+#include "window/window_session_controller.h"
 
 #include <QtGui/QPainterPath>
-#include "window/window_session_controller.h"
 
 #include "data/data_peer.h"
 #include "data/data_peer_id.h"
@@ -58,6 +59,7 @@ public:
 	: RpWidget(parent)
 	, _channel(channel) {
 		setFixedSize(18, 18);
+		MakeObserverTransparent(this);
 	}
 
 	void setActive(bool active) {
@@ -107,6 +109,7 @@ public:
 	: RpWidget(parent)
 	, _peerId(peerId) {
 		setFixedHeight(42);
+		MakeObserverTransparent(this);
 		_icon = new KindIcon(this, false);
 		_name = new LightPillButton(this, QString(), PillKind::Row);
 		_collect = new LightPillButton(this, u"采集项 v"_q, PillKind::Ghost);
@@ -164,6 +167,9 @@ Panel::Panel(
 	not_null<Window::SessionController*> controller)
 : RpWidget(parent)
 , _controller(controller) {
+	setAutoFillBackground(false);
+	setAttribute(Qt::WA_NoSystemBackground);
+	setAttribute(Qt::WA_OpaquePaintEvent);
 	build();
 	Controller::Get(&_controller->session()).changes(
 	) | rpl::on_next([=] {
@@ -175,7 +181,7 @@ Panel::~Panel() = default;
 
 void Panel::paintEvent(QPaintEvent *e) {
 	Painter p(this);
-	PaintChatWallpaper(p, rect());
+	PaintObserverWallpaper(p, rect());
 }
 
 void Panel::refresh() {
@@ -189,19 +195,26 @@ void Panel::rebuildSoon() {
 
 void Panel::build() {
 	const auto root = new QVBoxLayout(this);
-	root->setContentsMargins(10, 8, 10, 10);
-	const auto header = new QHBoxLayout();
-	header->addWidget(new LightLabel(this, u"观察工具"_q, QColor(0x0F, 0x17, 0x2A), true));
-	_collectTab = new LightPillButton(this, u"采集管理"_q, PillKind::TabOn);
-	_pushTab = new LightPillButton(this, u"推送管理"_q, PillKind::TabOff);
-	_blackTab = new LightPillButton(this, u"黑名单"_q, PillKind::TabOff);
+	root->setContentsMargins(0, 0, 0, 0);
+	root->setSpacing(0);
+	const auto headerBar = new LightHeader(this);
+	const auto header = new QHBoxLayout(headerBar);
+	header->setContentsMargins(
+		st::observerPadding,
+		0,
+		st::observerPadding,
+		0);
+	header->addWidget(new LightLabel(headerBar, u"观察工具"_q, QColor(0x11, 0x18, 0x27), true));
+	_collectTab = new LightPillButton(headerBar, u"采集管理"_q, PillKind::TabOn);
+	_pushTab = new LightPillButton(headerBar, u"推送管理"_q, PillKind::TabOff);
+	_blackTab = new LightPillButton(headerBar, u"黑名单"_q, PillKind::TabOff);
 	header->addWidget(_collectTab);
 	header->addWidget(_pushTab);
 	header->addWidget(_blackTab);
 	header->addStretch();
-	const auto close = new LightPillButton(this, u"收起 ×"_q, PillKind::Ghost);
+	const auto close = new LightPillButton(headerBar, u"收起 ×"_q, PillKind::Ghost);
 	header->addWidget(close);
-	root->addLayout(header);
+	root->addWidget(headerBar);
 	connect(_collectTab, &QAbstractButton::clicked, this, [=] { showPage(0); });
 	connect(_pushTab, &QAbstractButton::clicked, this, [=] { showPage(1); });
 	connect(_blackTab, &QAbstractButton::clicked, this, [=] { showPage(2); });
@@ -209,24 +222,37 @@ void Panel::build() {
 		SetPanelOpen(_controller, false);
 	});
 
-	_status = new LightPillButton(this, u"● 出口 未核验 · 本机默认  |  未锁定"_q, PillKind::Green);
-	root->addWidget(_status);
+	const auto body = new QWidget(this);
+	MakeObserverTransparent(body);
+	const auto bodyLayout = new QVBoxLayout(body);
+	bodyLayout->setContentsMargins(
+		st::observerPadding,
+		st::observerPadding,
+		st::observerPadding,
+		st::observerPadding);
+	root->addWidget(body, 1);
+
+	_status = new LightPillButton(body, u"● 出口 未核验 · 本机默认  |  未锁定"_q, PillKind::Green);
+	bodyLayout->addWidget(_status);
 	connect(_status, &QAbstractButton::clicked, this, [=] {
 		ShowEnvDialog(this, _controller);
 	});
 
-	_collectPage = new QWidget(this);
+	_collectPage = new QWidget(body);
+	MakeObserverTransparent(_collectPage);
 	const auto collectLayout = new QVBoxLayout(_collectPage);
+	collectLayout->setContentsMargins(0, 0, 0, 0);
 	const auto filters = new QHBoxLayout();
-	_groupIcon = new KindIcon(_collectPage, false);
-	_channelIcon = new KindIcon(_collectPage, true);
+	filters->setSpacing(0);
 	_groupTab = new LightPillButton(_collectPage, u"群"_q, PillKind::TabOn);
 	_channelTab = new LightPillButton(_collectPage, u"频道"_q, PillKind::TabOff);
-	filters->addWidget(_groupIcon);
+	_groupTab->setGlyph(PillGlyph::Group);
+	_channelTab->setGlyph(PillGlyph::Channel);
 	filters->addWidget(_groupTab);
-	filters->addWidget(_channelIcon);
+	filters->addSpacing(st::observerFilterGap);
 	filters->addWidget(_channelTab);
-	_search = MakeLightField(_collectPage, u"搜索群名称..."_q);
+	filters->addSpacing(st::observerSearchGap);
+	_search = new ObserverSearch(_collectPage, u"搜索群名称..."_q);
 	filters->addWidget(_search, 1);
 	collectLayout->addLayout(filters);
 	connect(_groupTab, &QAbstractButton::clicked, this, [=] {
@@ -239,21 +265,28 @@ void Panel::build() {
 		_search->setPlaceholderText(u"搜索频道名称..."_q);
 		syncRows();
 	});
-	connect(_search, &QLineEdit::textChanged, this, [=](const QString &) {
+	connect(_search->field(), &QLineEdit::textChanged, this, [=](const QString &) {
 		applyFilter();
 	});
 	_scroll = new QScrollArea(_collectPage);
 	_scroll->setWidgetResizable(true);
 	_scroll->setFrameShape(QFrame::NoFrame);
+	MakeObserverTransparent(_scroll);
+	MakeObserverTransparent(_scroll->viewport());
 	_list = new QWidget(_scroll);
+	MakeObserverTransparent(_list);
 	_listLayout = new QVBoxLayout(_list);
 	_listLayout->setContentsMargins(0, 0, 0, 0);
 	_scroll->setWidget(_list);
+	MakeObserverTransparent(_list);
+	MakeObserverTransparent(_scroll->viewport());
 	collectLayout->addWidget(_scroll, 1);
-	root->addWidget(_collectPage, 1);
+	bodyLayout->addWidget(_collectPage, 1);
 
-	_pushPage = new QWidget(this);
+	_pushPage = new QWidget(body);
+	MakeObserverTransparent(_pushPage);
 	const auto pushLayout = new QVBoxLayout(_pushPage);
+	pushLayout->setContentsMargins(0, 0, 0, 0);
 	const auto pushCard = new LightCard(_pushPage);
 	const auto pushBox = new QVBoxLayout(pushCard);
 	const auto pushHead = new QHBoxLayout();
@@ -281,11 +314,13 @@ void Panel::build() {
 	exportBox->addWidget(_openDir);
 	pushLayout->addWidget(exportCard);
 	pushLayout->addStretch();
-	root->addWidget(_pushPage, 1);
+	bodyLayout->addWidget(_pushPage, 1);
 	_pushPage->hide();
 
-	_blackPage = new QWidget(this);
+	_blackPage = new QWidget(body);
+	MakeObserverTransparent(_blackPage);
 	const auto blackLayout = new QVBoxLayout(_blackPage);
+	blackLayout->setContentsMargins(0, 0, 0, 0);
 	_blackCount = new LightLabel(_blackPage, u"黑名单 (0)"_q, QColor(0x0F, 0x17, 0x2A), true);
 	blackLayout->addWidget(_blackCount);
 	_blackSearch = MakeLightField(_blackPage, u"搜索显示名或用户 ID"_q);
@@ -293,9 +328,10 @@ void Panel::build() {
 	_exportBlack = new LightPillButton(_blackPage, u"导出黑名单 (.xlsx)"_q, PillKind::Primary);
 	blackLayout->addWidget(_exportBlack);
 	_blackList = new QWidget(_blackPage);
+	MakeObserverTransparent(_blackList);
 	_blackLayout = new QVBoxLayout(_blackList);
 	blackLayout->addWidget(_blackList, 1);
-	root->addWidget(_blackPage, 1);
+	bodyLayout->addWidget(_blackPage, 1);
 	_blackPage->hide();
 
 	auto &controller = Controller::Get(&_controller->session());
@@ -356,9 +392,7 @@ void Panel::syncRows() {
 	_groupTab->setLabel(u"群 ("_q + QString::number(groups) + ')');
 	_channelTab->setLabel(u"频道 ("_q + QString::number(channels) + ')');
 	_groupTab->setKind(_channelMode ? PillKind::TabOff : PillKind::TabOn);
-	_channelTab->setKind(_channelMode ? PillKind::TabOn : PillKind::TabOff);
-	static_cast<KindIcon*>(_groupIcon)->setActive(!_channelMode);
-	static_cast<KindIcon*>(_channelIcon)->setActive(_channelMode);
+	_channelTab->setKind(_channelMode ? PillKind::TabOnGreen : PillKind::TabOff);
 	const auto status = CurrentStatus();
 	_status->setLabel(
 		u"● 出口 "_q
@@ -421,7 +455,7 @@ void Panel::syncRows() {
 }
 
 void Panel::applyFilter() {
-	const auto query = _search->text().trimmed();
+	const auto query = _search->field()->text().trimmed();
 	for (const auto row : _rows) {
 		const auto item = static_cast<TargetRow*>(row);
 		const auto target = FindTarget(
@@ -452,6 +486,7 @@ void Panel::syncBlacklist() {
 		}
 		++shown;
 		const auto line = new QWidget(_blackList);
+		MakeObserverTransparent(line);
 		const auto layout = new QHBoxLayout(line);
 		layout->addWidget(new LightLabel(
 			line,

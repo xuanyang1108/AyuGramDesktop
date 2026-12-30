@@ -18,6 +18,7 @@
 #include "dialogs/dialogs_key.h"
 #include "history/history.h"
 #include "main/main_session.h"
+#include "styles/style_observer.h"
 #include "ui/painter.h"
 #include "window/window_session_controller.h"
 
@@ -56,6 +57,9 @@ DetailPanel::DetailPanel(
 	not_null<Window::SessionController*> controller)
 : RpWidget(parent)
 , _controller(controller) {
+	setAutoFillBackground(false);
+	setAttribute(Qt::WA_NoSystemBackground);
+	setAttribute(Qt::WA_OpaquePaintEvent);
 	Controller::Get(&_controller->session()).changes(
 	) | rpl::on_next([=] {
 		if (isVisible()) {
@@ -66,7 +70,7 @@ DetailPanel::DetailPanel(
 
 void DetailPanel::paintEvent(QPaintEvent *e) {
 	Painter p(this);
-	PaintChatWallpaper(p, rect());
+	PaintObserverWallpaper(p, rect());
 }
 
 void DetailPanel::showPeer(std::int64_t peerId) {
@@ -92,19 +96,36 @@ void DetailPanel::rebuild() {
 	const auto target = FindTarget(controller->config(), _peerId);
 	const auto channel = target && target->kind == TargetKind::Channel;
 	const auto root = new QVBoxLayout(this);
-	root->setContentsMargins(10, 8, 10, 10);
-	const auto header = new QHBoxLayout();
+	root->setContentsMargins(0, 0, 0, 0);
+	root->setSpacing(0);
+	const auto headerBar = new LightHeader(this);
+	const auto header = new QHBoxLayout(headerBar);
+	header->setContentsMargins(
+		st::observerPadding,
+		0,
+		st::observerPadding,
+		0);
 	header->addWidget(new LightLabel(
-		this,
+		headerBar,
 		(target ? QString::fromStdString(target->title) : QString())
 			+ (channel ? u" · 频道详情"_q : u" · 群详情"_q),
-		QColor(0x0F, 0x17, 0x2A),
+		QColor(0x11, 0x18, 0x27),
 		true));
 	header->addStretch();
-	const auto close = new LightPillButton(this, u"关闭 ×"_q, PillKind::Ghost);
+	const auto close = new LightPillButton(headerBar, u"关闭 ×"_q, PillKind::Ghost);
 	header->addWidget(close);
-	root->addLayout(header);
+	root->addWidget(headerBar);
 	connect(close, &QAbstractButton::clicked, this, [=] { CloseDetail(); });
+
+	const auto bodyHost = new QWidget(this);
+	MakeObserverTransparent(bodyHost);
+	const auto bodyLayout = new QVBoxLayout(bodyHost);
+	bodyLayout->setContentsMargins(
+		st::observerPadding,
+		st::observerPadding,
+		st::observerPadding,
+		st::observerPadding);
+	root->addWidget(bodyHost, 1);
 
 	const auto texts = controller->previewTexts();
 	const auto posts = controller->previewChannels();
@@ -133,7 +154,7 @@ void DetailPanel::rebuild() {
 	}
 	const auto kpi = new QHBoxLayout();
 	const auto addKpi = [&](const QString &name, const QString &value) {
-		const auto card = new LightCard(this);
+		const auto card = new LightCard(bodyHost);
 		const auto box = new QVBoxLayout(card);
 		box->addWidget(new LightLabel(card, name, QColor(0x64, 0x74, 0x8B)));
 		box->addWidget(new LightLabel(card, value, QColor(0x0F, 0x17, 0x2A), true));
@@ -150,9 +171,9 @@ void DetailPanel::rebuild() {
 		addKpi(u"重复发言(2次)"_q, QString::number(yellow));
 		addKpi(u"高频刷屏(≥3)"_q, QString::number(red));
 	}
-	root->addLayout(kpi);
-	root->addWidget(new LightLabel(
-		this,
+	bodyLayout->addLayout(kpi);
+	bodyLayout->addWidget(new LightLabel(
+		bodyHost,
 		u"规则: "_q
 			+ QString::number(controller->config().spam.yellowThreshold)
 			+ u"黄/"_q
@@ -173,7 +194,7 @@ void DetailPanel::rebuild() {
 			label = (parsed.isValid() ? parsed.toString(u"MM.dd"_q) : u"日期"_q) + u"日 v"_q;
 		}
 		const auto tab = new LightPillButton(
-			this,
+			bodyHost,
 			label,
 			_tab == i ? PillKind::TabOn : PillKind::TabOff);
 		tabs->addWidget(tab);
@@ -212,23 +233,28 @@ void DetailPanel::rebuild() {
 			rebuild();
 		});
 	}
-	root->addLayout(tabs);
+	bodyLayout->addLayout(tabs);
 	if (_onlyUser) {
-		const auto reset = new LightPillButton(this, u"只看此人 · 清除"_q, PillKind::RowOn);
-		root->addWidget(reset);
+		const auto reset = new LightPillButton(bodyHost, u"只看此人 · 清除"_q, PillKind::RowOn);
+		bodyLayout->addWidget(reset);
 		connect(reset, &QAbstractButton::clicked, this, [=] {
 			_onlyUser = 0;
 			rebuild();
 		});
 	}
 
-	const auto scroll = new QScrollArea(this);
+	const auto scroll = new QScrollArea(bodyHost);
 	scroll->setWidgetResizable(true);
 	scroll->setFrameShape(QFrame::NoFrame);
+	MakeObserverTransparent(scroll);
+	MakeObserverTransparent(scroll->viewport());
 	const auto body = new QWidget(scroll);
+	MakeObserverTransparent(body);
 	const auto column = new QVBoxLayout(body);
 	scroll->setWidget(body);
-	root->addWidget(scroll, 1);
+	MakeObserverTransparent(body);
+	MakeObserverTransparent(scroll->viewport());
+	bodyLayout->addWidget(scroll, 1);
 
 	if (!channel && _tab == 1) {
 		auto rank = 1;
@@ -351,6 +377,7 @@ void DetailPanel::rebuild() {
 			}
 			visible.push_back(item.url.isEmpty() ? item.text : item.url);
 			const auto line = new QWidget(body);
+			MakeObserverTransparent(line);
 			const auto rowLayout = new QHBoxLayout(line);
 			rowLayout->setContentsMargins(0, 0, 0, 0);
 			rowLayout->addWidget(new LightLabel(line, item.badge, QColor(0x1D, 0x4E, 0xD8), true));
