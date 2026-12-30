@@ -42,11 +42,11 @@ namespace Main {
 class Account;
 } // namespace Main
 
+class QPushButton;
+
 namespace Window {
 
 class SessionController;
-
-class QPushButton;
 
 class MainMenu final : public Ui::LayerWidget {
 public:

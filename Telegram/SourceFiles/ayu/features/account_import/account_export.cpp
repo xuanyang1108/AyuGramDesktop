@@ -17,6 +17,7 @@
 #include "mtproto/mtproto_dc_options.h"
 #include "storage/details/storage_file_utilities.h"
 #include "storage/storage_account.h"
+#include "storage/storage_domain.h"
 
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDate>

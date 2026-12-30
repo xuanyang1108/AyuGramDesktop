@@ -9,6 +9,7 @@
 #include "ayu/features/search_collector/collector_export.h"
 #include "ayu/features/search_collector/collector_service.h"
 #include "ayu/features/account_cleaner/cleaner_panel.h"
+#include "ayu/features/account_cleaner/cleaner_engine.h"
 #include "ayu/features/account_cleaner/cleaner_registry.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
