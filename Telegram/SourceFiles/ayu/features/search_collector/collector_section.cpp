@@ -9,7 +9,8 @@
 #include "ayu/features/search_collector/collector_export.h"
 #include "ayu/features/search_collector/collector_service.h"
 #include "ayu/features/account_cleaner/cleaner_panel.h"
-#include "window/themes/window_theme.h"
+#include "data/data_peer.h"
+#include "data/data_session.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_utilities.h"
@@ -33,9 +34,11 @@
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QFontMetrics>
+#include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPixmap>
+#include <QtWidgets/QGraphicsDropShadowEffect>
 #include <QtGui/QTextCursor>
 #include <QtGui/QWheelEvent>
 #include <QtWidgets/QFileDialog>
@@ -72,8 +75,8 @@ constexpr auto kPageSize = 16;
 [[nodiscard]] QString PanelStyle() {
 	return QString::fromLatin1(
 		"QWidget#collectRoot { background: transparent; color: #1c3328; }"
-		"QFrame#card { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(0, 0, 0, 20); border-radius: 10px; }"
-		"QWidget#moduleBar, QWidget#accountStrip { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(0, 0, 0, 20); border-radius: 10px; }"
+		"QFrame#card { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(25, 95, 115, 26); border-radius: 12px; }"
+		"QWidget#moduleBar, QWidget#accountStrip { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(25, 95, 115, 26); border-radius: 12px; }"
 		"QLabel#title { font-size: 16px; font-weight: 600; color: #1c3328; }"
 		"QLabel#muted, QLabel#hint { color: #6d7f74; }"
 		"QLabel#hint { font-size: 11px; }"
@@ -190,6 +193,146 @@ protected:
 	}
 };
 
+[[nodiscard]] QColor AvatarFill(uint64 userId) {
+	static const QColor colors[] = {
+		QColor(0x2E, 0x7D, 0x5A),
+		QColor(0x3B, 0x82, 0xC4),
+		QColor(0x7C, 0x6B, 0xC4),
+		QColor(0x2A, 0x9D, 0x8F),
+		QColor(0xC4, 0x6B, 0x8A),
+		QColor(0xD0, 0x7A, 0x3A),
+		QColor(0x5B, 0x7C, 0x99),
+		QColor(0x6B, 0x8F, 0x71),
+	};
+	return colors[userId % 8];
+}
+
+[[nodiscard]] QString StatusPillText(const QString &status) {
+	return status.isEmpty() ? u"空闲"_q : status;
+}
+
+void StatusPillColors(const QString &status, QColor &bg, QColor &fg) {
+	if (status == u"采集中"_q) {
+		bg = QColor(0xE6, 0xF2, 0xFF);
+		fg = QColor(0x1A, 0x73, 0xE8);
+	} else if (status == u"已完成"_q) {
+		bg = QColor(0xE6, 0xF6, 0xEC);
+		fg = QColor(0x1E, 0x8E, 0x3E);
+	} else if (status == u"跳验证"_q || status == u"已暂停"_q) {
+		bg = QColor(0xFF, 0xF4, 0xE5);
+		fg = QColor(0xB4, 0x53, 0x09);
+	} else {
+		bg = QColor(0xF0, 0xF3, 0xF5);
+		fg = QColor(0x68, 0x79, 0x82);
+	}
+}
+
+[[nodiscard]] PeerData *PeerForAccount(uint64 userId) {
+	for (const auto account : Core::App().domain().orderedAccounts()) {
+		if (account->sessionExists()
+			&& account->session().userId().bare == userId) {
+			return account->session().user();
+		}
+	}
+	return nullptr;
+}
+
+void PaintAccountAvatar(
+		QPainter &p,
+		uint64 userId,
+		const QString &name,
+		const QRect &rect) {
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing);
+	QPainterPath clip;
+	clip.addEllipse(rect);
+	p.setClipPath(clip);
+	if (const auto peer = PeerForAccount(userId)) {
+		auto view = peer->createUserpicView();
+		peer->paintUserpic(p, view, rect.x(), rect.y(), rect.width());
+	} else {
+		p.fillPath(clip, AvatarFill(userId));
+		p.setPen(Qt::white);
+		auto font = p.font();
+		font.setBold(true);
+		font.setPixelSize(std::max(11, rect.height() / 2));
+		p.setFont(font);
+		p.drawText(rect, Qt::AlignCenter, name.left(1).toUpper());
+	}
+	p.restore();
+}
+
+class AccountPickButton final : public QPushButton {
+public:
+	explicit AccountPickButton(QWidget *parent)
+	: QPushButton(parent) {
+		setCursor(Qt::PointingHandCursor);
+		setFixedHeight(34);
+		setMinimumWidth(168);
+	}
+
+	void setAccount(uint64 userId, const QString &name, const QString &status) {
+		_userId = userId;
+		_name = name;
+		_status = StatusPillText(status);
+		updateGeometry();
+		update();
+	}
+
+	[[nodiscard]] QSize sizeHint() const override {
+		const auto metrics = QFontMetrics(font());
+		const auto nameWidth = std::min(140, metrics.horizontalAdvance(_name));
+		return QSize(28 + 8 + nameWidth + 10 + 8 + metrics.horizontalAdvance(_status) + 18 + 24, 34);
+	}
+
+protected:
+	void wheelEvent(QWheelEvent *e) override {
+		e->ignore();
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		Painter p(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0xFF, 0xFF, 0xFF));
+		p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 17, 17);
+		p.setPen(QColor(0xD5, 0xE8, 0xEE));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 17, 17);
+		PaintAccountAvatar(p, _userId, _name, QRect(6, 3, 28, 28));
+		auto font = p.font();
+		font.setPixelSize(13);
+		font.setBold(true);
+		p.setFont(font);
+		p.setPen(QColor(0x1E, 0x2E, 0x35));
+		const auto metrics = QFontMetrics(font);
+		const auto name = metrics.elidedText(_name, Qt::ElideRight, 140);
+		p.drawText(QRect(40, 0, metrics.horizontalAdvance(name) + 2, height()), Qt::AlignVCenter, name);
+		QColor bg;
+		QColor fg;
+		StatusPillColors(_status, bg, fg);
+		const auto statusWidth = metrics.horizontalAdvance(_status) + 16;
+		const auto statusRect = QRect(44 + metrics.horizontalAdvance(name), 8, statusWidth, 18);
+		p.setPen(Qt::NoPen);
+		p.setBrush(bg);
+		p.drawRoundedRect(statusRect, 9, 9);
+		p.setBrush(fg);
+		p.drawEllipse(QPoint(statusRect.left() + 8, statusRect.center().y()), 3, 3);
+		font.setBold(false);
+		font.setPixelSize(11);
+		p.setFont(font);
+		p.setPen(fg);
+		p.drawText(statusRect.adjusted(14, 0, -4, 0), Qt::AlignVCenter, _status);
+		p.setPen(QColor(0x7C, 0x92, 0x9B));
+		p.drawText(QRect(width() - 18, 0, 14, height()), Qt::AlignCenter, u"▾"_q);
+	}
+
+private:
+	uint64 _userId = 0;
+	QString _name;
+	QString _status = u"空闲"_q;
+};
+
 QSpinBox *MakeSpin(QWidget *parent, int value) {
 	const auto box = new NoWheelSpinBox(parent);
 	box->setRange(0, 999999);
@@ -280,10 +423,12 @@ private:
 	QPlainTextEdit *_keywords = nullptr;
 	QLabel *_accountChip = nullptr;
 	QWidget *_accountStrip = nullptr;
-	QPushButton *_accountPick = nullptr;
+	AccountPickButton *_accountPick = nullptr;
 	QLabel *_accountSummary = nullptr;
 	QPointer<QFrame> _accountPopup;
 	QString _accountStripStamp;
+	QPixmap _panelBackground;
+	QSize _panelBackgroundSize;
 	rpl::lifetime _accountWatch;
 	QPushButton *_expand = nullptr;
 	QLabel *_step = nullptr;
@@ -431,11 +576,27 @@ void Panel::paintEvent(QPaintEvent *e) {
 		SectionWidget::paintEvent(e);
 		return;
 	}
-	Window::SectionWidget::PaintBackground(
-		controller(),
-		controller()->currentChatTheme(),
-		this,
-		e->rect());
+	if (_panelBackground.isNull() || _panelBackgroundSize != size()) {
+		static const auto source = QImage(u":/gui/art/ayu/admin_bg.jpg"_q);
+		const auto scaled = source.scaled(
+			size(),
+			Qt::KeepAspectRatioByExpanding,
+			Qt::SmoothTransformation);
+		const auto x = std::max(0, (scaled.width() - width()) / 2);
+		const auto y = std::max(0, (scaled.height() - height()) / 2);
+		_panelBackground = QPixmap::fromImage(scaled.copy(
+			x,
+			y,
+			std::min(width(), scaled.width()),
+			std::min(height(), scaled.height())));
+		_panelBackgroundSize = size();
+	}
+	Painter p(this);
+	if (_panelBackground.isNull()) {
+		p.fillRect(e->rect(), QColor(0xD7, 0xEE, 0xF2));
+	} else {
+		p.drawPixmap(0, 0, _panelBackground);
+	}
 }
 
 void Panel::requestClose() {
@@ -543,12 +704,9 @@ void Panel::build() {
 	const auto accountRow = new QHBoxLayout(_accountStrip);
 	accountRow->setContentsMargins(8, 6, 8, 6);
 	accountRow->setSpacing(8);
-	_accountPick = new NoWheelButton(_accountStrip);
+	_accountPick = new AccountPickButton(_accountStrip);
 	_accountPick->setObjectName(u"accountPick"_q);
-	_accountPick->setCursor(Qt::PointingHandCursor);
 	_accountPick->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-	_accountPick->setStyleSheet(
-		u"QPushButton#accountPick { background: #1a7f5a; color: white; border: none; border-radius: 14px; padding: 6px 14px; font-weight: 700; text-align: left; }"_q);
 	_accountPick->connect(_accountPick, &QPushButton::clicked, this, [=](bool) {
 		openAccountMenu();
 	});
@@ -604,10 +762,6 @@ void Panel::build() {
 	_cleaner = new Ayu::AccountCleaner::Panel(_moduleStack, &controller()->session());
 	_moduleStack->addWidget(_cleaner);
 	layout->addWidget(_moduleStack, 1);
-	Window::Theme::Background()->updates(
-	) | rpl::on_next([=](const Window::Theme::BackgroundUpdate &) {
-		update();
-	}, lifetime());
 	showModule(0);
 }
 
@@ -1621,17 +1775,6 @@ void Panel::syncAccount() {
 	syncCleanerSession();
 }
 
-[[nodiscard]] QString AccountStatusColor(const QString &status) {
-	if (status == u"采集中"_q) {
-		return u"#1a7f5a"_q;
-	} else if (status == u"已完成"_q) {
-		return u"#2663C4"_q;
-	} else if (status == u"已暂停"_q) {
-		return u"#B45309"_q;
-	}
-	return u"#6d7f74"_q;
-}
-
 void Panel::refillAccountStrip() {
 	if (!_accountPick || !_accountSummary) {
 		return;
@@ -1675,9 +1818,10 @@ void Panel::refillAccountStrip() {
 	if (selectedName.isEmpty()) {
 		selectedName = u"未选择账号"_q;
 	}
-	const auto metrics = QFontMetrics(_accountPick->font());
-	const auto name = metrics.elidedText(selectedName, Qt::ElideRight, 180);
-	_accountPick->setText(name + u" · "_q + selectedStatus + u" ▾"_q);
+	_accountPick->setAccount(
+		Service::Instance().selectedAccount(),
+		selectedName,
+		selectedStatus);
 	auto parts = QStringList();
 	if (collecting) {
 		parts.push_back(QString::number(collecting) + u" 采集中"_q);
@@ -1702,43 +1846,100 @@ void Panel::openAccountMenu() {
 		_accountPopup = nullptr;
 		return;
 	}
-	const auto popup = new QFrame(this, Qt::Popup);
+	const auto popup = new QFrame(nullptr, Qt::Popup | Qt::FramelessWindowHint);
 	popup->setAttribute(Qt::WA_DeleteOnClose);
-	popup->setStyleSheet(
-		u"QFrame { background: white; border: 1px solid #d6e0da; border-radius: 10px; }"_q);
-	const auto layout = new QVBoxLayout(popup);
-	layout->setContentsMargins(6, 6, 6, 6);
-	const auto list = new QListWidget(popup);
+	popup->setAttribute(Qt::WA_TranslucentBackground);
+	popup->setFixedWidth(296);
+	const auto shadow = new QGraphicsDropShadowEffect(popup);
+	shadow->setBlurRadius(24);
+	shadow->setOffset(0, 6);
+	shadow->setColor(QColor(20, 50, 60, 40));
+	popup->setGraphicsEffect(shadow);
+	const auto card = new QFrame(popup);
+	card->setObjectName(u"accountPopup"_q);
+	card->setStyleSheet(
+		u"QFrame#accountPopup { background: #FFFFFF; border: 1px solid #D5E8EE; border-radius: 14px; }"_q);
+	const auto outer = new QVBoxLayout(popup);
+	outer->setContentsMargins(8, 8, 8, 12);
+	outer->addWidget(card);
+	const auto layout = new QVBoxLayout(card);
+	layout->setContentsMargins(8, 8, 8, 8);
+	layout->setSpacing(6);
+	const auto rows = Service::Instance().accountRows();
+	const auto header = new QHBoxLayout();
+	const auto title = new QLabel(u"切换账号"_q, card);
+	title->setStyleSheet(u"color: #7C929B; font-size: 11px; background: transparent;"_q);
+	const auto count = new QLabel(u"共 %1 个账号"_q.arg(rows.size()), card);
+	count->setStyleSheet(u"color: #7C929B; font-size: 11px; background: transparent;"_q);
+	header->addWidget(title);
+	header->addStretch(1);
+	header->addWidget(count);
+	layout->addLayout(header);
+	const auto divider = new QFrame(card);
+	divider->setFixedHeight(1);
+	divider->setStyleSheet(u"background: #EEF4F6; border: none;"_q);
+	layout->addWidget(divider);
+	const auto list = new QListWidget(card);
 	list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	list->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 	list->setFrameShape(QFrame::NoFrame);
-	const auto rows = Service::Instance().accountRows();
+	list->setStyleSheet(
+		u"QListWidget { background: transparent; border: none; outline: none; }"
+		"QListWidget::item { border: none; border-radius: 10px; }"
+		"QListWidget::item:hover { background: #F2F8FA; }"
+		"QListWidget::item:selected { background: #EBF6FA; }"
+		"QScrollBar:vertical { width: 5px; background: transparent; margin: 2px 1px 2px 0; }"
+		"QScrollBar::handle:vertical { background: #C5D9E0; border-radius: 2px; min-height: 24px; }"
+		"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+		"QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"_q);
 	const auto selected = Service::Instance().selectedAccount();
 	for (const auto &row : rows) {
-		const auto status = Service::Instance().accountStatus(row.userId);
+		const auto status = StatusPillText(Service::Instance().accountStatus(row.userId));
 		const auto active = (row.userId == selected);
 		const auto item = new QListWidgetItem(list);
 		item->setData(Qt::UserRole, QVariant::fromValue(qulonglong(row.userId)));
 		const auto line = new QWidget(list);
+		line->setStyleSheet(active
+			? u"background: #EBF6FA; border-radius: 10px;"_q
+			: u"background: transparent;"_q);
 		const auto lineLayout = new QHBoxLayout(line);
-		lineLayout->setContentsMargins(8, 4, 8, 4);
-		const auto name = new QLabel(
-			(active ? u"✓ "_q : u"   "_q) + row.name,
-			line);
+		lineLayout->setContentsMargins(8, 0, 10, 0);
+		lineLayout->setSpacing(8);
+		const auto avatar = new QLabel(line);
+		avatar->setFixedSize(28, 28);
+		auto avatarImage = QPixmap(28, 28);
+		avatarImage.fill(Qt::transparent);
+		{
+			QPainter painter(&avatarImage);
+			PaintAccountAvatar(painter, row.userId, row.name, QRect(0, 0, 28, 28));
+		}
+		avatar->setPixmap(avatarImage);
+		const auto name = new QLabel(line);
 		name->setStyleSheet(active
-			? u"color: #1a7f5a; font-weight: 700;"_q
-			: u"color: #1c3328;"_q);
-		const auto state = new QLabel(status, line);
-		state->setStyleSheet(
-			u"color: %1; font-weight: 600;"_q.arg(AccountStatusColor(status)));
+			? u"color: #1E2E35; font-size: 13px; font-weight: 600; background: transparent;"_q
+			: u"color: #1E2E35; font-size: 13px; background: transparent;"_q);
+		const auto nameMetrics = QFontMetrics(name->font());
+		name->setText((active ? u"✓ "_q : QString())
+			+ nameMetrics.elidedText(row.name, Qt::ElideRight, active ? 118 : 132));
+		QColor bg;
+		QColor fg;
+		StatusPillColors(status, bg, fg);
+		const auto badge = new QLabel(status, line);
+		badge->setAlignment(Qt::AlignCenter);
+		badge->setStyleSheet(
+			u"background: %1; color: %2; border-radius: 9px; padding: 2px 8px; font-size: 11px;"_q
+				.arg(bg.name(), fg.name()));
+		lineLayout->addWidget(avatar, 0);
 		lineLayout->addWidget(name, 1);
-		lineLayout->addWidget(state, 0);
-		item->setSizeHint(QSize(280, 32));
+		lineLayout->addWidget(badge, 0);
+		item->setSizeHint(QSize(264, 44));
 		list->setItemWidget(item, line);
+		if (active) {
+			list->setCurrentItem(item);
+		}
 	}
-	const auto visible = std::min(8, std::max(1, int(rows.size())));
-	list->setFixedHeight(visible * 32 + 8);
-	list->setMinimumWidth(280);
+	const auto visible = std::min(7, std::max(1, int(rows.size())));
+	list->setFixedHeight(std::min(300, visible * 44 + 4));
 	layout->addWidget(list);
 	list->connect(list, &QListWidget::itemClicked, this, [=](QListWidgetItem *item) {
 		const auto userId = item->data(Qt::UserRole).toULongLong();

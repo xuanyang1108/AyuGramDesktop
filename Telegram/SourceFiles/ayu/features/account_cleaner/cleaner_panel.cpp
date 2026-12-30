@@ -34,8 +34,8 @@ namespace {
 [[nodiscard]] QString PanelStyle() {
 	return QString::fromUtf8(
 		"QWidget#cleanerRoot { background: transparent; color: #1c3328; }"
-		"QFrame#card { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(0, 0, 0, 20); border-radius: 10px; }"
-		"QWidget#cleanerFooter { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(0, 0, 0, 20); border-radius: 10px; }"
+		"QFrame#card { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(25, 95, 115, 26); border-radius: 12px; }"
+		"QWidget#cleanerFooter { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(25, 95, 115, 26); border-radius: 12px; }"
 		"QLabel#section { font-size: 13px; font-weight: 600; color: #1c3328; }"
 		"QLabel#muted, QLabel#hint { color: #6d7f74; }"
 		"QLabel#hint { font-size: 11px; }"
