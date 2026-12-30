@@ -8,6 +8,7 @@
         <file alias="art/ayu/chibi/app_icon.ico">../../art/ayu/chibi/app_icon.ico</file>
         <file alias="art/ayu/chibi2/app.png">../../art/ayu/chibi2/app.png</file>
         <file alias="art/ayu/chibi2/app_icon.ico">../../art/ayu/chibi2/app_icon.ico</file>
+        <file alias="art/ayu/default/app.png">../../art/ayu/default/app.png</file>
         <file alias="art/ayu/default/app.svg">../../art/ayu/default/app.svg</file>
         <file alias="art/ayu/default/app_icon.ico">../../art/ayu/default/app_icon.ico</file>
         <file alias="art/ayu/discord/app.svg">../../art/ayu/discord/app.svg</file>
@@ -24,6 +25,7 @@
         <file alias="art/ayu/win95/app_icon.ico">../../art/ayu/win95/app_icon.ico</file>
         <file alias="art/ayu/yaplus/app.svg">../../art/ayu/yaplus/app.svg</file>
         <file alias="art/ayu/yaplus/app_icon.ico">../../art/ayu/yaplus/app_icon.ico</file>
+        <file alias="art/ayu/admin_bg.jpg">../../art/ayu/admin_bg.jpg</file>
         <file alias="icons/ayu/nocover.svg">../../icons/ayu/nocover.svg</file>
         <file alias="icons/ayu/donates/boosty.svg">../../icons/ayu/donates/boosty.svg</file>
         <file alias="icons/ayu/donates/ton.svg">../../icons/ayu/donates/ton.svg</file>

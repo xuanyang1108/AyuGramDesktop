@@ -71,6 +71,9 @@ public:
 	[[nodiscard]] not_null<SessionController*> controller() const {
 		return _controller;
 	}
+	void setController(not_null<SessionController*> controller) {
+		_controller = controller;
+	}
 
 	// Tabbed selector management.
 	virtual bool pushTabbedSelectorToThirdSection(
@@ -85,7 +88,7 @@ public:
 	virtual bool processChosenSticker(ChatHelpers::FileChosen &&chosen);
 
 private:
-	const not_null<SessionController*> _controller;
+	not_null<SessionController*> _controller;
 
 };
 

@@ -47,6 +47,7 @@ class DropdownMenu;
 class FlatButton;
 class InputField;
 class CrossButton;
+class RoundButton;
 class PlainShadow;
 class DownloadBar;
 class GroupCallBar;
@@ -340,6 +341,7 @@ private:
 	} _mainMenu;
 	object_ptr<Ui::IconButton> _searchForNarrowLayout;
 	object_ptr<Ui::InputField> _search;
+	object_ptr<Ui::RoundButton> _collectSearch;
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _chooseFromUser;
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _jumpToDate;
 	object_ptr<Ui::CrossButton> _cancelSearch;

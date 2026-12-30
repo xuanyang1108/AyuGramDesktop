@@ -124,3 +124,44 @@ ayuServiceTimeBadgeVerticalPadding: 2px;
 ayuServiceTimeBadgeGap: 8px;
 ayuServiceTimeBadgeTrailingInset: 3px;
 ayuServiceTimeBadgeLastLineWidthAdd: 9px;
+
+collectSearchSkip: 6px;
+collectPanelWidth: 580px;
+collectPanelMinWidth: 580px;
+collectPanelExpandedWidth: 820px;
+collectMainWidth: 800px;
+collectDialogsWidth: 260px;
+collectRecordStatusWidth: 56px;
+collectTableIndexWidth: 36px;
+collectTableSourceWidth: 78px;
+collectTableKeywordWidth: 78px;
+collectTableLinkWidth: 150px;
+collectTableMembersWidth: 58px;
+collectTableTypeWidth: 58px;
+collectTableRemarkWidth: 52px;
+collectRecordTimeWidth: 92px;
+collectRecordSourceWidth: 98px;
+collectRecordGroupWidth: 48px;
+collectRecordChannelWidth: 52px;
+collectRecordExportWidth: 76px;
+collectRecordRowHeight: 38px;
+collectRecordExportHeight: 26px;
+collectSearchButton: RoundButton(defaultActiveButton) {
+	height: 28px;
+	radius: 14px;
+	textTop: 5px;
+	padding: margins(10px, 0px, 10px, 0px);
+	style: TextStyle(semiboldTextStyle) {
+		font: font(13px semibold);
+	}
+}
+
+accountRemarkGap: 1px;
+accountRemarkBottom: 2px;
+accountRemarkLabel: FlatLabel(defaultFlatLabel) {
+	align: align(left);
+	textFg: windowSubTextFg;
+	style: TextStyle(defaultTextStyle) {
+		font: font(11px);
+	}
+}

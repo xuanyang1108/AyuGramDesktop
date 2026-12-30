@@ -62,6 +62,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ui/ayu_logo.h"
+#include "styles/style_ayu_styles.h"
 
 
 namespace Window {
@@ -662,9 +663,12 @@ void MainWindow::updatePalette() {
 }
 
 int MainWindow::computeMinWidth() const {
-	auto result = st::windowMinWidth;
+	auto result = st::collectMainWidth;
 	if (_rightColumn) {
 		result += _rightColumn->width();
+	}
+	if (const auto screen = this->screen()) {
+		result = std::min(result, screen->availableGeometry().width());
 	}
 	return result;
 }
@@ -735,7 +739,13 @@ QString MainWindow::nativeTitleSuffix() const {
 }
 
 void MainWindow::updateMinimumSize() {
-	setMinimumSize(QSize(computeMinWidth(), computeMinHeight()));
+	const auto locked = computeMinWidth();
+	setMinimumSize(QSize(locked, computeMinHeight()));
+	setMaximumWidth(locked);
+	setMaximumHeight(QWIDGETSIZE_MAX);
+	if (!isMaximized() && !isFullScreen() && width() != locked) {
+		resize(locked, height());
+	}
 }
 
 void MainWindow::recountGeometryConstraints() {
@@ -827,6 +837,7 @@ QRect MainWindow::countInitialGeometry(WindowPosition position) {
 void MainWindow::firstShow() {
 	updateMinimumSize();
 	if (initGeometryFromSystem()) {
+		updateMinimumSize();
 		show();
 		return;
 	}
@@ -837,6 +848,7 @@ void MainWindow::firstShow() {
 		).arg(geometry.width()
 		).arg(geometry.height()));
 	setGeometry(geometry);
+	updateMinimumSize();
 	show();
 }
 
@@ -1074,31 +1086,15 @@ bool MainWindow::minimizeToTray() {
 }
 
 void MainWindow::showRightColumn(object_ptr<Ui::RpWidget> widget) {
-	const auto wasWidth = width();
-	const auto wasRightWidth = _rightColumn ? _rightColumn->width() : 0;
 	_rightColumn = std::move(widget);
 	if (_rightColumn) {
 		_rightColumn->setParent(body());
 		_rightColumn->show();
-		_rightColumn->setFocus();
 	} else {
 		setInnerFocus();
 	}
-	const auto nowRightWidth = _rightColumn ? _rightColumn->width() : 0;
-	const auto wasMinimumWidth = minimumWidth();
-	const auto nowMinimumWidth = computeMinWidth();
-	const auto firstResize = (nowMinimumWidth < wasMinimumWidth);
-	if (firstResize) {
-		updateMinimumSize();
-	}
-	if (!isMaximized()) {
-		tryToExtendWidthBy(wasWidth + nowRightWidth - wasRightWidth - width());
-	} else {
-		updateControlsGeometry();
-	}
-	if (!firstResize) {
-		updateMinimumSize();
-	}
+	updateMinimumSize();
+	updateControlsGeometry();
 }
 
 int MainWindow::maximalExtendBy() const {

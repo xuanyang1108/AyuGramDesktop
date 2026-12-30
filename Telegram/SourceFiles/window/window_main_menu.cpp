@@ -79,6 +79,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtGui/QGuiApplication>
 #include <QtGui/QClipboard>
+#include <QtWidgets/QPushButton>
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
@@ -87,6 +88,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_ayu_icons.h"
 #include "lang_auto.h"
 #include "ayu/ui/settings/settings_main.h"
+#include "ayu/features/account_import/account_import.h"
+#include "ayu/features/account_import/account_export.h"
 #include "styles/style_info.h"
 
 
@@ -111,9 +114,7 @@ constexpr auto kPlayStatusLimit = 12;
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
-	return tr::ayu_AyuPreferences() | rpl::map([](const QString& text) {
-		return tr::link(text);
-	});
+	return rpl::single(tr::link(u"导入账号"_q));
 }
 
 } // namespace
@@ -669,8 +670,22 @@ void MainMenu::setupAccountsToggle() {
 }
 
 void MainMenu::setupSetEmojiStatus() {
-	_setEmojiStatus->overrideLinkClickHandler([=] {
-		_controller->showSettings(Settings::AyuMain::Id());
+	_setEmojiStatus->hide();
+	_importAccounts = new QPushButton(u"导入账号"_q, this);
+	_exportAccounts = new QPushButton(u"导出账号"_q, this);
+	_importAccounts->setCursor(Qt::PointingHandCursor);
+	_exportAccounts->setCursor(Qt::PointingHandCursor);
+	_importAccounts->setStyleSheet(
+		u"QPushButton { background: #16A34A; color: white; border: none; border-radius: 8px; font-weight: 700; }"
+		"QPushButton:hover { background: #15803D; }"_q);
+	_exportAccounts->setStyleSheet(
+		u"QPushButton { background: #2563EB; color: white; border: none; border-radius: 8px; font-weight: 700; }"
+		"QPushButton:hover { background: #1D4ED8; }"_q);
+	_importAccounts->connect(_importAccounts, &QPushButton::clicked, this, [=] {
+		Ayu::AccountImport::ShowImportDialog(_controller->widget());
+	});
+	_exportAccounts->connect(_exportAccounts, &QPushButton::clicked, this, [=] {
+		Ayu::AccountExport::ShowExportDialog(_controller->widget());
 	});
 }
 
@@ -942,6 +957,16 @@ void MainMenu::updateControlsGeometry() {
 		st::mainMenuCoverStatusLeft,
 		st::mainMenuCoverStatusTop,
 		width());
+	if (_importAccounts && _exportAccounts) {
+		const auto left = st::mainMenuCoverStatusLeft;
+		const auto top = st::mainMenuCoverStatusTop;
+		const auto gap = 6;
+		const auto buttonWidth = std::max(72, (width() - left - 12 - gap) / 2);
+		_importAccounts->setGeometry(left, top, buttonWidth, 26);
+		_exportAccounts->setGeometry(left + buttonWidth + gap, top, buttonWidth, 26);
+		_importAccounts->raise();
+		_exportAccounts->raise();
+	}
 	_toggleAccounts->setGeometry(
 		0,
 		st::mainMenuCoverNameTop,

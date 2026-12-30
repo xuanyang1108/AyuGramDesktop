@@ -315,6 +315,39 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 	return account;
 }
 
+Account *Domain::addImported(const QByteArray &serialized, QString *error) {
+	if (!started()) {
+		if (error) {
+			*error = u"客户端尚未完成启动"_q;
+		}
+		return nullptr;
+	}
+	if (_accounts.size() >= size_t(maxAccounts())) {
+		if (error) {
+			*error = u"已达到账号数量上限"_q;
+		}
+		return nullptr;
+	}
+	auto index = 0;
+	while (ranges::contains(_accounts, index, &AccountWithIndex::index)) {
+		++index;
+	}
+	_accounts.push_back(AccountWithIndex{
+		.index = index,
+		.account = std::make_unique<Account>(this, _dataName, index)
+	});
+	const auto account = _accounts.back().account.get();
+	account->prepareToStartAdded(_local->localKey());
+	account->setMtpAuthorization(serialized);
+	account->local().writeMtpData();
+	account->start(std::make_unique<MTP::Config>(
+		MTP::Config(Core::App().fallbackProductionConfig())));
+	watchSession(account);
+	_accountsChanges.fire({});
+	_local->writeAccounts();
+	return account;
+}
+
 void Domain::addActivated(MTP::Environment environment, bool newWindow) {
 	const auto added = [&](not_null<Main::Account*> account) {
 		if (newWindow) {
@@ -522,7 +555,9 @@ int Domain::maxAccounts() const {
 			&& (d.account->session().premium()
 				|| d.account->session().isTestMode());
 	});
-	return std::min(int(premiumCount) + kMaxAccounts, kPremiumMaxAccounts);
+	return std::min(
+		std::max(kMaxAccounts, int(premiumCount) + kMaxAccounts),
+		kPremiumMaxAccounts);
 }
 
 rpl::producer<int> Domain::maxAccountsChanges() const {
