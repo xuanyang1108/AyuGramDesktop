@@ -30,8 +30,8 @@
 #include <QtCore/QProcess>
 #include <QtCore/QUrl>
 #include <QtCore/QVariant>
+#include <QtCore/QEvent>
 #include <QtGui/QDesktopServices>
-#include <QtGui/QEnterEvent>
 #include <QtGui/QPainterPath>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QApplication>
@@ -162,7 +162,6 @@ struct AuthParts {
 		return u"导出目录不能放在当前客户端的 tdata 里面"_q;
 	}
 	account->local().writeMtpData();
-	account->local().writeMap();
 	Sync();
 	const auto source = cWorkingDir() + u"tdata/"_q;
 	const auto tdata = root + u"/tdata"_q;
@@ -310,14 +309,12 @@ protected:
 		p.drawText(rect(), Qt::AlignCenter, text());
 	}
 
-	void enterEvent(QEnterEvent *e) override {
-		QAbstractButton::enterEvent(e);
-		update();
-	}
-
-	void leaveEvent(QEvent *e) override {
-		QAbstractButton::leaveEvent(e);
-		update();
+	bool event(QEvent *e) override {
+		const auto result = QAbstractButton::event(e);
+		if (e->type() == QEvent::Enter || e->type() == QEvent::Leave) {
+			update();
+		}
+		return result;
 	}
 
 private:
@@ -349,14 +346,12 @@ protected:
 		p.drawText(rect(), Qt::AlignCenter, text());
 	}
 
-	void enterEvent(QEnterEvent *e) override {
-		QAbstractButton::enterEvent(e);
-		update();
-	}
-
-	void leaveEvent(QEvent *e) override {
-		QAbstractButton::leaveEvent(e);
-		update();
+	bool event(QEvent *e) override {
+		const auto result = QAbstractButton::event(e);
+		if (e->type() == QEvent::Enter || e->type() == QEvent::Leave) {
+			update();
+		}
+		return result;
 	}
 
 private:
