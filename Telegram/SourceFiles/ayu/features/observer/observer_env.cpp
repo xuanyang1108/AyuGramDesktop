@@ -10,6 +10,7 @@
 #include "base/random.h"
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "settings.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QDirIterator>
@@ -57,16 +58,46 @@ const auto kSystems = std::array{
 
 [[nodiscard]] bool ShouldSkipCloneName(const QString &name) {
 	const auto lower = name.toLower();
-	return (lower == u"tdata"_q)
+	return (name == u"多开隔离"_q)
+		|| (name == u"历史版本"_q)
+		|| (lower == u"tdata"_q)
 		|| (lower == u"tdummy"_q)
+		|| (lower == u"log.txt"_q)
+		|| (lower == u"observer.json"_q)
 		|| (lower == u"observer_data.json"_q)
+		|| (lower == u"observer_blacklist.json"_q)
 		|| (lower == u"observer_export"_q)
 		|| (lower == u"debuglogs"_q)
 		|| (lower == u"tupdates"_q)
-		|| lower.endsWith(u".csv"_q);
+		|| lower.endsWith(u".csv"_q)
+		|| lower.endsWith(u".dmp"_q)
+		|| lower.endsWith(u".mdmp"_q)
+		|| lower.endsWith(u".log"_q)
+		|| lower.contains(u"crash"_q)
+		|| lower.contains(u"export"_q)
+		|| name.contains(u"导出"_q);
 }
 
-void CopyRuntimeTree(const QString &from, const QString &to) {
+[[nodiscard]] bool IsRuntimeDirectory(const QString &name) {
+	const auto lower = name.toLower();
+	return (lower == u"modules"_q)
+		|| (lower == u"platforms"_q)
+		|| (lower == u"styles"_q)
+		|| (lower == u"imageformats"_q)
+		|| (lower == u"iconengines"_q)
+		|| (lower == u"tls"_q)
+		|| (lower == u"generic"_q)
+		|| (lower == u"networkinformation"_q)
+		|| (lower == u"sqldrivers"_q)
+		|| (lower == u"multimedia"_q);
+}
+
+[[nodiscard]] bool IsRuntimeFile(const QString &name) {
+	const auto lower = name.toLower();
+	return lower.endsWith(u".exe"_q) || lower.endsWith(u".dll"_q);
+}
+
+void CopyRuntimeTree(const QString &from, const QString &to, bool nested) {
 	QDir().mkpath(to);
 	auto iterator = QDirIterator(
 		from,
@@ -74,16 +105,28 @@ void CopyRuntimeTree(const QString &from, const QString &to) {
 	while (iterator.hasNext()) {
 		iterator.next();
 		const auto info = iterator.fileInfo();
-		if (ShouldSkipCloneName(info.fileName())) {
+		const auto name = info.fileName();
+		if (ShouldSkipCloneName(name)) {
 			continue;
 		}
-		const auto dest = to + '/' + info.fileName();
+		const auto dest = to + '/' + name;
 		if (info.isDir()) {
-			CopyRuntimeTree(info.absoluteFilePath(), dest);
-		} else {
+			if (nested || IsRuntimeDirectory(name)) {
+				CopyRuntimeTree(info.absoluteFilePath(), dest, true);
+			}
+		} else if (nested || IsRuntimeFile(name)) {
 			QFile::copy(info.absoluteFilePath(), dest);
 		}
 	}
+}
+
+[[nodiscard]] QString IsolationRoot() {
+	auto exe = QDir(cExeDir()).absolutePath();
+	const auto parent = QFileInfo(exe).absolutePath();
+	if (QFileInfo(parent).fileName() == u"多开隔离"_q) {
+		return parent;
+	}
+	return exe + u"/多开隔离"_q;
 }
 
 } // namespace
@@ -280,12 +323,15 @@ EnvStatus CurrentStatus() {
 }
 
 QString CloneInstance() {
-	const auto current = QDir(InstanceDir()).absolutePath();
-	const auto parent = QFileInfo(current).absolutePath();
+	const auto current = QDir(cExeDir()).absolutePath();
+	const auto root = IsolationRoot();
+	if (!QDir().mkpath(root)) {
+		return QString();
+	}
 	auto index = 2;
 	auto dest = QString();
 	while (true) {
-		dest = parent + u"/Account_%1"_q.arg(index, 2, 10, QChar('0'));
+		dest = root + u"/Account_%1"_q.arg(index, 2, 10, QChar('0'));
 		if (!QDir(dest).exists()) {
 			break;
 		}
@@ -294,7 +340,7 @@ QString CloneInstance() {
 			return QString();
 		}
 	}
-	CopyRuntimeTree(current, dest);
+	CopyRuntimeTree(current, dest, false);
 	QFile portable(dest + u"/TelegramForcePortable"_q);
 	if (portable.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
 		portable.write("1");
