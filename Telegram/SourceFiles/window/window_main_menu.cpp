@@ -89,6 +89,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/ui/settings/settings_main.h"
 #include "styles/style_info.h"
 #include "ayu/features/account_import/account_import.h"
+#include "ayu/features/account_import/account_export.h"
 #include "ayu/features/observer/observer_env_dialog.h"
 
 
@@ -670,9 +671,9 @@ void MainMenu::setupAccountsToggle() {
 }
 
 void MainMenu::setupSetEmojiStatus() {
-	_setEmojiStatus->overrideLinkClickHandler([=] {
-		Ayu::AccountImport::ShowImportDialog(this);
-	});
+	_setEmojiStatus->hide();
+	_accountButtons = Ayu::AccountExport::CreateDrawerButtons(this);
+	_accountButtons->show();
 }
 
 void MainMenu::parentResized() {
@@ -949,6 +950,13 @@ void MainMenu::updateControlsGeometry() {
 		st::mainMenuCoverStatusLeft,
 		st::mainMenuCoverStatusTop,
 		width());
+	if (_accountButtons) {
+		_accountButtons->setGeometry(
+			st::mainMenuCoverStatusLeft,
+			st::mainMenuCoverStatusTop,
+			width() - st::mainMenuCoverStatusLeft * 2,
+			28);
+	}
 	_toggleAccounts->setGeometry(
 		0,
 		st::mainMenuCoverNameTop,

@@ -93,6 +93,7 @@ private:
 	int _nameVersion = 0;
 	object_ptr<ToggleAccountsButton> _toggleAccounts;
 	object_ptr<Ui::FlatLabel> _setEmojiStatus;
+	QWidget *_accountButtons = nullptr;
 	std::unique_ptr<Info::Profile::EmojiStatusPanel> _emojiStatusPanel;
 	std::unique_ptr<Info::Profile::Badge> _badge;
 	std::unique_ptr<Info::Profile::Badge> _exteraBadge;

@@ -7,11 +7,12 @@
 #include "ayu/features/observer/observer_panel.h"
 
 #include "ayu/features/observer/observer_controller.h"
-#include "ayu/features/observer/observer_env.h"
-#include "ayu/features/observer/observer_env_dialog.h"
 #include "ayu/features/observer/observer_light.h"
 #include "ayu/features/observer/observer_store.h"
 #include "ayu/features/observer/observer_window.h"
+#include "core/application.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "styles/style_observer.h"
 #include "ui/painter.h"
@@ -22,9 +23,12 @@
 #include "data/data_peer.h"
 #include "data/data_peer_id.h"
 #include "data/data_session.h"
+#include "data/data_user.h"
 
 #include <QtCore/QPoint>
+#include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QFrame>
+#include <QtWidgets/QGridLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QScrollBar>
@@ -160,6 +164,80 @@ private:
 	LightPillButton *_detail = nullptr;
 };
 
+[[nodiscard]] bool AccountCollecting(not_null<Main::Account*> account) {
+	if (!account->sessionExists()) {
+		return false;
+	}
+	const auto controller = Controller::TryGet(&account->session());
+	if (!controller) {
+		return false;
+	}
+	for (const auto &target : controller->config().targets) {
+		if (target.collect.enabled) {
+			return true;
+		}
+	}
+	return false;
+}
+
+class AccountChip final : public QAbstractButton {
+public:
+	AccountChip(QWidget *parent, not_null<Main::Account*> account)
+	: QAbstractButton(parent)
+	, _account(account) {
+		setCursor(Qt::PointingHandCursor);
+		setFixedHeight(st::observerAccountButtonHeight);
+		refresh();
+	}
+
+	void refresh() {
+		_active = (_account == &Core::App().domain().active());
+		_collecting = AccountCollecting(_account);
+		if (_account->sessionExists()) {
+			_name = _account->session().user()->name();
+		} else {
+			_name = u"未登录"_q;
+		}
+		update();
+	}
+
+	[[nodiscard]] not_null<Main::Account*> account() const {
+		return _account;
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Painter p(this);
+		PainterHighQualityEnabler hq(p);
+		auto path = QPainterPath();
+		path.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+		p.fillPath(path, _active ? QColor(0xF0, 0xF7, 0xFF) : QColor(0xFF, 0xFF, 0xFF));
+		p.setPen(QPen(_active ? QColor(0x25, 0x63, 0xEB) : QColor(0xE5, 0xE7, 0xEB), _active ? 2. : 1.));
+		p.drawPath(path);
+		const auto badge = QRect(8, 8, 18, 18);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0x25, 0x63, 0xEB));
+		p.drawEllipse(badge);
+		p.setPen(QColor(0xFF, 0xFF, 0xFF));
+		p.drawText(badge, Qt::AlignCenter, _name.isEmpty() ? u"?"_q : _name.left(1));
+		p.setPen(QColor(0x11, 0x18, 0x27));
+		const auto name = QFontMetrics(font()).elidedText(_name, Qt::ElideRight, width() - 34);
+		p.drawText(QRect(30, 6, width() - 36, 20), Qt::AlignVCenter | Qt::AlignLeft, name);
+		p.setPen(_collecting ? QColor(0x25, 0x63, 0xEB) : QColor(0x64, 0x74, 0x8B));
+		p.drawText(
+			QRect(8, 28, width() - 16, 18),
+			Qt::AlignVCenter | Qt::AlignLeft,
+			_collecting ? u"● 采集中"_q : u"● 空闲"_q);
+	}
+
+private:
+	const not_null<Main::Account*> _account;
+	QString _name;
+	bool _active = false;
+	bool _collecting = false;
+
+};
+
 } // namespace
 
 Panel::Panel(
@@ -171,10 +249,41 @@ Panel::Panel(
 	setAttribute(Qt::WA_NoSystemBackground);
 	setAttribute(Qt::WA_OpaquePaintEvent);
 	build();
+	watchSession();
+}
+
+Window::SessionController *Panel::controller() const {
+	return _controller;
+}
+
+void Panel::watchSession() {
+	_sessionLifetime.destroy();
+	if (!_controller) {
+		return;
+	}
 	Controller::Get(&_controller->session()).changes(
 	) | rpl::on_next([=] {
-		syncRows();
-	}, lifetime());
+		scheduleSync();
+	}, _sessionLifetime);
+}
+
+void Panel::rebind(not_null<Window::SessionController*> controller) {
+	_controller = controller;
+	watchSession();
+	refresh();
+}
+
+void Panel::scheduleSync() {
+	if (_syncScheduled) {
+		return;
+	}
+	_syncScheduled = true;
+	crl::on_main(this, [=] {
+		_syncScheduled = false;
+		if (_controller) {
+			syncRows();
+		}
+	});
 }
 
 Panel::~Panel() = default;
@@ -185,12 +294,15 @@ void Panel::paintEvent(QPaintEvent *e) {
 }
 
 void Panel::refresh() {
+	if (!_controller) {
+		return;
+	}
 	Controller::Get(&_controller->session()).syncTargets();
 	syncRows();
 }
 
 void Panel::rebuildSoon() {
-	syncRows();
+	scheduleSync();
 }
 
 void Panel::build() {
@@ -219,7 +331,9 @@ void Panel::build() {
 	connect(_pushTab, &QAbstractButton::clicked, this, [=] { showPage(1); });
 	connect(_blackTab, &QAbstractButton::clicked, this, [=] { showPage(2); });
 	connect(close, &QAbstractButton::clicked, this, [=] {
-		SetPanelOpen(_controller, false);
+		if (const auto live = controller()) {
+			SetPanelOpen(live, false);
+		}
 	});
 
 	const auto body = new QWidget(this);
@@ -232,11 +346,27 @@ void Panel::build() {
 		st::observerPadding);
 	root->addWidget(body, 1);
 
-	_status = new LightPillButton(body, u"● 出口 未核验 · 本机默认  |  未锁定"_q, PillKind::Green);
-	bodyLayout->addWidget(_status);
-	connect(_status, &QAbstractButton::clicked, this, [=] {
-		ShowEnvDialog(this, _controller);
-	});
+	_accountsCard = new LightCard(body, QColor(0xE2, 0xED, 0xF5));
+	const auto accountsBox = new QVBoxLayout(_accountsCard);
+	accountsBox->setContentsMargins(10, 8, 10, 8);
+	const auto accountsHead = new QHBoxLayout();
+	_accountsTitle = new LightLabel(
+		_accountsCard,
+		u"账号切换（一行 5 个，超 5 个自动换行）"_q,
+		QColor(0x11, 0x18, 0x27),
+		true);
+	_accountsSummary = new LightLabel(_accountsCard, QString(), QColor(0x47, 0x55, 0x69));
+	accountsHead->addWidget(_accountsTitle, 1);
+	accountsHead->addWidget(_accountsSummary);
+	accountsBox->addLayout(accountsHead);
+	_accountsGrid = new QWidget(_accountsCard);
+	MakeObserverTransparent(_accountsGrid);
+	_accountsLayout = new QGridLayout(_accountsGrid);
+	_accountsLayout->setContentsMargins(0, 0, 0, 0);
+	_accountsLayout->setHorizontalSpacing(6);
+	_accountsLayout->setVerticalSpacing(6);
+	accountsBox->addWidget(_accountsGrid);
+	bodyLayout->addWidget(_accountsCard);
 
 	_collectPage = new QWidget(body);
 	MakeObserverTransparent(_collectPage);
@@ -334,30 +464,44 @@ void Panel::build() {
 	bodyLayout->addWidget(_blackPage, 1);
 	_blackPage->hide();
 
-	auto &controller = Controller::Get(&_controller->session());
-	connect(_pushToggle, &QAbstractButton::toggled, this, [=, &controller](bool on) {
-		controller.setPushEnabled(on);
+	connect(_pushToggle, &QAbstractButton::toggled, this, [=](bool on) {
+		if (const auto live = controller()) {
+			Controller::Get(&live->session()).setPushEnabled(on);
+		}
 	});
 	connect(_bindBot, &QAbstractButton::clicked, this, [=] { showBotDialog(); });
 	connect(_channel, &QAbstractButton::clicked, this, [=] { showChannelPicker(); });
-	connect(_freq, &QAbstractButton::clicked, this, [=, &controller] {
-		const auto current = controller.config().push.intervalMinutes;
-		controller.setPushInterval(current == 15 ? 30 : current == 30 ? 60 : 15);
+	connect(_freq, &QAbstractButton::clicked, this, [=] {
+		if (const auto live = controller()) {
+			auto &observer = Controller::Get(&live->session());
+			const auto current = observer.config().push.intervalMinutes;
+			observer.setPushInterval(current == 15 ? 30 : current == 30 ? 60 : 15);
+		}
 	});
-	connect(_testPush, &QAbstractButton::clicked, this, [=, &controller] {
-		controller.pushNow();
+	connect(_testPush, &QAbstractButton::clicked, this, [=] {
+		if (const auto live = controller()) {
+			Controller::Get(&live->session()).pushNow();
+		}
 	});
-	connect(_split, &QAbstractButton::clicked, this, [=, &controller] {
-		_controller->showToast(controller.exportExcelSplit());
+	connect(_split, &QAbstractButton::clicked, this, [=] {
+		if (const auto live = controller()) {
+			live->showToast(Controller::Get(&live->session()).exportExcelSplit());
+		}
 	});
-	connect(_combined, &QAbstractButton::clicked, this, [=, &controller] {
-		_controller->showToast(controller.exportExcelCombined());
+	connect(_combined, &QAbstractButton::clicked, this, [=] {
+		if (const auto live = controller()) {
+			live->showToast(Controller::Get(&live->session()).exportExcelCombined());
+		}
 	});
-	connect(_openDir, &QAbstractButton::clicked, this, [=, &controller] {
-		controller.openExportDir();
+	connect(_openDir, &QAbstractButton::clicked, this, [=] {
+		if (const auto live = controller()) {
+			Controller::Get(&live->session()).openExportDir();
+		}
 	});
-	connect(_exportBlack, &QAbstractButton::clicked, this, [=, &controller] {
-		_controller->showToast(controller.exportBlacklist());
+	connect(_exportBlack, &QAbstractButton::clicked, this, [=] {
+		if (const auto live = controller()) {
+			live->showToast(Controller::Get(&live->session()).exportBlacklist());
+		}
 	});
 	connect(_blackSearch, &QLineEdit::textChanged, this, [=](const QString &) {
 		syncBlacklist();
@@ -370,15 +514,59 @@ void Panel::showPage(int page) {
 	_collectPage->setVisible(page == 0);
 	_pushPage->setVisible(page == 1);
 	_blackPage->setVisible(page == 2);
-	_status->setVisible(page == 0);
+	_accountsCard->setVisible(page == 0);
 	_collectTab->setKind(page == 0 ? PillKind::TabOn : PillKind::TabOff);
 	_pushTab->setKind(page == 1 ? PillKind::TabOn : PillKind::TabOff);
 	_blackTab->setKind(page == 2 ? PillKind::TabOn : PillKind::TabOff);
 	syncRows();
 }
 
+void Panel::syncAccounts() {
+	const auto children = _accountsGrid->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
+	for (const auto child : children) {
+		child->hide();
+		child->setParent(nullptr);
+		child->deleteLater();
+	}
+	auto count = 0;
+	auto collecting = 0;
+	auto index = 0;
+	for (const auto &[accountIndex, account] : Core::App().domain().accounts()) {
+		if (!account->sessionExists()) {
+			continue;
+		}
+		++count;
+		if (AccountCollecting(not_null<Main::Account*>(account.get()))) {
+			++collecting;
+		}
+		const auto chip = new AccountChip(
+			_accountsGrid,
+			not_null<Main::Account*>(account.get()));
+		_accountsLayout->addWidget(chip, index / 5, index % 5);
+		++index;
+		connect(chip, &QAbstractButton::clicked, this, [=] {
+			if (chip->account() != &Core::App().domain().active()) {
+				Core::App().showAccount(chip->account());
+			}
+		});
+	}
+	for (auto column = 0; column != 5; ++column) {
+		_accountsLayout->setColumnStretch(column, 1);
+	}
+	_accountsSummary->setText(
+		u"共 "_q + QString::number(count)
+			+ u" 号："_q + QString::number(collecting)
+			+ u" 采集中 / "_q + QString::number(count - collecting)
+			+ u" 空闲"_q);
+}
+
 void Panel::syncRows() {
-	const auto controller = &Controller::Get(&_controller->session());
+	const auto live = controller();
+	if (!live) {
+		return;
+	}
+	syncAccounts();
+	const auto controller = &Controller::Get(&live->session());
 	const auto targets = controller->visibleTargets();
 	auto groups = 0;
 	auto channels = 0;
@@ -393,13 +581,6 @@ void Panel::syncRows() {
 	_channelTab->setLabel(u"频道 ("_q + QString::number(channels) + ')');
 	_groupTab->setKind(_channelMode ? PillKind::TabOff : PillKind::TabOn);
 	_channelTab->setKind(_channelMode ? PillKind::TabOnGreen : PillKind::TabOff);
-	const auto status = CurrentStatus();
-	_status->setLabel(
-		u"● 出口 "_q
-			+ (status.exitIp.empty() ? u"未核验"_q : QString::fromStdString(status.exitIp))
-			+ u" · "_q
-			+ QString::fromStdString(status.deviceModel.empty() ? "本机默认" : status.deviceModel)
-			+ (status.killSwitch ? u"  |  已锁定"_q : u"  |  未锁定"_q));
 	_pushToggle->setChecked(controller->config().push.enabled);
 	_channel->setLabel(controller->config().push.title.empty()
 		? u"频道：未选择 v"_q
@@ -418,7 +599,9 @@ void Panel::syncRows() {
 	}
 	if (!same) {
 		for (const auto row : _rows) {
-			delete row;
+			row->hide();
+			row->setParent(nullptr);
+			row->deleteLater();
 		}
 		_rows.clear();
 		for (const auto &target : targets) {
@@ -455,11 +638,15 @@ void Panel::syncRows() {
 }
 
 void Panel::applyFilter() {
+	const auto live = controller();
+	if (!live) {
+		return;
+	}
 	const auto query = _search->field()->text().trimmed();
 	for (const auto row : _rows) {
 		const auto item = static_cast<TargetRow*>(row);
 		const auto target = FindTarget(
-			Controller::Get(&_controller->session()).config(),
+			Controller::Get(&live->session()).config(),
 			item->peerId());
 		const auto channel = target && target->kind == TargetKind::Channel;
 		const auto visible = (channel == _channelMode)
@@ -469,11 +656,17 @@ void Panel::applyFilter() {
 }
 
 void Panel::syncBlacklist() {
+	const auto live = controller();
+	if (!live) {
+		return;
+	}
 	const auto children = _blackList->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
 	for (const auto child : children) {
-		delete child;
+		child->hide();
+		child->setParent(nullptr);
+		child->deleteLater();
 	}
-	auto &controller = Controller::Get(&_controller->session());
+	auto &controller = Controller::Get(&live->session());
 	const auto query = _blackSearch->text().trimmed();
 	auto shown = 0;
 	for (const auto &row : controller.blacklist()) {
@@ -503,7 +696,11 @@ void Panel::syncBlacklist() {
 }
 
 void Panel::showCollectMenu(std::int64_t peerId, QPoint globalPos) {
-	const auto controller = &Controller::Get(&_controller->session());
+	const auto live = controller();
+	if (!live) {
+		return;
+	}
+	const auto controller = &Controller::Get(&live->session());
 	const auto target = FindTarget(controller->config(), peerId);
 	if (!target) {
 		return;
@@ -548,7 +745,11 @@ void Panel::showCollectMenu(std::int64_t peerId, QPoint globalPos) {
 }
 
 void Panel::showBotDialog() {
-	const auto controller = &Controller::Get(&_controller->session());
+	const auto live = controller();
+	if (!live) {
+		return;
+	}
+	const auto controller = &Controller::Get(&live->session());
 	const auto dialog = new LightDialog(this);
 	dialog->setWindowTitle(u"绑定机器人"_q);
 	const auto box = new QVBoxLayout(dialog);
@@ -560,16 +761,22 @@ void Panel::showBotDialog() {
 	box->addWidget(test);
 	connect(test, &QAbstractButton::clicked, dialog, [=] {
 		controller->setBotToken(token->text());
-		controller->testBotPush([=](QString result) {
-			_controller->showToast(result);
-		});
+		controller->testBotPush(crl::guard(this, [=](QString result) {
+			if (const auto current = this->controller()) {
+				current->showToast(result);
+			}
+		}));
 	});
 	dialog->exec();
 	dialog->deleteLater();
 }
 
 void Panel::showChannelPicker() {
-	const auto controller = &Controller::Get(&_controller->session());
+	const auto live = controller();
+	if (!live) {
+		return;
+	}
+	const auto controller = &Controller::Get(&live->session());
 	const auto dialog = new LightDialog(this);
 	dialog->setWindowTitle(u"选择目标频道"_q);
 	const auto box = new QVBoxLayout(dialog);
@@ -583,7 +790,7 @@ void Panel::showChannelPicker() {
 			PillKind::Row);
 		box->addWidget(pick);
 		connect(pick, &QAbstractButton::clicked, dialog, [=] {
-			const auto peer = _controller->session().data().peerLoaded(
+			const auto peer = live->session().data().peerLoaded(
 				PeerId(PeerIdHelper(std::uint64_t(target.peerId))));
 			if (peer) {
 				controller->setPushPeer(peer);

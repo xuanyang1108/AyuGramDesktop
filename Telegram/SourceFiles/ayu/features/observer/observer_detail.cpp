@@ -18,7 +18,7 @@
 #include "dialogs/dialogs_key.h"
 #include "history/history.h"
 #include "main/main_session.h"
-#include "styles/style_observer.h"
+#include "styles/style_controller.h"
 #include "ui/painter.h"
 #include "window/window_session_controller.h"
 
@@ -60,12 +60,38 @@ DetailPanel::DetailPanel(
 	setAutoFillBackground(false);
 	setAttribute(Qt::WA_NoSystemBackground);
 	setAttribute(Qt::WA_OpaquePaintEvent);
+	watchSession();
+}
+
+Window::SessionController *DetailPanel::controller() const {
+	return _controller;
+}
+
+void DetailPanel::watchSession() {
+	_sessionLifetime.destroy();
+	if (!_controller) {
+		return;
+	}
 	Controller::Get(&_controller->session()).changes(
 	) | rpl::on_next([=] {
 		if (isVisible()) {
-			refresh();
+			scheduleRebuild();
 		}
-	}, lifetime());
+	}, _sessionLifetime);
+}
+
+void DetailPanel::rebind(not_null<Window::SessionController*> controller) {
+	_controller = controller;
+	clearPeer();
+	watchSession();
+}
+
+void DetailPanel::clearPeer() {
+	_peerId = 0;
+	_tab = 0;
+	_onlyUser = 0;
+	_linkFilter.clear();
+	_linkKind = 0;
 }
 
 void DetailPanel::paintEvent(QPaintEvent *e) {
@@ -77,23 +103,48 @@ void DetailPanel::showPeer(std::int64_t peerId) {
 	_peerId = peerId;
 	_tab = 0;
 	_onlyUser = 0;
-	Controller::Get(&_controller->session()).selectPeer(peerId);
-	rebuild();
+	_linkFilter.clear();
+	_linkKind = 0;
+	if (const auto live = controller()) {
+		auto &observer = Controller::Get(&live->session());
+		if (observer.config().selectedPeerId != peerId) {
+			observer.selectPeer(peerId);
+		}
+	}
+	scheduleRebuild();
 }
 
 void DetailPanel::refresh() {
-	rebuild();
+	scheduleRebuild();
+}
+
+void DetailPanel::scheduleRebuild() {
+	if (_rebuildScheduled) {
+		return;
+	}
+	_rebuildScheduled = true;
+	crl::on_main(this, [=] {
+		_rebuildScheduled = false;
+		if (_controller && _peerId) {
+			rebuild();
+		}
+	});
 }
 
 void DetailPanel::rebuild() {
 	const auto children = findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
 	for (const auto child : children) {
-		delete child;
+		child->hide();
+		child->setParent(nullptr);
+		child->deleteLater();
 	}
 	delete layout();
-	const auto controller = &Controller::Get(&_controller->session());
-	controller->selectPeer(_peerId);
-	const auto target = FindTarget(controller->config(), _peerId);
+	const auto live = controller();
+	if (!live || !_peerId) {
+		return;
+	}
+	const auto observer = &Controller::Get(&live->session());
+	const auto target = FindTarget(observer->config(), _peerId);
 	const auto channel = target && target->kind == TargetKind::Channel;
 	const auto root = new QVBoxLayout(this);
 	root->setContentsMargins(0, 0, 0, 0);
@@ -127,16 +178,16 @@ void DetailPanel::rebuild() {
 		st::observerPadding);
 	root->addWidget(bodyHost, 1);
 
-	const auto texts = controller->previewTexts();
-	const auto posts = controller->previewChannels();
+	const auto texts = observer->previewTexts();
+	const auto posts = observer->previewChannels();
 	auto yellow = 0;
 	auto red = 0;
 	auto linked = 0;
 	if (channel) {
 		for (const auto &row : posts) {
-			if (row.repeatIndex == controller->config().spam.yellowThreshold) {
+			if (row.repeatIndex == observer->config().spam.yellowThreshold) {
 				++yellow;
-			} else if (row.repeatIndex >= controller->config().spam.threshold) {
+			} else if (row.repeatIndex >= observer->config().spam.threshold) {
 				++red;
 			}
 			if (row.linkCount || row.buttonCount) {
@@ -145,9 +196,9 @@ void DetailPanel::rebuild() {
 		}
 	} else {
 		for (const auto &row : texts) {
-			if (row.repeatIndex == controller->config().spam.yellowThreshold) {
+			if (row.repeatIndex == observer->config().spam.yellowThreshold) {
 				++yellow;
-			} else if (row.repeatIndex >= controller->config().spam.threshold) {
+			} else if (row.repeatIndex >= observer->config().spam.threshold) {
 				++red;
 			}
 		}
@@ -166,7 +217,7 @@ void DetailPanel::rebuild() {
 		addKpi(u"重复发文(2次)"_q, QString::number(yellow));
 		addKpi(u"高频重发(≥3)"_q, QString::number(red));
 	} else {
-		addKpi(u"今日发言人"_q, QString::number(controller->previewSpeakers().size()));
+		addKpi(u"今日发言人"_q, QString::number(observer->previewSpeakers().size()));
 		addKpi(u"今日总发言"_q, QString::number(texts.size()));
 		addKpi(u"重复发言(2次)"_q, QString::number(yellow));
 		addKpi(u"高频刷屏(≥3)"_q, QString::number(red));
@@ -175,9 +226,9 @@ void DetailPanel::rebuild() {
 	bodyLayout->addWidget(new LightLabel(
 		bodyHost,
 		u"规则: "_q
-			+ QString::number(controller->config().spam.yellowThreshold)
+			+ QString::number(observer->config().spam.yellowThreshold)
 			+ u"黄/"_q
-			+ QString::number(controller->config().spam.threshold)
+			+ QString::number(observer->config().spam.threshold)
 			+ u"红"_q,
 		QColor(0x47, 0x55, 0x69)));
 
@@ -189,7 +240,7 @@ void DetailPanel::rebuild() {
 		auto label = QString(names[i]);
 		if (i == 4) {
 			const auto parsed = QDate::fromString(
-				QString::fromStdString(controller->config().selectedDate),
+				QString::fromStdString(observer->config().selectedDate),
 				u"yyyy-MM-dd"_q);
 			label = (parsed.isValid() ? parsed.toString(u"MM.dd"_q) : u"日期"_q) + u"日 v"_q;
 		}
@@ -200,7 +251,7 @@ void DetailPanel::rebuild() {
 		tabs->addWidget(tab);
 		connect(tab, &QAbstractButton::clicked, this, [=] {
 			if (i == 3) {
-				controller->backfillPeer(_peerId);
+				observer->backfillPeer(_peerId);
 				return;
 			}
 			if (i == 4) {
@@ -210,10 +261,10 @@ void DetailPanel::rebuild() {
 				for (auto day = 0; day != 14; ++day) {
 					dates.insert(today.addDays(-day).toString(u"yyyy-MM-dd"_q));
 				}
-				for (const auto &row : controller->data().texts) {
+				for (const auto &row : observer->data().texts) {
 					dates.insert(QString::fromStdString(row.date));
 				}
-				for (const auto &row : controller->data().channels) {
+				for (const auto &row : observer->data().channels) {
 					dates.insert(QString::fromStdString(row.date));
 				}
 				auto ordered = std::vector<QString>(dates.begin(), dates.end());
@@ -224,13 +275,13 @@ void DetailPanel::rebuild() {
 						parsed.isValid()
 							? (parsed.toString(u"MM.dd"_q) + u"日"_q)
 							: date,
-						[=] { controller->setDate(date); });
+						[=] { observer->setDate(date); });
 				}
 				menu.exec(tab->mapToGlobal(QPoint(0, tab->height())));
 				return;
 			}
 			_tab = i;
-			rebuild();
+			scheduleRebuild();
 		});
 	}
 	bodyLayout->addLayout(tabs);
@@ -239,7 +290,7 @@ void DetailPanel::rebuild() {
 		bodyLayout->addWidget(reset);
 		connect(reset, &QAbstractButton::clicked, this, [=] {
 			_onlyUser = 0;
-			rebuild();
+			scheduleRebuild();
 		});
 	}
 
@@ -258,7 +309,7 @@ void DetailPanel::rebuild() {
 
 	if (!channel && _tab == 1) {
 		auto rank = 1;
-		auto speakers = controller->previewSpeakers();
+		auto speakers = observer->previewSpeakers();
 		std::sort(speakers.begin(), speakers.end(), [](const SpeakerRow &a, const SpeakerRow &b) {
 			return a.speakCount > b.speakCount;
 		});
@@ -350,7 +401,7 @@ void DetailPanel::rebuild() {
 			filters->addWidget(pill);
 			connect(pill, &QAbstractButton::clicked, this, [=] {
 				_linkKind = i;
-				rebuild();
+				scheduleRebuild();
 			});
 		}
 		column->addLayout(filters);
@@ -359,7 +410,7 @@ void DetailPanel::rebuild() {
 		column->addWidget(search);
 		connect(search, &QLineEdit::editingFinished, this, [=] {
 			_linkFilter = search->text();
-			rebuild();
+			scheduleRebuild();
 		});
 		const auto copyAll = new LightPillButton(body, u"一键复制全部链接"_q, PillKind::Ghost);
 		const auto exportLinks = new LightPillButton(body, u"导出链接表 (.xlsx)"_q, PillKind::Primary);
@@ -389,6 +440,9 @@ void DetailPanel::rebuild() {
 			rowLayout->addWidget(jump);
 			column->addWidget(line);
 			connect(jump, &QAbstractButton::clicked, this, [=] {
+				if (!_controller) {
+					return;
+				}
 				const auto peer = _controller->session().data().peerLoaded(
 					PeerId(PeerIdHelper(std::uint64_t(_peerId))));
 				if (peer) {
@@ -403,7 +457,7 @@ void DetailPanel::rebuild() {
 			QGuiApplication::clipboard()->setText(visible.join('\n'));
 		});
 		connect(exportLinks, &QAbstractButton::clicked, this, [=] {
-			controller->exportChannelLinks(_peerId);
+			observer->exportChannelLinks(_peerId);
 		});
 	} else if (channel) {
 		for (const auto &row : posts) {
@@ -422,11 +476,14 @@ void DetailPanel::rebuild() {
 					+ u"链·"_q
 					+ QString::number(row.buttonCount)
 					+ u"钮"_q,
-				row.repeatIndex >= controller->config().spam.threshold
+				row.repeatIndex >= observer->config().spam.threshold
 					? PillKind::RowOn
 					: PillKind::Row);
 			column->addWidget(line);
 			connect(line, &QAbstractButton::clicked, this, [=] {
+				if (!_controller) {
+					return;
+				}
 				const auto peer = _controller->session().data().peerLoaded(
 					PeerId(PeerIdHelper(std::uint64_t(_peerId))));
 				if (peer) {
@@ -437,6 +494,9 @@ void DetailPanel::rebuild() {
 			connect(line, &QWidget::customContextMenuRequested, this, [=] {
 				QMenu menu(this);
 				menu.addAction(u"跳转到左侧该条原帖"_q, [=] {
+					if (!_controller) {
+						return;
+					}
 					const auto peer = _controller->session().data().peerLoaded(
 						PeerId(PeerIdHelper(std::uint64_t(_peerId))));
 					if (peer) {
@@ -491,13 +551,13 @@ void DetailPanel::rebuild() {
 			connect(bulk, &QAbstractButton::clicked, this, [=] {
 				for (const auto box : *checks) {
 					if (box->isChecked()) {
-						controller->addBlacklist(
+						observer->addBlacklist(
 							box->property("userId").toLongLong(),
 							box->property("userName").toString(),
 							u"重复/高频"_q);
 					}
 				}
-				rebuild();
+				scheduleRebuild();
 			});
 		}
 		for (const auto &row : texts) {
@@ -519,6 +579,9 @@ void DetailPanel::rebuild() {
 				PillKind::Row);
 			column->addWidget(line);
 			connect(line, &QAbstractButton::clicked, this, [=] {
+				if (!_controller) {
+					return;
+				}
 				const auto peer = _controller->session().data().peerLoaded(
 					PeerId(PeerIdHelper(std::uint64_t(_peerId))));
 				if (peer) {
@@ -529,6 +592,9 @@ void DetailPanel::rebuild() {
 			connect(line, &QWidget::customContextMenuRequested, this, [=] {
 				QMenu menu(this);
 				menu.addAction(u"该用户的其他消息（原生）"_q, [=] {
+					if (!_controller) {
+						return;
+					}
 					const auto peer = _controller->session().data().peerLoaded(
 						PeerId(PeerIdHelper(std::uint64_t(_peerId))));
 					const auto user = _controller->session().data().userLoaded(UserId(row.userId));
@@ -539,6 +605,9 @@ void DetailPanel::rebuild() {
 					}
 				});
 				menu.addAction(u"跳转到该条发言"_q, [=] {
+					if (!_controller) {
+						return;
+					}
 					const auto peer = _controller->session().data().peerLoaded(
 						PeerId(PeerIdHelper(std::uint64_t(_peerId))));
 					if (peer) {
@@ -546,20 +615,23 @@ void DetailPanel::rebuild() {
 					}
 				});
 				menu.addAction(u"打开用户资料"_q, [=] {
+					if (!_controller) {
+						return;
+					}
 					if (const auto user = _controller->session().data().userLoaded(UserId(row.userId))) {
 						_controller->showPeerInfo(user);
 					}
 				});
 				menu.addAction(u"只看此人今日记录"_q, [=] {
 					_onlyUser = row.userId;
-					rebuild();
+					scheduleRebuild();
 				});
 				menu.addAction(u"复制用户 ID / 复制内容"_q, [=] {
 					QGuiApplication::clipboard()->setText(
 						QString::number(row.userId) + '\n' + QString::fromStdString(row.text));
 				});
 				menu.addAction(u"加入黑名单（不计入统计）"_q, [=] {
-					controller->addBlacklist(
+					observer->addBlacklist(
 						row.userId,
 						QString::fromStdString(row.displayName),
 						QString::fromStdString(row.groupTitle));

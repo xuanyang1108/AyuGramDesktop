@@ -30,6 +30,8 @@ observerGlyphSize: 14px;
 observerGlyphGap: 6px;
 observerPreviewHeight: 196px;
 observerCardRadius: 10px;
+observerAccountRadius: 12px;
+observerAccountButtonHeight: 52px;
 observerRailButton: 56px;
 observerDialogsWidth: 260px;
 

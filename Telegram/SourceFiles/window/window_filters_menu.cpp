@@ -52,7 +52,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
-#include "ayu/features/observer/observer_window.h"
 
 
 namespace Window {
@@ -459,14 +458,6 @@ void FiltersMenu::setupList() {
 		-1,
 		{ TextWithEntities{ tr::lng_filters_setup(tr::now) } },
 		Ui::FilterIcon::Edit);
-	_observer = prepareButton(
-		_container,
-		-2,
-		{ TextWithEntities{ u"观察"_q } },
-		Ui::FilterIcon::Edit);
-	_observer->setClickedCallback([=] {
-		Ayu::Observer::TogglePanel(_session);
-	});
 	_reorder = std::make_unique<Ui::VerticalLayoutReorder>(_list, &_scroll);
 
 	_reorder->updates(

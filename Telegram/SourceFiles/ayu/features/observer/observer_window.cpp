@@ -9,6 +9,9 @@
 #include "ayu/features/observer/observer_controller.h"
 #include "ayu/features/observer/observer_detail.h"
 #include "ayu/features/observer/observer_panel.h"
+#include "core/application.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "mainwindow.h"
 #include "styles/style_observer.h"
@@ -22,14 +25,32 @@ namespace {
 base::weak_qptr<Panel> ActivePanel;
 base::weak_qptr<DetailPanel> ActiveDetail;
 base::weak_ptr<Window::SessionController> ActiveController;
+rpl::lifetime WindowLifetime;
+rpl::lifetime AccountLifetime;
 bool Open = false;
 bool DetailShown = false;
 std::int64_t DetailPeerId = 0;
 bool Locking = false;
+bool WatchingAccounts = false;
+
+[[nodiscard]] Window::SessionController *LiveController() {
+	return ActiveController.get();
+}
+
+void CloseDetailNow() {
+	DetailShown = false;
+	DetailPeerId = 0;
+	if (ActiveDetail) {
+		ActiveDetail->clearPeer();
+		ActiveDetail->hide();
+	}
+}
 
 } // namespace
 
 void Attach(not_null<Window::SessionController*> controller) {
+	const auto switched = ActiveController.get()
+		&& ActiveController.get() != controller.get();
 	ActiveController = controller;
 	Controller::Get(&controller->session());
 	const auto window = controller->widget();
@@ -38,34 +59,57 @@ void Attach(not_null<Window::SessionController*> controller) {
 		ActivePanel = panel.get();
 		panel->hide();
 		panel.release();
+	} else {
+		ActivePanel->rebind(controller);
 	}
 	if (!ActiveDetail) {
 		auto detail = base::make_unique_q<DetailPanel>(window->body(), controller);
 		ActiveDetail = detail.get();
 		detail->hide();
 		detail.release();
+	} else {
+		ActiveDetail->rebind(controller);
+	}
+	if (switched) {
+		CloseDetailNow();
 	}
 	Open = Controller::Get(&controller->session()).config().panelOpen;
 	if (ActivePanel) {
 		ActivePanel->setVisible(Open);
+		if (Open) {
+			ActivePanel->refresh();
+		}
+	}
+	if (ActiveDetail) {
+		ActiveDetail->setVisible(false);
 	}
 	ApplyWindowLock(window);
 	LayoutPanel(window);
 
+	WindowLifetime.destroy();
 	controller->widget()->sizeValue(
 	) | rpl::on_next([=](QSize size) {
-		if (Locking) {
+		const auto live = LiveController();
+		if (!live || Locking) {
 			return;
 		}
 		const auto want = LockedWidth();
 		if (size.width() != want) {
 			Locking = true;
-			controller->widget()->resize(want, size.height());
+			live->widget()->resize(want, size.height());
 			Locking = false;
 		}
-		ApplyWindowLock(controller->widget());
-		LayoutPanel(controller->widget());
-	}, controller->widget()->lifetime());
+		ApplyWindowLock(live->widget());
+		LayoutPanel(live->widget());
+	}, WindowLifetime);
+
+	if (!WatchingAccounts) {
+		WatchingAccounts = true;
+		Core::App().domain().activeChanges(
+		) | rpl::on_next([=](not_null<Main::Account*>) {
+			CloseDetailNow();
+		}, AccountLifetime);
+	}
 }
 
 void TogglePanel(not_null<Window::SessionController*> controller) {
@@ -73,10 +117,10 @@ void TogglePanel(not_null<Window::SessionController*> controller) {
 }
 
 void SetPanelOpen(not_null<Window::SessionController*> controller, bool open) {
+	ActiveController = controller;
 	Open = open;
 	if (!open) {
-		DetailShown = false;
-		DetailPeerId = 0;
+		CloseDetailNow();
 	}
 	Controller::Get(&controller->session()).setPanelOpen(open);
 	if (ActivePanel) {
@@ -114,7 +158,8 @@ int LockedWidth() {
 }
 
 void OpenDetail(std::int64_t peerId) {
-	if (!ActiveController || !Open) {
+	const auto live = LiveController();
+	if (!live || !Open || !peerId) {
 		return;
 	}
 	DetailShown = true;
@@ -123,27 +168,24 @@ void OpenDetail(std::int64_t peerId) {
 		ActiveDetail->showPeer(peerId);
 		ActiveDetail->setVisible(true);
 	}
-	const auto window = ActiveController->widget();
+	const auto window = live->widget();
 	ApplyWindowLock(window);
 	window->resize(LockedWidth(), window->height());
 	LayoutPanel(window);
-	ActiveController->updateColumnLayout();
+	live->updateColumnLayout();
 }
 
 void CloseDetail() {
-	DetailShown = false;
-	DetailPeerId = 0;
-	if (ActiveDetail) {
-		ActiveDetail->hide();
-	}
-	if (!ActiveController) {
+	CloseDetailNow();
+	const auto live = LiveController();
+	if (!live) {
 		return;
 	}
-	const auto window = ActiveController->widget();
+	const auto window = live->widget();
 	ApplyWindowLock(window);
 	window->resize(LockedWidth(), window->height());
 	LayoutPanel(window);
-	ActiveController->updateColumnLayout();
+	live->updateColumnLayout();
 }
 
 bool DetailOpen() {

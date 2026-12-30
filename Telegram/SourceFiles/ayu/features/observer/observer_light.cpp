@@ -196,8 +196,8 @@ QLineEdit *MakeLightField(QWidget *parent, const QString &placeholder) {
 ObserverSearch::ObserverSearch(QWidget *parent, const QString &placeholder)
 : RpWidget(parent) {
 	setFixedHeight(st::observerFieldHeight);
-	setAutoFillBackground(false);
-	setAttribute(Qt::WA_OpaquePaintEvent);
+	MakeObserverTransparent(this);
+	setAttribute(Qt::WA_TranslucentBackground);
 	_field = new QLineEdit(this);
 	_field->setPlaceholderText(placeholder);
 	_field->setFrame(false);
@@ -229,6 +229,9 @@ void ObserverSearch::resizeEvent(QResizeEvent *e) {
 void ObserverSearch::paintEvent(QPaintEvent *e) {
 	Painter p(this);
 	PainterHighQualityEnabler hq(p);
+	p.setCompositionMode(QPainter::CompositionMode_Source);
+	p.fillRect(rect(), Qt::transparent);
+	p.setCompositionMode(QPainter::CompositionMode_SourceOver);
 	auto path = QPainterPath();
 	path.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
 	p.fillPath(path, QColor(0xFF, 0xFF, 0xFF));

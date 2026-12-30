@@ -7,11 +7,13 @@
 #pragma once
 
 #include "ui/rp_widget.h"
+#include "rpl/lifetime.h"
 
 #include <vector>
 
 class QLineEdit;
 class QScrollArea;
+class QGridLayout;
 class QVBoxLayout;
 class QWidget;
 
@@ -21,6 +23,7 @@ class SessionController;
 
 namespace Ayu::Observer {
 
+class LightCard;
 class LightLabel;
 class LightPillButton;
 class LightToggleSwitch;
@@ -35,6 +38,7 @@ public:
 
 	void refresh();
 	void rebuildSoon();
+	void rebind(not_null<Window::SessionController*> controller);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -48,14 +52,24 @@ private:
 	void showCollectMenu(std::int64_t peerId, QPoint globalPos);
 	void showBotDialog();
 	void showChannelPicker();
+	void scheduleSync();
+	void syncAccounts();
+	void watchSession();
+	[[nodiscard]] Window::SessionController *controller() const;
 
-	const not_null<Window::SessionController*> _controller;
+	Window::SessionController *_controller = nullptr;
+	rpl::lifetime _sessionLifetime;
+	bool _syncScheduled = false;
 	int _page = 0;
 	bool _channelMode = false;
 	LightPillButton *_collectTab = nullptr;
 	LightPillButton *_pushTab = nullptr;
 	LightPillButton *_blackTab = nullptr;
-	LightPillButton *_status = nullptr;
+	LightCard *_accountsCard = nullptr;
+	LightLabel *_accountsTitle = nullptr;
+	LightLabel *_accountsSummary = nullptr;
+	QWidget *_accountsGrid = nullptr;
+	QGridLayout *_accountsLayout = nullptr;
 	LightPillButton *_groupTab = nullptr;
 	LightPillButton *_channelTab = nullptr;
 	ObserverSearch *_search = nullptr;

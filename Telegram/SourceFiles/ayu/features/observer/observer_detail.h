@@ -7,6 +7,7 @@
 #pragma once
 
 #include "ui/rp_widget.h"
+#include "rpl/lifetime.h"
 
 namespace Window {
 class SessionController;
@@ -22,14 +23,21 @@ public:
 
 	void showPeer(std::int64_t peerId);
 	void refresh();
+	void rebind(not_null<Window::SessionController*> controller);
+	void clearPeer();
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
 
 private:
 	void rebuild();
+	void scheduleRebuild();
+	void watchSession();
+	[[nodiscard]] Window::SessionController *controller() const;
 
-	const not_null<Window::SessionController*> _controller;
+	Window::SessionController *_controller = nullptr;
+	rpl::lifetime _sessionLifetime;
+	bool _rebuildScheduled = false;
 	std::int64_t _peerId = 0;
 	int _tab = 0;
 	std::int64_t _onlyUser = 0;
