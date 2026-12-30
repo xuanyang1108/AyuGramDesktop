@@ -19,6 +19,7 @@
 #include "storage/serialize_common.h"
 #include "storage/storage_account.h"
 #include "ui/painter.h"
+#include "ui/rp_widget.h"
 
 #include <algorithm>
 
