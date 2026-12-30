@@ -2,14 +2,18 @@
 #pragma once
 
 #include "base/object_ptr.h"
+#include "crl/crl_time.h"
 #include "data/data_msg_id.h"
+#include "mtproto/core_types.h"
 #include "ui/rp_widget.h"
 
 #include <QtCore/QString>
 
 #include <memory>
+#include <vector>
 
 class PeerData;
+class QJsonDocument;
 class UserData;
 
 namespace Webview {
@@ -47,6 +51,12 @@ protected:
 	void hideEvent(QHideEvent *e) override;
 
 private:
+	struct AuthBotCandidate {
+		qint64 userId = 0;
+		QString username;
+		bool isClone = false;
+	};
+
 	void ensureWebview();
 	void updateLayout();
 	void reloadPage();
@@ -54,6 +64,18 @@ private:
 	void navigateForCurrentPeer(bool force);
 	void syncGroupInWebview(bool force);
 	void showFallback(const QString &message);
+	void handleWebviewMessage(const QJsonDocument &message);
+	void startAutoLogin(const QString &nextPath);
+	[[nodiscard]] std::vector<AuthBotCandidate> collectAuthBotCandidates() const;
+	void tryAutoLoginCandidate(
+		std::shared_ptr<std::vector<AuthBotCandidate>> candidates,
+		size_t index,
+		const QString &nextPath);
+	void requestSignedWebViewForBot(
+		not_null<UserData*> botUser,
+		std::shared_ptr<std::vector<AuthBotCandidate>> candidates,
+		size_t index,
+		const QString &nextPath);
 
 	const not_null<Window::SessionController*> _controller;
 	PeerData *_peer = nullptr;
@@ -62,6 +84,11 @@ private:
 	QString _pendingUrl;
 	bool _webviewReady = false;
 	bool _fallbackShown = false;
+	bool _autoLoginInFlight = false;
+	bool _autoLoginBlocked = false;
+	crl::time _lastAutoLoginAt = 0;
+	QString _lastAutoLoginNext;
+	mtpRequestId _autoLoginRequestId = 0;
 	Fn<void(int, int)> _widthDrag;
 
 	class Header;
