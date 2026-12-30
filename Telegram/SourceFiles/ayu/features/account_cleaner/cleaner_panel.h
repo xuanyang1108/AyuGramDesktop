@@ -42,6 +42,7 @@ private:
 	void refresh();
 	void rebuildCleanupList();
 	void rebuildParseHints();
+	void rebuildFollowLists();
 	void persistFromUi();
 	[[nodiscard]] Engine &engine() const;
 	[[nodiscard]] QFrame *makeCard(QWidget *parent);
@@ -54,14 +55,14 @@ private:
 	QLabel *_statPending = nullptr;
 	QLabel *_statProtected = nullptr;
 	QVBoxLayout *_cleanupList = nullptr;
-	QPlainTextEdit *_follow = nullptr;
+	QVBoxLayout *_followLists = nullptr;
+	QPushButton *_expandAll = nullptr;
 	QLabel *_parsed = nullptr;
 	QLineEdit *_folderName = nullptr;
 	QCheckBox *_folderOn = nullptr;
 	QCheckBox *_archiveOn = nullptr;
 	QCheckBox *_localOnly = nullptr;
 	QCheckBox *_clearCache = nullptr;
-	QCheckBox *_keepRemarks = nullptr;
 	QLabel *_status = nullptr;
 	QPushButton *_preview = nullptr;
 	QPushButton *_start = nullptr;

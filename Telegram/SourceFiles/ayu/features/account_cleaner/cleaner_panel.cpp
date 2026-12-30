@@ -16,7 +16,10 @@
 #include "main/main_session.h"
 
 #include <QtCore/QSignalBlocker>
+
+#include <algorithm>
 #include <QtWidgets/QCheckBox>
+#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -124,8 +127,11 @@ void Panel::setup() {
 	setObjectName(u"cleanerRoot"_q);
 	setStyleSheet(PanelStyle());
 	setAttribute(Qt::WA_StyledBackground, true);
-	setAttribute(Qt::WA_TranslucentBackground);
 	setAutoFillBackground(false);
+	auto clear = palette();
+	clear.setColor(QPalette::Window, Qt::transparent);
+	clear.setColor(QPalette::Base, Qt::transparent);
+	setPalette(clear);
 
 	const auto root = new QVBoxLayout(this);
 	root->setContentsMargins(0, 0, 0, 0);
@@ -135,13 +141,17 @@ void Panel::setup() {
 	scroll->setWidgetResizable(true);
 	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	scroll->setFrameShape(QFrame::NoFrame);
-	scroll->setAttribute(Qt::WA_TranslucentBackground);
+	scroll->setAutoFillBackground(false);
+	scroll->setStyleSheet(u"QScrollArea { background: transparent; border: none; }"_q);
 	scroll->viewport()->setAutoFillBackground(false);
-	scroll->viewport()->setAttribute(Qt::WA_TranslucentBackground);
+	scroll->viewport()->setStyleSheet(u"background: transparent;"_q);
+	auto viewportPalette = scroll->viewport()->palette();
+	viewportPalette.setColor(QPalette::Window, Qt::transparent);
+	viewportPalette.setColor(QPalette::Base, Qt::transparent);
+	scroll->viewport()->setPalette(viewportPalette);
 	scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 	const auto scrollBody = new QWidget(scroll);
 	scrollBody->setObjectName(u"cleanerRoot"_q);
-	scrollBody->setAttribute(Qt::WA_TranslucentBackground);
 	scrollBody->setAutoFillBackground(false);
 	const auto scrollLayout = new QVBoxLayout(scrollBody);
 	scrollLayout->setContentsMargins(0, 0, 0, 0);
@@ -180,26 +190,72 @@ void Panel::setup() {
 	scanLayout->addWidget(previewScroll);
 	_localOnly = new QCheckBox(Zh("仅本地删除（不退群）"), scanCard);
 	_clearCache = new QCheckBox(Zh("清理后自动清缓存"), scanCard);
-	_keepRemarks = new QCheckBox(Zh("保留账号备注"), scanCard);
-	_keepRemarks->setChecked(true);
 	scanLayout->addWidget(_localOnly);
 	scanLayout->addWidget(_clearCache);
-	scanLayout->addWidget(_keepRemarks);
 	scrollLayout->addWidget(scanCard);
 
 	const auto followCard = makeCard(scrollBody);
 	auto *followLayout = qobject_cast<QVBoxLayout*>(followCard->layout());
+	const auto followHeader = new QHBoxLayout();
 	auto *followTitle = new QLabel(Zh("2 · 关注咱们的频道与机器人"), followCard);
 	followTitle->setObjectName(u"section"_q);
-	followLayout->addWidget(followTitle);
-	_follow = new QPlainTextEdit(followCard);
-	_follow->setPlaceholderText(Zh(
-		"每行一条：@用户名、公开链接、私密邀请链接 t.me/+...，以及 ?start= 机器人链接"));
-	_follow->setMinimumHeight(96);
-	followLayout->addWidget(_follow);
-	_parsed = makeChip(followCard, Zh("已识别：群 0 · 频道 0 · 机器人 0"), u"chipOk"_q);
-	followLayout->addWidget(_parsed, 0, Qt::AlignLeft);
+	const auto addList = new QPushButton(Zh("+ 新建名单"), followCard);
+	addList->setObjectName(u"primary"_q);
+	_expandAll = new QPushButton(Zh("全部展开"), followCard);
+	_expandAll->setObjectName(u"ghost"_q);
+	followHeader->addWidget(followTitle, 1);
+	followHeader->addWidget(addList);
+	followHeader->addWidget(_expandAll);
+	followLayout->addLayout(followHeader);
+	followLayout->addWidget(Hint(
+		followCard,
+		Zh("名单与启用状态自动保存到本地，重启客户端无需重新输入")));
+	const auto listsHost = new QWidget(followCard);
+	_followLists = new QVBoxLayout(listsHost);
+	_followLists->setContentsMargins(0, 0, 0, 0);
+	_followLists->setSpacing(6);
+	followLayout->addWidget(listsHost);
+	_parsed = new QLabel(followCard);
+	_parsed->setObjectName(u"chipOk"_q);
+	_parsed->setWordWrap(true);
+	_parsed->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+	followLayout->addWidget(_parsed);
 	scrollLayout->addWidget(followCard);
+	connect(addList, &QPushButton::clicked, this, [=] {
+		if (!_engine) {
+			return;
+		}
+		auto &lists = engine().config().followLists;
+		auto nextId = 1;
+		for (const auto &list : lists) {
+			nextId = std::max(nextId, list.id + 1);
+		}
+		lists.push_back({
+			.id = nextId,
+			.name = Zh("新名单"),
+			.enabled = true,
+			.expanded = true,
+		});
+		persistFromUi();
+		rebuildFollowLists();
+	});
+	connect(_expandAll, &QPushButton::clicked, this, [=] {
+		if (!_engine) {
+			return;
+		}
+		auto anyCollapsed = false;
+		for (const auto &list : engine().config().followLists) {
+			if (!list.expanded) {
+				anyCollapsed = true;
+				break;
+			}
+		}
+		for (auto &list : engine().config().followLists) {
+			list.expanded = anyCollapsed;
+		}
+		persistFromUi();
+		rebuildFollowLists();
+	});
 
 	const auto folderCard = makeCard(scrollBody);
 	auto *folderLayout = qobject_cast<QVBoxLayout*>(folderCard->layout());
@@ -242,13 +298,6 @@ void Panel::setup() {
 	footerLayout->addLayout(actions);
 	root->addWidget(footer, 0);
 
-	connect(_follow, &QPlainTextEdit::textChanged, this, [=] {
-		if (_loadingFields) {
-			return;
-		}
-		persistFromUi();
-		rebuildParseHints();
-	});
 	const auto persist = [=] {
 		if (!_loadingFields) {
 			persistFromUi();
@@ -259,7 +308,6 @@ void Panel::setup() {
 	connect(_archiveOn, &QCheckBox::toggled, this, persist);
 	connect(_localOnly, &QCheckBox::toggled, this, persist);
 	connect(_clearCache, &QCheckBox::toggled, this, persist);
-	connect(_keepRemarks, &QCheckBox::toggled, this, persist);
 	connect(_preview, &QPushButton::clicked, this, [=] { scanPreview(); });
 	connect(_start, &QPushButton::clicked, this, [=] {
 		if (!_engine || Registry::Instance().find(_session) != _engine) {
@@ -310,7 +358,6 @@ void Panel::loadFieldsFromConfig() {
 	}
 	_loadingFields = true;
 	const auto &cfg = engine().config();
-	_follow->setPlainText(cfg.followTargets);
 	_folderName->setText(cfg.groupFolderName);
 	_folderOn->setChecked(cfg.groupFolderEnabled
 		|| cfg.channelFolderEnabled
@@ -320,8 +367,8 @@ void Panel::loadFieldsFromConfig() {
 		|| cfg.botArchiveEnabled);
 	_localOnly->setChecked(cfg.localOnlyDelete);
 	_clearCache->setChecked(cfg.clearCacheAfter);
-	_keepRemarks->setChecked(cfg.keepRemarks);
 	_loadingFields = false;
+	rebuildFollowLists();
 	rebuildParseHints();
 }
 
@@ -330,7 +377,7 @@ void Panel::persistFromUi() {
 		return;
 	}
 	auto &cfg = engine().config();
-	cfg.followTargets = _follow->toPlainText();
+	SyncFollowTargets(cfg);
 	const auto folder = _folderName->text().trimmed();
 	cfg.groupFolderName = folder.isEmpty() ? Zh("群组") : folder;
 	cfg.channelFolderName = folder.isEmpty() ? Zh("频道") : folder;
@@ -345,7 +392,6 @@ void Panel::persistFromUi() {
 	cfg.autoArchive = _archiveOn->isChecked();
 	cfg.localOnlyDelete = _localOnly->isChecked();
 	cfg.clearCacheAfter = _clearCache->isChecked();
-	cfg.keepRemarks = _keepRemarks->isChecked();
 	engine().persist();
 	for (const auto &[index, account] : Core::App().domain().accounts()) {
 		if (!account->sessionExists()) {
@@ -355,25 +401,191 @@ void Panel::persistFromUi() {
 	}
 }
 
+void Panel::rebuildFollowLists() {
+	if (!_followLists || !_engine) {
+		return;
+	}
+	while (auto *item = _followLists->takeAt(0)) {
+		if (item->widget()) {
+			item->widget()->deleteLater();
+		}
+		delete item;
+	}
+	auto anyCollapsed = false;
+	for (const auto &list : engine().config().followLists) {
+		if (!list.expanded) {
+			anyCollapsed = true;
+		}
+		const auto block = new QFrame(_followLists->parentWidget());
+		block->setObjectName(u"card"_q);
+		const auto blockLayout = new QVBoxLayout(block);
+		blockLayout->setContentsMargins(8, 6, 8, 6);
+		blockLayout->setSpacing(6);
+		const auto row = new QHBoxLayout();
+		const auto enabled = new QCheckBox(block);
+		enabled->setChecked(list.enabled);
+		const auto name = new QLabel(list.name, block);
+		auto count = 0;
+		for (const auto &target : ParseTargetList(list.linksText)) {
+			if (target.kind != TargetKind::Invalid) {
+				++count;
+			}
+		}
+		const auto countPill = makeChip(
+			block,
+			Zh("%1 条").arg(count),
+			u"chipAll"_q);
+		const auto state = makeChip(
+			block,
+			list.enabled ? Zh("已启用") : Zh("未启用"),
+			list.enabled ? u"chipOk"_q : u"chipAll"_q);
+		const auto toggle = new QPushButton(
+			list.expanded ? Zh("收起 ▴") : Zh("展开 ▾"),
+			block);
+		toggle->setObjectName(u"ghost"_q);
+		const auto remove = new QPushButton(Zh("删"), block);
+		remove->setObjectName(u"ghost"_q);
+		row->addWidget(enabled);
+		row->addWidget(name, 1);
+		row->addWidget(countPill);
+		row->addWidget(state);
+		row->addWidget(toggle);
+		row->addWidget(remove);
+		blockLayout->addLayout(row);
+		const auto listId = list.id;
+		connect(enabled, &QCheckBox::toggled, this, [=](bool checked) {
+			for (auto &item : engine().config().followLists) {
+				if (item.id == listId) {
+					item.enabled = checked;
+				}
+			}
+			persistFromUi();
+			rebuildFollowLists();
+			rebuildParseHints();
+		});
+		connect(toggle, &QPushButton::clicked, this, [=] {
+			for (auto &item : engine().config().followLists) {
+				if (item.id == listId) {
+					item.expanded = !item.expanded;
+				}
+			}
+			persistFromUi();
+			rebuildFollowLists();
+		});
+		connect(remove, &QPushButton::clicked, this, [=] {
+			if (QMessageBox::question(
+					this,
+					Zh("删除名单"),
+					Zh("确定删除这份关注名单？")) != QMessageBox::Yes) {
+				return;
+			}
+			auto &lists = engine().config().followLists;
+			lists.erase(
+				std::remove_if(lists.begin(), lists.end(), [&](const FollowList &item) {
+					return item.id == listId;
+				}),
+				lists.end());
+			persistFromUi();
+			rebuildFollowLists();
+			rebuildParseHints();
+		});
+		if (list.expanded) {
+			const auto nameRow = new QHBoxLayout();
+			nameRow->addWidget(new QLabel(Zh("名单名称"), block));
+			const auto nameEdit = new QLineEdit(list.name, block);
+			const auto save = new QPushButton(Zh("保存名单"), block);
+			save->setObjectName(u"primary"_q);
+			nameRow->addWidget(nameEdit, 1);
+			nameRow->addWidget(save);
+			blockLayout->addLayout(nameRow);
+			const auto links = new QPlainTextEdit(block);
+			links->setPlaceholderText(Zh(
+				"每行一条：@用户名、公开链接、私密邀请链接 t.me/+...、以及 ?start= 机器人链接"));
+			links->setPlainText(list.linksText);
+			links->setMinimumHeight(88);
+			blockLayout->addWidget(links);
+			auto groups = 0;
+			auto channels = 0;
+			auto bots = 0;
+			for (const auto &target : ParseTargetList(list.linksText)) {
+				if (target.kind == TargetKind::Invalid) {
+					continue;
+				}
+				if (target.kind == TargetKind::BotStart
+					|| target.badge.contains(Zh("机器人"))) {
+					++bots;
+				} else if (target.badge.contains(Zh("邀请"))
+					|| target.badge.contains(Zh("群"))) {
+					++groups;
+				} else {
+					++channels;
+				}
+			}
+			blockLayout->addWidget(Hint(
+				block,
+				Zh("本名单识别：群 %1 · 频道 %2 · 机器人 %3（已自动保存）")
+					.arg(groups)
+					.arg(channels)
+					.arg(bots)));
+			const auto saveList = [=] {
+				for (auto &item : engine().config().followLists) {
+					if (item.id == listId) {
+						item.name = nameEdit->text().trimmed().isEmpty()
+							? Zh("未命名名单")
+							: nameEdit->text().trimmed();
+						item.linksText = links->toPlainText();
+					}
+				}
+				persistFromUi();
+				rebuildParseHints();
+			};
+			connect(save, &QPushButton::clicked, this, saveList);
+			connect(links, &QPlainTextEdit::textChanged, this, [=] {
+				if (!_loadingFields) {
+					saveList();
+				}
+			});
+		}
+		_followLists->addWidget(block);
+	}
+	if (_expandAll) {
+		_expandAll->setText(anyCollapsed ? Zh("全部展开") : Zh("全部收起"));
+	}
+}
+
 void Panel::rebuildParseHints() {
+	if (!_engine || !_parsed) {
+		return;
+	}
 	auto groups = 0;
 	auto channels = 0;
 	auto bots = 0;
-	for (const auto &target : ParseTargetList(_follow->toPlainText())) {
-		if (target.kind == TargetKind::Invalid) {
+	auto enabledLists = 0;
+	auto total = 0;
+	for (const auto &list : engine().config().followLists) {
+		if (!list.enabled) {
 			continue;
 		}
-		if (target.kind == TargetKind::BotStart
-			|| target.badge.contains(Zh("机器人"))) {
-			++bots;
-		} else if (target.badge.contains(Zh("邀请"))
-			|| target.badge.contains(Zh("群"))) {
-			++groups;
-		} else {
-			++channels;
+		++enabledLists;
+		for (const auto &target : ParseTargetList(list.linksText)) {
+			if (target.kind == TargetKind::Invalid) {
+				continue;
+			}
+			++total;
+			if (target.kind == TargetKind::BotStart
+				|| target.badge.contains(Zh("机器人"))) {
+				++bots;
+			} else if (target.badge.contains(Zh("邀请"))
+				|| target.badge.contains(Zh("群"))) {
+				++groups;
+			} else {
+				++channels;
+			}
 		}
 	}
-	_parsed->setText(Zh("已识别：群 %1 · 频道 %2 · 机器人 %3")
+	_parsed->setText(Zh("已启用 %1 份名单 · 合计 %2 条（群 %3 · 频道 %4 · 机器人 %5）")
+		.arg(enabledLists)
+		.arg(total)
 		.arg(groups)
 		.arg(channels)
 		.arg(bots));

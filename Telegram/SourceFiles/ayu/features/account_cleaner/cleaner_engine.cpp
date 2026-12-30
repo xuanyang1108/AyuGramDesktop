@@ -72,6 +72,7 @@ Config &Engine::config() {
 
 void Engine::applySharedConfig(const Config &config) {
 	_config.followTargets = config.followTargets;
+	_config.followLists = config.followLists;
 	_config.groupFolderName = config.groupFolderName;
 	_config.channelFolderName = config.channelFolderName;
 	_config.botFolderName = config.botFolderName;

@@ -11,8 +11,17 @@ enum class BotScope {
 	Folder,
 };
 
+struct FollowList {
+	int id = 0;
+	QString name;
+	bool enabled = true;
+	QString linksText;
+	bool expanded = false;
+};
+
 struct Config {
 	QString followTargets;
+	std::vector<FollowList> followLists;
 	QString groupFolderName;
 	QString channelFolderName;
 	QString botFolderName;
@@ -36,6 +45,7 @@ struct Config {
 [[nodiscard]] QString Zh(const char *utf8);
 [[nodiscard]] Config LoadConfig();
 void SaveConfig(const Config &config);
+void SyncFollowTargets(Config &config);
 [[nodiscard]] std::vector<qint64> LoadFollowedPeerIds(qint64 userId);
 void SaveFollowedPeerIds(qint64 userId, const std::vector<qint64> &ids);
 

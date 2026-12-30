@@ -112,9 +112,7 @@ constexpr auto kPlayStatusLimit = 12;
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
-	return tr::ayu_AyuPreferences() | rpl::map([](const QString& text) {
-		return tr::link(text);
-	});
+	return rpl::single(tr::link(u"导入账号"_q));
 }
 
 } // namespace
@@ -671,7 +669,7 @@ void MainMenu::setupAccountsToggle() {
 
 void MainMenu::setupSetEmojiStatus() {
 	_setEmojiStatus->overrideLinkClickHandler([=] {
-		_controller->showSettings(Settings::AyuMain::Id());
+		Ayu::AccountImport::ShowImportDialog(_controller->widget());
 	});
 }
 
@@ -840,12 +838,6 @@ void MainMenu::setupMenu() {
 			_controller->session().supportTemplates().reload();
 		});
 	}
-	addAction(
-		rpl::single(u"导入账号"_q),
-		{ &st::menuIconAddAccount }
-	)->setClickedCallback([=] {
-		Ayu::AccountImport::ShowImportDialog(controller->widget());
-	});
 	addAction(
 		tr::lng_menu_settings(),
 		{ &st::menuIconSettings }

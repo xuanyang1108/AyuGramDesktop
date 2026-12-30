@@ -7,6 +7,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QStringList>
 
 namespace Ayu::AccountCleaner {
 namespace {
@@ -45,6 +46,34 @@ Config LoadConfig() {
 	}
 	const auto obj = doc.object();
 	result.followTargets = obj.value(u"followTargets"_q).toString();
+	if (obj.contains(u"followLists"_q) && obj.value(u"followLists"_q).isArray()) {
+		for (const auto &value : obj.value(u"followLists"_q).toArray()) {
+			const auto item = value.toObject();
+			auto list = FollowList();
+			list.id = item.value(u"id"_q).toInt();
+			list.name = item.value(u"name"_q).toString();
+			list.enabled = item.value(u"enabled"_q).toBool(true);
+			list.linksText = item.value(u"linksText"_q).toString();
+			list.expanded = item.value(u"expanded"_q).toBool(false);
+			if (list.id <= 0) {
+				list.id = int(result.followLists.size()) + 1;
+			}
+			if (list.name.trimmed().isEmpty()) {
+				list.name = Zh("未命名名单");
+			}
+			result.followLists.push_back(std::move(list));
+		}
+	}
+	if (result.followLists.empty() && !result.followTargets.trimmed().isEmpty()) {
+		result.followLists.push_back({
+			.id = 1,
+			.name = Zh("默认关注名单"),
+			.enabled = true,
+			.linksText = result.followTargets,
+			.expanded = false,
+		});
+	}
+	SyncFollowTargets(result);
 	const auto readName = [&](const QString &key, const QString &fallback) {
 		const auto value = obj.value(key).toString().trimmed();
 		return value.isEmpty() ? fallback : value;
@@ -107,7 +136,19 @@ Config LoadConfig() {
 	return result;
 }
 
+void SyncFollowTargets(Config &config) {
+	auto parts = QStringList();
+	for (const auto &list : config.followLists) {
+		if (list.enabled && !list.linksText.trimmed().isEmpty()) {
+			parts.push_back(list.linksText.trimmed());
+		}
+	}
+	config.followTargets = parts.join(u'\n');
+}
+
 void SaveConfig(const Config &config) {
+	auto stored = config;
+	SyncFollowTargets(stored);
 	QDir().mkpath(cWorkingDir() + u"tdata"_q);
 	auto obj = QJsonObject();
 	{
@@ -119,7 +160,18 @@ void SaveConfig(const Config &config) {
 			}
 		}
 	}
-	obj.insert(u"followTargets"_q, config.followTargets);
+	obj.insert(u"followTargets"_q, stored.followTargets);
+	auto lists = QJsonArray();
+	for (const auto &list : stored.followLists) {
+		lists.push_back(QJsonObject{
+			{ u"id"_q, list.id },
+			{ u"name"_q, list.name },
+			{ u"enabled"_q, list.enabled },
+			{ u"linksText"_q, list.linksText },
+			{ u"expanded"_q, list.expanded },
+		});
+	}
+	obj.insert(u"followLists"_q, lists);
 	obj.insert(u"groupFolderName"_q, config.groupFolderName);
 	obj.insert(u"channelFolderName"_q, config.channelFolderName);
 	obj.insert(u"botFolderName"_q, config.botFolderName);

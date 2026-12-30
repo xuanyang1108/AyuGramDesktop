@@ -9,6 +9,7 @@
 #include "ayu/features/search_collector/collector_export.h"
 #include "ayu/features/search_collector/collector_service.h"
 #include "ayu/features/account_cleaner/cleaner_panel.h"
+#include "ayu/features/account_cleaner/cleaner_registry.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "core/application.h"
@@ -31,6 +32,7 @@
 #include <QtCore/QRegularExpression>
 
 #include <optional>
+#include <vector>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QFontMetrics>
@@ -212,7 +214,7 @@ protected:
 }
 
 void StatusPillColors(const QString &status, QColor &bg, QColor &fg) {
-	if (status == u"采集中"_q) {
+	if (status == u"采集中"_q || status == u"整理中"_q) {
 		bg = QColor(0xE6, 0xF2, 0xFF);
 		fg = QColor(0x1A, 0x73, 0xE8);
 	} else if (status == u"已完成"_q) {
@@ -261,6 +263,64 @@ void PaintAccountAvatar(
 	}
 	p.restore();
 }
+
+class AccountTile final : public QPushButton {
+public:
+	AccountTile(
+		QWidget *parent,
+		uint64 userId,
+		const QString &name,
+		const QString &status,
+		bool active)
+	: QPushButton(parent)
+	, _userId(userId)
+	, _name(name)
+	, _status(status)
+	, _active(active) {
+		setCursor(Qt::PointingHandCursor);
+		setCheckable(true);
+		setChecked(active);
+		setMinimumHeight(46);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		Painter p(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		const auto fill = _active ? QColor(0xE8, 0xF5, 0xF0) : QColor(0xFF, 0xFF, 0xFF);
+		const auto border = _active ? QColor(0x23, 0x6B, 0x4E) : QColor(0xD5, 0xE8, 0xEE);
+		p.setPen(QPen(border, _active ? 1.5 : 1.0));
+		p.setBrush(fill);
+		p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 9, 9);
+		PaintAccountAvatar(p, _userId, _name, QRect(8, 6, 18, 18));
+		auto font = p.font();
+		font.setPixelSize(12);
+		font.setBold(true);
+		p.setFont(font);
+		p.setPen(QColor(0x1E, 0x2E, 0x35));
+		const auto metrics = QFontMetrics(font);
+		const auto name = metrics.elidedText(_name, Qt::ElideRight, std::max(20, width() - 34));
+		p.drawText(QRect(30, 5, width() - 36, 18), Qt::AlignVCenter, name);
+		QColor bg;
+		QColor fg;
+		StatusPillColors(_status, bg, fg);
+		p.setPen(Qt::NoPen);
+		p.setBrush(fg);
+		p.drawEllipse(QPoint(14, 34), 3, 3);
+		font.setBold(false);
+		font.setPixelSize(11);
+		p.setFont(font);
+		p.setPen(fg);
+		p.drawText(QRect(22, 26, width() - 28, 16), Qt::AlignVCenter, _status);
+	}
+
+private:
+	uint64 _userId = 0;
+	QString _name;
+	QString _status;
+	bool _active = false;
+};
 
 class AccountPickButton final : public QPushButton {
 public:
@@ -340,15 +400,24 @@ QSpinBox *MakeSpin(QWidget *parent, int value) {
 	return box;
 }
 
+void MakeClear(QWidget *widget) {
+	widget->setAutoFillBackground(false);
+	widget->setAttribute(Qt::WA_TranslucentBackground, false);
+	auto palette = widget->palette();
+	palette.setColor(QPalette::Window, Qt::transparent);
+	palette.setColor(QPalette::Base, Qt::transparent);
+	widget->setPalette(palette);
+}
+
 QScrollArea *MakeScroll(QWidget *parent) {
 	const auto scroll = new QScrollArea(parent);
 	scroll->setWidgetResizable(true);
 	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	scroll->setFrameShape(QFrame::NoFrame);
+	MakeClear(scroll);
 	scroll->setStyleSheet(u"QScrollArea { background: transparent; border: none; }"_q);
-	scroll->setAttribute(Qt::WA_TranslucentBackground);
-	scroll->viewport()->setAutoFillBackground(false);
-	scroll->viewport()->setAttribute(Qt::WA_TranslucentBackground);
+	MakeClear(scroll->viewport());
+	scroll->viewport()->setStyleSheet(u"background: transparent; border: none;"_q);
 	return scroll;
 }
 
@@ -398,7 +467,7 @@ private:
 	void refillAccounts();
 	void refillBotChecks();
 	void refillAccountStrip();
-	void openAccountMenu();
+	void chooseAccount(uint64 userId);
 	void showModule(int module);
 	void syncCleanerSession();
 	void refreshNotifyCard(bool fetch);
@@ -423,9 +492,9 @@ private:
 	QPlainTextEdit *_keywords = nullptr;
 	QLabel *_accountChip = nullptr;
 	QWidget *_accountStrip = nullptr;
-	AccountPickButton *_accountPick = nullptr;
+	QWidget *_accountGridHost = nullptr;
+	QGridLayout *_accountGrid = nullptr;
 	QLabel *_accountSummary = nullptr;
-	QPointer<QFrame> _accountPopup;
 	QString _accountStripStamp;
 	QPixmap _panelBackground;
 	QSize _panelBackgroundSize;
@@ -607,6 +676,9 @@ void Panel::showTab(int tab) {
 	_tab = std::clamp(tab, 0, 3);
 	if (_stack) {
 		_stack->setCurrentIndex(_tab);
+		for (auto i = 0; i < _stack->count(); ++i) {
+			_stack->widget(i)->setVisible(i == _tab);
+		}
 	}
 	for (auto i = 0; i < _tabs.size(); ++i) {
 		_tabs[i]->setChecked(i == _tab);
@@ -646,8 +718,7 @@ void Panel::build() {
 	_root->setObjectName(u"collectRoot"_q);
 	_root->setStyleSheet(PanelStyle());
 	_root->setAttribute(Qt::WA_StyledBackground, true);
-	_root->setAttribute(Qt::WA_TranslucentBackground);
-	_root->setAutoFillBackground(false);
+	MakeClear(_root);
 	const auto layout = new QVBoxLayout(_root);
 	layout->setContentsMargins(12, 10, 12, 10);
 	layout->setSpacing(8);
@@ -701,25 +772,30 @@ void Panel::build() {
 
 	_accountStrip = new QWidget(_root);
 	_accountStrip->setObjectName(u"accountStrip"_q);
-	const auto accountRow = new QHBoxLayout(_accountStrip);
-	accountRow->setContentsMargins(8, 6, 8, 6);
-	accountRow->setSpacing(8);
-	_accountPick = new AccountPickButton(_accountStrip);
-	_accountPick->setObjectName(u"accountPick"_q);
-	_accountPick->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-	_accountPick->connect(_accountPick, &QPushButton::clicked, this, [=](bool) {
-		openAccountMenu();
-	});
-	accountRow->addWidget(_accountPick, 0);
+	const auto accountColumn = new QVBoxLayout(_accountStrip);
+	accountColumn->setContentsMargins(8, 8, 8, 8);
+	accountColumn->setSpacing(6);
+	const auto accountHeader = new QHBoxLayout();
+	const auto accountTitle = new QLabel(u"账号切换"_q, _accountStrip);
+	accountTitle->setStyleSheet(u"color: #1E2E35; font-weight: 600; background: transparent;"_q);
 	_accountSummary = new QLabel(_accountStrip);
 	_accountSummary->setObjectName(u"muted"_q);
 	_accountSummary->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-	accountRow->addWidget(_accountSummary, 1);
+	accountHeader->addWidget(accountTitle);
+	accountHeader->addStretch(1);
+	accountHeader->addWidget(_accountSummary);
+	accountColumn->addLayout(accountHeader);
+	_accountGridHost = new QWidget(_accountStrip);
+	MakeClear(_accountGridHost);
+	_accountGrid = new QGridLayout(_accountGridHost);
+	_accountGrid->setContentsMargins(0, 0, 0, 0);
+	_accountGrid->setHorizontalSpacing(7);
+	_accountGrid->setVerticalSpacing(7);
+	accountColumn->addWidget(_accountGridHost);
 	layout->addWidget(_accountStrip);
 
 	_collectBody = new QWidget(_root);
-	_collectBody->setAttribute(Qt::WA_TranslucentBackground);
-	_collectBody->setAutoFillBackground(false);
+	MakeClear(_collectBody);
 	const auto collectLayout = new QVBoxLayout(_collectBody);
 	collectLayout->setContentsMargins(0, 0, 0, 0);
 	collectLayout->setSpacing(8);
@@ -748,20 +824,26 @@ void Panel::build() {
 	collectLayout->addLayout(tabs);
 
 	_stack = new QStackedWidget(_collectBody);
-	_stack->setAttribute(Qt::WA_TranslucentBackground);
-	_stack->setAutoFillBackground(false);
+	MakeClear(_stack);
+	_stack->setStyleSheet(u"QStackedWidget { background: transparent; border: none; }"_q);
 	_stack->addWidget(buildTask());
 	_stack->addWidget(buildProgress());
 	_stack->addWidget(buildResults());
 	_stack->addWidget(buildSettings());
 	collectLayout->addWidget(_stack, 1);
 	_moduleStack = new QStackedWidget(_root);
-	_moduleStack->setAttribute(Qt::WA_TranslucentBackground);
-	_moduleStack->setAutoFillBackground(false);
+	MakeClear(_moduleStack);
+	_moduleStack->setStyleSheet(u"QStackedWidget { background: transparent; border: none; }"_q);
 	_moduleStack->addWidget(_collectBody);
 	_cleaner = new Ayu::AccountCleaner::Panel(_moduleStack, &controller()->session());
 	_moduleStack->addWidget(_cleaner);
 	layout->addWidget(_moduleStack, 1);
+	Ayu::AccountCleaner::Registry::Instance().start();
+	Ayu::AccountCleaner::Registry::Instance().changes(
+	) | rpl::on_next([=] {
+		_accountStripStamp.clear();
+		refillAccountStrip();
+	}, lifetime());
 	showModule(0);
 }
 
@@ -779,6 +861,8 @@ void Panel::showModule(int module) {
 	if (_rescan) {
 		_rescan->setVisible(module == 1);
 	}
+	_accountStripStamp.clear();
+	refillAccountStrip();
 }
 
 void Panel::syncCleanerSession() {
@@ -797,12 +881,10 @@ void Panel::syncCleanerSession() {
 
 QWidget *Panel::buildTask() {
 	const auto page = new QWidget();
-	page->setAttribute(Qt::WA_TranslucentBackground);
-	page->setAutoFillBackground(false);
+	MakeClear(page);
 	const auto scroll = MakeScroll(page);
 	const auto host = new QWidget();
-	host->setAttribute(Qt::WA_TranslucentBackground);
-	host->setAutoFillBackground(false);
+	MakeClear(host);
 	const auto layout = new QVBoxLayout(host);
 	layout->setContentsMargins(2, 2, 2, 2);
 	layout->setSpacing(8);
@@ -884,12 +966,10 @@ QWidget *Panel::buildTask() {
 
 QWidget *Panel::buildProgress() {
 	const auto page = new QWidget();
-	page->setAttribute(Qt::WA_TranslucentBackground);
-	page->setAutoFillBackground(false);
+	MakeClear(page);
 	const auto scroll = MakeScroll(page);
 	const auto host = new QWidget();
-	host->setAttribute(Qt::WA_TranslucentBackground);
-	host->setAutoFillBackground(false);
+	MakeClear(host);
 	const auto layout = new QVBoxLayout(host);
 	layout->setContentsMargins(2, 2, 2, 2);
 	layout->setSpacing(8);
@@ -1167,8 +1247,7 @@ void Panel::refillTable() {
 
 QWidget *Panel::buildResults() {
 	const auto page = new QWidget();
-	page->setAttribute(Qt::WA_TranslucentBackground);
-	page->setAutoFillBackground(false);
+	MakeClear(page);
 	const auto layout = new QVBoxLayout(page);
 	layout->setContentsMargins(2, 2, 2, 2);
 	layout->setSpacing(8);
@@ -1349,12 +1428,10 @@ void Panel::refillAccounts() {
 
 QWidget *Panel::buildSettings() {
 	const auto page = new QWidget();
-	page->setAttribute(Qt::WA_TranslucentBackground);
-	page->setAutoFillBackground(false);
+	MakeClear(page);
 	const auto scroll = MakeScroll(page);
 	const auto host = new QWidget();
-	host->setAttribute(Qt::WA_TranslucentBackground);
-	host->setAutoFillBackground(false);
+	MakeClear(host);
 	const auto layout = new QVBoxLayout(host);
 	layout->setContentsMargins(2, 2, 2, 2);
 	layout->setSpacing(8);
@@ -1759,13 +1836,6 @@ void Panel::refillBotChecks() {
 			}
 		});
 		row->addWidget(box, 1);
-		if (bot.username == u"kuai"_q || bot.username == u"haisou"_q) {
-			const auto badge = new QLabel(
-				bot.username == u"kuai"_q ? u"本次测试"_q : u"可勾选"_q,
-				line);
-			badge->setObjectName(u"badgeWork"_q);
-			row->addWidget(badge);
-		}
 		_botChecksLayout->addWidget(line);
 	}
 }
@@ -1775,25 +1845,50 @@ void Panel::syncAccount() {
 	syncCleanerSession();
 }
 
+void Panel::chooseAccount(uint64 userId) {
+	Service::Instance().selectAccount(userId);
+	for (const auto account : Core::App().domain().orderedAccounts()) {
+		if (account->sessionExists()
+			&& account->session().userId().bare == userId) {
+			Core::App().domain().activate(account);
+			break;
+		}
+	}
+	_accountStripStamp.clear();
+	_tableStamp = -1;
+	refresh();
+	syncCleanerSession();
+}
+
 void Panel::refillAccountStrip() {
-	if (!_accountPick || !_accountSummary) {
+	if (!_accountGrid || !_accountSummary) {
 		return;
 	}
 	const auto rows = Service::Instance().accountRows();
-	auto stamp = QString();
+	auto stamp = QString::number(_module);
 	auto collecting = 0;
 	auto finished = 0;
 	auto paused = 0;
 	auto idle = 0;
-	auto selectedName = QString();
-	auto selectedStatus = u"空闲"_q;
+	auto statuses = std::vector<QString>();
 	for (const auto &row : rows) {
-		const auto status = Service::Instance().accountStatus(row.userId);
+		auto status = Service::Instance().accountStatus(row.userId);
+		if (_module == 1) {
+			if (const auto peer = PeerForAccount(row.userId)) {
+				if (const auto engine = Ayu::AccountCleaner::Registry::Instance().find(
+						&peer->session())) {
+					if (engine->running()) {
+						status = u"整理中"_q;
+					}
+				}
+			}
+		}
+		statuses.push_back(status);
 		stamp += QString::number(row.userId)
 			+ row.name
 			+ status
 			+ QString::number(Service::Instance().selectedAccount());
-		if (status == u"采集中"_q) {
+		if (status == u"采集中"_q || status == u"整理中"_q) {
 			++collecting;
 		} else if (status == u"已完成"_q) {
 			++finished;
@@ -1802,29 +1897,38 @@ void Panel::refillAccountStrip() {
 		} else {
 			++idle;
 		}
-		if (row.userId == Service::Instance().selectedAccount()) {
-			selectedName = row.name;
-			selectedStatus = status;
-		}
 	}
 	if (stamp == _accountStripStamp) {
 		return;
 	}
 	_accountStripStamp = stamp;
-	if (selectedName.isEmpty() && !rows.empty()) {
-		selectedName = rows.front().name;
-		selectedStatus = Service::Instance().accountStatus(rows.front().userId);
+	while (auto *item = _accountGrid->takeAt(0)) {
+		if (item->widget()) {
+			item->widget()->deleteLater();
+		}
+		delete item;
 	}
-	if (selectedName.isEmpty()) {
-		selectedName = u"未选择账号"_q;
+	for (auto i = 0; i < int(rows.size()); ++i) {
+		const auto &row = rows[i];
+		const auto tile = new AccountTile(
+			_accountGridHost,
+			row.userId,
+			row.name,
+			statuses[i],
+			row.userId == Service::Instance().selectedAccount());
+		const auto userId = row.userId;
+		tile->connect(tile, &QPushButton::clicked, this, [=](bool) {
+			chooseAccount(userId);
+		});
+		_accountGrid->addWidget(tile, i / 5, i % 5);
 	}
-	_accountPick->setAccount(
-		Service::Instance().selectedAccount(),
-		selectedName,
-		selectedStatus);
+	for (auto column = 0; column < 5; ++column) {
+		_accountGrid->setColumnStretch(column, 1);
+	}
+	const auto busy = (_module == 1) ? u"整理中"_q : u"采集中"_q;
 	auto parts = QStringList();
 	if (collecting) {
-		parts.push_back(QString::number(collecting) + u" 采集中"_q);
+		parts.push_back(QString::number(collecting) + u" "_q + busy);
 	}
 	if (finished) {
 		parts.push_back(QString::number(finished) + u" 已完成"_q);
@@ -1838,123 +1942,6 @@ void Panel::refillAccountStrip() {
 	_accountSummary->setText(
 		u"共 %1 号"_q.arg(rows.size())
 		+ (parts.isEmpty() ? QString() : u"：%1"_q.arg(parts.join(u" / "_q))));
-}
-
-void Panel::openAccountMenu() {
-	if (_accountPopup) {
-		_accountPopup->close();
-		_accountPopup = nullptr;
-		return;
-	}
-	const auto popup = new QFrame(nullptr, Qt::Popup | Qt::FramelessWindowHint);
-	popup->setAttribute(Qt::WA_DeleteOnClose);
-	popup->setAttribute(Qt::WA_TranslucentBackground);
-	popup->setFixedWidth(296);
-	const auto shadow = new QGraphicsDropShadowEffect(popup);
-	shadow->setBlurRadius(24);
-	shadow->setOffset(0, 6);
-	shadow->setColor(QColor(20, 50, 60, 40));
-	popup->setGraphicsEffect(shadow);
-	const auto card = new QFrame(popup);
-	card->setObjectName(u"accountPopup"_q);
-	card->setStyleSheet(
-		u"QFrame#accountPopup { background: #FFFFFF; border: 1px solid #D5E8EE; border-radius: 14px; }"_q);
-	const auto outer = new QVBoxLayout(popup);
-	outer->setContentsMargins(8, 8, 8, 12);
-	outer->addWidget(card);
-	const auto layout = new QVBoxLayout(card);
-	layout->setContentsMargins(8, 8, 8, 8);
-	layout->setSpacing(6);
-	const auto rows = Service::Instance().accountRows();
-	const auto header = new QHBoxLayout();
-	const auto title = new QLabel(u"切换账号"_q, card);
-	title->setStyleSheet(u"color: #7C929B; font-size: 11px; background: transparent;"_q);
-	const auto count = new QLabel(u"共 %1 个账号"_q.arg(rows.size()), card);
-	count->setStyleSheet(u"color: #7C929B; font-size: 11px; background: transparent;"_q);
-	header->addWidget(title);
-	header->addStretch(1);
-	header->addWidget(count);
-	layout->addLayout(header);
-	const auto divider = new QFrame(card);
-	divider->setFixedHeight(1);
-	divider->setStyleSheet(u"background: #EEF4F6; border: none;"_q);
-	layout->addWidget(divider);
-	const auto list = new QListWidget(card);
-	list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	list->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-	list->setFrameShape(QFrame::NoFrame);
-	list->setStyleSheet(
-		u"QListWidget { background: transparent; border: none; outline: none; }"
-		"QListWidget::item { border: none; border-radius: 10px; }"
-		"QListWidget::item:hover { background: #F2F8FA; }"
-		"QListWidget::item:selected { background: #EBF6FA; }"
-		"QScrollBar:vertical { width: 5px; background: transparent; margin: 2px 1px 2px 0; }"
-		"QScrollBar::handle:vertical { background: #C5D9E0; border-radius: 2px; min-height: 24px; }"
-		"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
-		"QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"_q);
-	const auto selected = Service::Instance().selectedAccount();
-	for (const auto &row : rows) {
-		const auto status = StatusPillText(Service::Instance().accountStatus(row.userId));
-		const auto active = (row.userId == selected);
-		const auto item = new QListWidgetItem(list);
-		item->setData(Qt::UserRole, QVariant::fromValue(qulonglong(row.userId)));
-		const auto line = new QWidget(list);
-		line->setStyleSheet(active
-			? u"background: #EBF6FA; border-radius: 10px;"_q
-			: u"background: transparent;"_q);
-		const auto lineLayout = new QHBoxLayout(line);
-		lineLayout->setContentsMargins(8, 0, 10, 0);
-		lineLayout->setSpacing(8);
-		const auto avatar = new QLabel(line);
-		avatar->setFixedSize(28, 28);
-		auto avatarImage = QPixmap(28, 28);
-		avatarImage.fill(Qt::transparent);
-		{
-			QPainter painter(&avatarImage);
-			PaintAccountAvatar(painter, row.userId, row.name, QRect(0, 0, 28, 28));
-		}
-		avatar->setPixmap(avatarImage);
-		const auto name = new QLabel(line);
-		name->setStyleSheet(active
-			? u"color: #1E2E35; font-size: 13px; font-weight: 600; background: transparent;"_q
-			: u"color: #1E2E35; font-size: 13px; background: transparent;"_q);
-		const auto nameMetrics = QFontMetrics(name->font());
-		name->setText((active ? u"✓ "_q : QString())
-			+ nameMetrics.elidedText(row.name, Qt::ElideRight, active ? 118 : 132));
-		QColor bg;
-		QColor fg;
-		StatusPillColors(status, bg, fg);
-		const auto badge = new QLabel(status, line);
-		badge->setAlignment(Qt::AlignCenter);
-		badge->setStyleSheet(
-			u"background: %1; color: %2; border-radius: 9px; padding: 2px 8px; font-size: 11px;"_q
-				.arg(bg.name(), fg.name()));
-		lineLayout->addWidget(avatar, 0);
-		lineLayout->addWidget(name, 1);
-		lineLayout->addWidget(badge, 0);
-		item->setSizeHint(QSize(264, 44));
-		list->setItemWidget(item, line);
-		if (active) {
-			list->setCurrentItem(item);
-		}
-	}
-	const auto visible = std::min(7, std::max(1, int(rows.size())));
-	list->setFixedHeight(std::min(300, visible * 44 + 4));
-	layout->addWidget(list);
-	list->connect(list, &QListWidget::itemClicked, this, [=](QListWidgetItem *item) {
-		const auto userId = item->data(Qt::UserRole).toULongLong();
-		Service::Instance().selectAccount(userId);
-		_accountStripStamp.clear();
-		_tableStamp = -1;
-		popup->close();
-		refresh();
-		syncCleanerSession();
-	});
-	popup->adjustSize();
-	const auto origin = _accountPick->mapToGlobal(QPoint(0, _accountPick->height() + 4));
-	popup->move(origin);
-	popup->show();
-	_accountPopup = popup;
 }
 
 void Panel::paintNotifyAvatar(const QString &path, const QString &name) {
