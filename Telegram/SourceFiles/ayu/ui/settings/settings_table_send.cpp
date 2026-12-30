@@ -138,14 +138,12 @@ protected:
 		auto p = Painter(this);
 		auto hq = PainterHighQualityEnabler(p);
 		auto fill = QColor(255, 255, 255);
-		auto border = QColor(229, 231, 235);
+		auto border = QColor(0x1F, 0x5A, 0x66, 26);
 		auto bar = QColor();
 		if (_tone == CardTone::ErrorRed) {
-			fill = QColor(254, 242, 242);
 			border = QColor(254, 202, 202);
 			bar = QColor(220, 38, 38);
 		} else if (_tone == CardTone::ActiveBlue) {
-			fill = QColor(239, 246, 255);
 			border = QColor(191, 219, 254);
 			bar = QColor(37, 99, 235);
 		} else if (_tone == CardTone::RunningGreen) {
@@ -877,7 +875,7 @@ protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = Painter(this);
 		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(QPen(QColor(229, 231, 235), 1));
+		p.setPen(QPen(QColor(0x1F, 0x5A, 0x66, 26), 1));
 		p.setBrush(QColor(255, 255, 255));
 		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
 		p.setPen(QColor(107, 114, 128));

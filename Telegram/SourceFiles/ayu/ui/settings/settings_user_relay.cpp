@@ -52,8 +52,10 @@
 #include "main/main_account.h"
 #include "main/main_domain.h"
 
+#include <QImage>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPixmap>
 
 #include <QDateTime>
 #include <QDateTimeEdit>
@@ -70,16 +72,49 @@ using namespace Builder;
 using namespace UserRelay;
 
 [[nodiscard]] QColor PanelBackground() {
-	return QColor(228, 242, 232);
+	return QColor(0xD8, 0xEE, 0xF0);
 }
 
 void UsePanelBackground(not_null<QWidget*> widget) {
-	auto palette = widget->palette();
-	const auto bg = PanelBackground();
-	palette.setColor(QPalette::Window, bg);
-	palette.setColor(QPalette::Base, bg);
-	widget->setPalette(palette);
-	widget->setAutoFillBackground(true);
+	widget->setAutoFillBackground(false);
+}
+
+void PaintRelayWallpaper(QPainter &p, QRect rect, qreal ratio) {
+	p.fillRect(rect, PanelBackground());
+	if (rect.isEmpty()) {
+		return;
+	}
+	struct Cache {
+		QSize size;
+		qreal ratio = 0;
+		QPixmap pixmap;
+	};
+	static auto cache = Cache();
+	const auto pixel = QSize(
+		std::max(qRound(rect.width() * ratio), 1),
+		std::max(qRound(rect.height() * ratio), 1));
+	if (cache.pixmap.isNull() || cache.size != pixel || cache.ratio != ratio) {
+		const auto image = QImage(u":/gui/art/relay_admin_bg.jpg"_q);
+		if (!image.isNull()) {
+			auto scaled = image.scaled(
+				pixel,
+				Qt::KeepAspectRatioByExpanding,
+				Qt::SmoothTransformation);
+			const auto x = std::max((scaled.width() - pixel.width()) / 2, 0);
+			const auto y = std::max((scaled.height() - pixel.height()) / 2, 0);
+			cache.pixmap = QPixmap::fromImage(scaled.copy(
+				x,
+				y,
+				pixel.width(),
+				pixel.height()));
+			cache.pixmap.setDevicePixelRatio(ratio);
+			cache.size = pixel;
+			cache.ratio = ratio;
+		}
+	}
+	if (!cache.pixmap.isNull()) {
+		p.drawPixmap(rect.topLeft(), cache.pixmap);
+	}
 }
 
 [[nodiscard]] QTimeZone BeijingZone() {
@@ -260,7 +295,7 @@ protected:
 	void paintEvent(QPaintEvent *) override {
 		auto p = Painter(this);
 		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(QPen(QColor(123, 196, 150), 1.5));
+		p.setPen(QPen(QColor(0x1F, 0x5A, 0x66, 26), 1));
 		p.setBrush(QColor(255, 255, 255));
 		p.drawRoundedRect(
 			QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75),
@@ -1645,8 +1680,8 @@ protected:
 
 	void paintEvent(QPaintEvent *) override {
 		auto p = Painter(this);
-		p.fillRect(rect(), QColor(213, 235, 217));
-		p.fillRect(0, height() - 1, width(), 1, QColor(185, 221, 193));
+		p.fillRect(rect(), QColor(255, 255, 255, 240));
+		p.fillRect(0, height() - 1, width(), 1, QColor(0x1F, 0x5A, 0x66, 40));
 		const auto track = QRect(
 			8,
 			(height() - _all->height() - 8) / 2,
@@ -1734,7 +1769,7 @@ protected:
 			&& (status.contains(u"禁止"_q)
 				|| status.contains(u"失败"_q)
 				|| status.contains(u"无法"_q));
-		p.setPen(QPen(QColor(205, 227, 210), 1));
+		p.setPen(QPen(QColor(0x1F, 0x5A, 0x66, 26), 1));
 		p.setBrush(QColor(255, 255, 255));
 		p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
 		p.setPen(Qt::NoPen);
@@ -1873,7 +1908,8 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *e) override {
-		QPainter(this).fillRect(e->rect(), PanelBackground());
+		auto p = QPainter(this);
+		PaintRelayWallpaper(p, e->rect(), devicePixelRatioF());
 	}
 
 	void resizeEvent(QResizeEvent *e) override {
@@ -1889,6 +1925,7 @@ protected:
 		const auto top = st::ayuRelayHeaderHeight + summaryHeight;
 		_scroll->setGeometry(0, top, width(), std::max(height() - top, 1));
 		if (_inner) {
+			_inner->setAutoFillBackground(false);
 			_inner->resizeToWidth(std::max(width(), 1));
 		}
 	}
@@ -1896,7 +1933,7 @@ protected:
 private:
 	void paintSummary() {
 		auto p = Painter(_summary);
-		p.fillRect(_summary->rect(), QColor(237, 247, 240));
+		p.fillRect(_summary->rect(), QColor(255, 255, 255, 240));
 		auto logged = 0;
 		auto running = 0;
 		for (const auto &account : Core::App().domain().orderedAccounts()) {
