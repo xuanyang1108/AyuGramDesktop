@@ -16,6 +16,7 @@
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
+#include "data/data_user.h"
 #include "settings.h"
 #include "storage/details/storage_file_utilities.h"
 #include "storage/serialize_common.h"
@@ -132,7 +133,6 @@ struct AuthParts {
 		const QString &root) {
 	using namespace Storage::details;
 	account->local().writeMtpData();
-	account->local().writeMap();
 	const auto source = cWorkingDir() + u"tdata/"_q;
 	const auto tdata = root + u"/tdata"_q;
 	QDir(root).removeRecursively();

@@ -16,6 +16,7 @@
 #include "main/main_session.h"
 #include "styles/style_observer.h"
 #include "ui/painter.h"
+#include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
 #include <QtGui/QPainterPath>
@@ -546,7 +547,9 @@ void Panel::syncAccounts() {
 		++index;
 		connect(chip, &QAbstractButton::clicked, this, [=] {
 			if (chip->account() != &Core::App().domain().active()) {
-				Core::App().showAccount(chip->account());
+				if (const auto live = controller()) {
+					live->window().showAccount(chip->account());
+				}
 			}
 		});
 	}
