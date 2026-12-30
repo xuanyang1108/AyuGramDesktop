@@ -24,6 +24,7 @@
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QScrollArea>
+#include <QtWidgets/QSizePolicy>
 #include <QtWidgets/QStyle>
 #include <QtWidgets/QVBoxLayout>
 
@@ -33,7 +34,8 @@ namespace {
 [[nodiscard]] QString PanelStyle() {
 	return QString::fromUtf8(
 		"QWidget#cleanerRoot { background: transparent; color: #1c3328; }"
-		"QFrame#card { background: rgba(255,255,255,235); border: 1px solid #d6e0da; border-radius: 12px; }"
+		"QFrame#card { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(0, 0, 0, 20); border-radius: 10px; }"
+		"QWidget#cleanerFooter { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(0, 0, 0, 20); border-radius: 10px; }"
 		"QLabel#section { font-size: 13px; font-weight: 600; color: #1c3328; }"
 		"QLabel#muted, QLabel#hint { color: #6d7f74; }"
 		"QLabel#hint { font-size: 11px; }"
@@ -122,6 +124,8 @@ void Panel::setup() {
 	setObjectName(u"cleanerRoot"_q);
 	setStyleSheet(PanelStyle());
 	setAttribute(Qt::WA_StyledBackground, true);
+	setAttribute(Qt::WA_TranslucentBackground);
+	setAutoFillBackground(false);
 
 	const auto root = new QVBoxLayout(this);
 	root->setContentsMargins(0, 0, 0, 0);
@@ -131,8 +135,14 @@ void Panel::setup() {
 	scroll->setWidgetResizable(true);
 	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	scroll->setFrameShape(QFrame::NoFrame);
+	scroll->setAttribute(Qt::WA_TranslucentBackground);
+	scroll->viewport()->setAutoFillBackground(false);
+	scroll->viewport()->setAttribute(Qt::WA_TranslucentBackground);
+	scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 	const auto scrollBody = new QWidget(scroll);
 	scrollBody->setObjectName(u"cleanerRoot"_q);
+	scrollBody->setAttribute(Qt::WA_TranslucentBackground);
+	scrollBody->setAutoFillBackground(false);
 	const auto scrollLayout = new QVBoxLayout(scrollBody);
 	scrollLayout->setContentsMargins(0, 0, 0, 0);
 	scrollLayout->setSpacing(8);
@@ -160,6 +170,7 @@ void Panel::setup() {
 	previewScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	previewScroll->setMinimumHeight(140);
 	previewScroll->setMaximumHeight(180);
+	previewScroll->viewport()->setAutoFillBackground(false);
 	const auto previewBody = new QWidget(previewScroll);
 	_cleanupList = new QVBoxLayout(previewBody);
 	_cleanupList->setContentsMargins(0, 0, 0, 0);
@@ -208,23 +219,28 @@ void Panel::setup() {
 		folderCard,
 		Zh("会创建或更新群组、频道、机器人三个原生分类文件夹，并把未使用对话归档。")));
 	scrollLayout->addWidget(folderCard);
-	scrollLayout->addStretch();
 	scroll->setWidget(scrollBody);
 	root->addWidget(scroll, 1);
 
-	_status = new QLabel(Zh("就绪：可先扫描预览，再一键开始整理。操作间隔会自动放慢，避免频繁限制。"), this);
+	const auto footer = new QWidget(this);
+	footer->setObjectName(u"cleanerFooter"_q);
+	const auto footerLayout = new QVBoxLayout(footer);
+	footerLayout->setContentsMargins(10, 8, 10, 8);
+	footerLayout->setSpacing(8);
+	_status = new QLabel(Zh("就绪：可先扫描预览，再一键开始整理。操作间隔会自动放慢，避免频繁限制。"), footer);
 	_status->setObjectName(u"hint"_q);
 	_status->setWordWrap(true);
-	root->addWidget(_status);
+	footerLayout->addWidget(_status);
 
 	const auto actions = new QHBoxLayout();
-	_preview = new QPushButton(Zh("仅扫描预览"), this);
-	_start = new QPushButton(Zh("▶ 一键开始整理"), this);
+	_preview = new QPushButton(Zh("仅扫描预览"), footer);
+	_start = new QPushButton(Zh("▶ 一键开始整理"), footer);
 	_preview->setObjectName(u"ghost"_q);
 	_start->setObjectName(u"primary"_q);
 	actions->addWidget(_preview, 1);
 	actions->addWidget(_start, 1);
-	root->addLayout(actions);
+	footerLayout->addLayout(actions);
+	root->addWidget(footer, 0);
 
 	connect(_follow, &QPlainTextEdit::textChanged, this, [=] {
 		if (_loadingFields) {

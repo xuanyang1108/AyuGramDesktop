@@ -72,8 +72,8 @@ constexpr auto kPageSize = 16;
 [[nodiscard]] QString PanelStyle() {
 	return QString::fromLatin1(
 		"QWidget#collectRoot { background: transparent; color: #1c3328; }"
-		"QFrame#card { background: rgba(255,255,255,235); border: 1px solid #d6e0da; border-radius: 12px; }"
-		"QWidget#moduleBar, QWidget#accountStrip { background: rgba(255,255,255,220); border: 1px solid #d6e0da; border-radius: 12px; }"
+		"QFrame#card { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(0, 0, 0, 20); border-radius: 10px; }"
+		"QWidget#moduleBar, QWidget#accountStrip { background-color: rgba(255, 255, 255, 245); border: 1px solid rgba(0, 0, 0, 20); border-radius: 10px; }"
 		"QLabel#title { font-size: 16px; font-weight: 600; color: #1c3328; }"
 		"QLabel#muted, QLabel#hint { color: #6d7f74; }"
 		"QLabel#hint { font-size: 11px; }"
@@ -203,6 +203,9 @@ QScrollArea *MakeScroll(QWidget *parent) {
 	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	scroll->setFrameShape(QFrame::NoFrame);
 	scroll->setStyleSheet(u"QScrollArea { background: transparent; border: none; }"_q);
+	scroll->setAttribute(Qt::WA_TranslucentBackground);
+	scroll->viewport()->setAutoFillBackground(false);
+	scroll->viewport()->setAttribute(Qt::WA_TranslucentBackground);
 	return scroll;
 }
 
@@ -267,6 +270,7 @@ private:
 	bool _wide = false;
 	QWidget *_root = nullptr;
 	QWidget *_collectBody = nullptr;
+	QStackedWidget *_moduleStack = nullptr;
 	QStackedWidget *_stack = nullptr;
 	QPushButton *_moduleCollect = nullptr;
 	QPushButton *_moduleClean = nullptr;
@@ -427,19 +431,11 @@ void Panel::paintEvent(QPaintEvent *e) {
 		SectionWidget::paintEvent(e);
 		return;
 	}
-	Painter p(this);
-	const auto background = Window::Theme::Background();
-	const auto &image = background->prepared();
-	if (image.isNull()) {
-		p.fillRect(e->rect(), QColor(0xD7, 0xE6, 0xC8));
-	} else if (background->tile()) {
-		const auto &tile = background->preparedForTiled().isNull()
-			? image
-			: background->preparedForTiled();
-		p.drawTiledPixmap(e->rect(), QPixmap::fromImage(tile));
-	} else {
-		p.drawImage(rect(), image);
-	}
+	Window::SectionWidget::PaintBackground(
+		controller(),
+		controller()->currentChatTheme(),
+		this,
+		e->rect());
 }
 
 void Panel::requestClose() {
@@ -489,6 +485,8 @@ void Panel::build() {
 	_root->setObjectName(u"collectRoot"_q);
 	_root->setStyleSheet(PanelStyle());
 	_root->setAttribute(Qt::WA_StyledBackground, true);
+	_root->setAttribute(Qt::WA_TranslucentBackground);
+	_root->setAutoFillBackground(false);
 	const auto layout = new QVBoxLayout(_root);
 	layout->setContentsMargins(12, 10, 12, 10);
 	layout->setSpacing(8);
@@ -497,9 +495,9 @@ void Panel::build() {
 	headerHost->setObjectName(u"moduleBar"_q);
 	const auto header = new QHBoxLayout(headerHost);
 	header->setContentsMargins(8, 6, 8, 6);
-	_moduleCollect = new QPushButton(u"🔍 搜索采集"_q, headerHost);
 	_moduleClean = new QPushButton(u"🧹 账号整理"_q, headerHost);
-	for (const auto button : { _moduleCollect, _moduleClean }) {
+	_moduleCollect = new QPushButton(u"🔍 搜索采集"_q, headerHost);
+	for (const auto button : { _moduleClean, _moduleCollect }) {
 		button->setObjectName(u"tab"_q);
 		button->setCheckable(true);
 		button->setCursor(Qt::PointingHandCursor);
@@ -543,7 +541,7 @@ void Panel::build() {
 	_accountStrip = new QWidget(_root);
 	_accountStrip->setObjectName(u"accountStrip"_q);
 	const auto accountRow = new QHBoxLayout(_accountStrip);
-	accountRow->setContentsMargins(0, 0, 0, 0);
+	accountRow->setContentsMargins(8, 6, 8, 6);
 	accountRow->setSpacing(8);
 	_accountPick = new NoWheelButton(_accountStrip);
 	_accountPick->setObjectName(u"accountPick"_q);
@@ -562,6 +560,8 @@ void Panel::build() {
 	layout->addWidget(_accountStrip);
 
 	_collectBody = new QWidget(_root);
+	_collectBody->setAttribute(Qt::WA_TranslucentBackground);
+	_collectBody->setAutoFillBackground(false);
 	const auto collectLayout = new QVBoxLayout(_collectBody);
 	collectLayout->setContentsMargins(0, 0, 0, 0);
 	collectLayout->setSpacing(8);
@@ -590,15 +590,20 @@ void Panel::build() {
 	collectLayout->addLayout(tabs);
 
 	_stack = new QStackedWidget(_collectBody);
+	_stack->setAttribute(Qt::WA_TranslucentBackground);
+	_stack->setAutoFillBackground(false);
 	_stack->addWidget(buildTask());
 	_stack->addWidget(buildProgress());
 	_stack->addWidget(buildResults());
 	_stack->addWidget(buildSettings());
 	collectLayout->addWidget(_stack, 1);
-	layout->addWidget(_collectBody, 1);
-
-	_cleaner = new Ayu::AccountCleaner::Panel(_root, &controller()->session());
-	layout->addWidget(_cleaner, 1);
+	_moduleStack = new QStackedWidget(_root);
+	_moduleStack->setAttribute(Qt::WA_TranslucentBackground);
+	_moduleStack->setAutoFillBackground(false);
+	_moduleStack->addWidget(_collectBody);
+	_cleaner = new Ayu::AccountCleaner::Panel(_moduleStack, &controller()->session());
+	_moduleStack->addWidget(_cleaner);
+	layout->addWidget(_moduleStack, 1);
 	Window::Theme::Background()->updates(
 	) | rpl::on_next([=](const Window::Theme::BackgroundUpdate &) {
 		update();
@@ -614,11 +619,8 @@ void Panel::showModule(int module) {
 	if (_moduleClean) {
 		_moduleClean->setChecked(module == 1);
 	}
-	if (_collectBody) {
-		_collectBody->setVisible(module == 0);
-	}
-	if (_cleaner) {
-		_cleaner->setVisible(module == 1);
+	if (_moduleStack) {
+		_moduleStack->setCurrentIndex(module == 1 ? 1 : 0);
 	}
 	if (_rescan) {
 		_rescan->setVisible(module == 1);
@@ -641,8 +643,12 @@ void Panel::syncCleanerSession() {
 
 QWidget *Panel::buildTask() {
 	const auto page = new QWidget();
+	page->setAttribute(Qt::WA_TranslucentBackground);
+	page->setAutoFillBackground(false);
 	const auto scroll = MakeScroll(page);
 	const auto host = new QWidget();
+	host->setAttribute(Qt::WA_TranslucentBackground);
+	host->setAutoFillBackground(false);
 	const auto layout = new QVBoxLayout(host);
 	layout->setContentsMargins(2, 2, 2, 2);
 	layout->setSpacing(8);
@@ -724,8 +730,12 @@ QWidget *Panel::buildTask() {
 
 QWidget *Panel::buildProgress() {
 	const auto page = new QWidget();
+	page->setAttribute(Qt::WA_TranslucentBackground);
+	page->setAutoFillBackground(false);
 	const auto scroll = MakeScroll(page);
 	const auto host = new QWidget();
+	host->setAttribute(Qt::WA_TranslucentBackground);
+	host->setAutoFillBackground(false);
 	const auto layout = new QVBoxLayout(host);
 	layout->setContentsMargins(2, 2, 2, 2);
 	layout->setSpacing(8);
@@ -1003,6 +1013,8 @@ void Panel::refillTable() {
 
 QWidget *Panel::buildResults() {
 	const auto page = new QWidget();
+	page->setAttribute(Qt::WA_TranslucentBackground);
+	page->setAutoFillBackground(false);
 	const auto layout = new QVBoxLayout(page);
 	layout->setContentsMargins(2, 2, 2, 2);
 	layout->setSpacing(8);
@@ -1183,8 +1195,12 @@ void Panel::refillAccounts() {
 
 QWidget *Panel::buildSettings() {
 	const auto page = new QWidget();
+	page->setAttribute(Qt::WA_TranslucentBackground);
+	page->setAutoFillBackground(false);
 	const auto scroll = MakeScroll(page);
 	const auto host = new QWidget();
+	host->setAttribute(Qt::WA_TranslucentBackground);
+	host->setAutoFillBackground(false);
 	const auto layout = new QVBoxLayout(host);
 	layout->setContentsMargins(2, 2, 2, 2);
 	layout->setSpacing(8);
