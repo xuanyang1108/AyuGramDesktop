@@ -1157,6 +1157,8 @@ void Engine::sendGroup(
 	}).send();
 }
 
+[[nodiscard]] QString ShortSkipReason(const QString &rawError);
+
 void Engine::finishGroup(
 		const QString &id,
 		int index,
@@ -1232,9 +1234,18 @@ void Engine::finishGroup(
 	if (item.state == RowState::Sent) {
 		++task->sentCount;
 		noteSent(*task, item.accountId);
+		if (item.accountId) {
+			task->lastSkipReasonByAccount.remove(item.accountId);
+		}
 	} else {
 		++task->skippedCount;
 		noteSkip(*task, item.accountId);
+		if (item.accountId) {
+			const auto reason = ShortSkipReason(item.error);
+			if (!reason.isEmpty()) {
+				task->lastSkipReasonByAccount[item.accountId] = reason;
+			}
+		}
 	}
 	task->sentCount = std::max(task->sentCount, 0);
 	task->skippedCount = std::max(task->skippedCount, 0);
@@ -1292,9 +1303,30 @@ void Engine::rebuildRoleIndex(ScriptTask &task) {
 	}
 }
 
+[[nodiscard]] QString ShortSkipReason(const QString &rawError) {
+	if (rawError.contains(QString::fromUtf8("已手动跳过"))) {
+		return QString();
+	} else if (rawError.contains(QString::fromUtf8("没有登录"))
+		|| rawError.contains(QString::fromUtf8("未登录"))) {
+		return QString::fromUtf8("未登录");
+	} else if (rawError.contains(QString::fromUtf8("未加入目标群"))
+		|| rawError.contains(QString::fromUtf8("私密"))
+		|| rawError.contains(QStringLiteral("USER_NOT_PARTICIPANT"))
+		|| rawError.contains(QStringLiteral("CHANNEL_PRIVATE"))) {
+		return QString::fromUtf8("未进群");
+	} else if (rawError.contains(QString::fromUtf8("禁言"))
+		|| rawError.contains(QStringLiteral("CHAT_WRITE_FORBIDDEN"))
+		|| rawError.contains(QStringLiteral("USER_BANNED_IN_CHANNEL"))
+		|| rawError.contains(QStringLiteral("CHAT_SEND_PLAIN_FORBIDDEN"))) {
+		return QString::fromUtf8("被禁言");
+	}
+	return QString::fromUtf8("发送受限");
+}
+
 void Engine::clearAccountStats(ScriptTask &task) {
 	task.sentByAccount.clear();
 	task.skippedByAccount.clear();
+	task.lastSkipReasonByAccount.clear();
 	task.skippedUnassigned = 0;
 }
 
@@ -1394,6 +1426,14 @@ void Engine::load() {
 					task.skippedByAccount.insert(
 						QString::fromStdString(key).toULongLong(),
 						value.get<int>());
+				}
+			}
+			if (entry.contains("lastSkipReasonByAccount")
+				&& entry["lastSkipReasonByAccount"].is_object()) {
+				for (const auto &[key, value] : entry["lastSkipReasonByAccount"].items()) {
+					task.lastSkipReasonByAccount.insert(
+						QString::fromStdString(key).toULongLong(),
+						QString::fromStdString(value.get<std::string>()));
 				}
 			}
 			if (entry.contains("targets") && entry["targets"].is_array()) {
@@ -1516,6 +1556,11 @@ void Engine::save() const {
 		for (auto i = task.skippedByAccount.cbegin(); i != task.skippedByAccount.cend(); ++i) {
 			skippedByAccount[QString::number(qulonglong(i.key())).toStdString()] = i.value();
 		}
+		auto lastSkipReasonByAccount = json::object();
+		for (auto i = task.lastSkipReasonByAccount.cbegin(); i != task.lastSkipReasonByAccount.cend(); ++i) {
+			lastSkipReasonByAccount[QString::number(qulonglong(i.key())).toStdString()] =
+				i.value().toStdString();
+		}
 		tasks.push_back({
 			{ "id", task.id.toStdString() },
 			{ "name", task.name.toStdString() },
@@ -1530,6 +1575,7 @@ void Engine::save() const {
 			{ "skippedUnassigned", task.skippedUnassigned },
 			{ "sentByAccount", sentByAccount },
 			{ "skippedByAccount", skippedByAccount },
+			{ "lastSkipReasonByAccount", lastSkipReasonByAccount },
 			{ "targets", targets },
 			{ "slots", slots },
 			{ "roles", roles },

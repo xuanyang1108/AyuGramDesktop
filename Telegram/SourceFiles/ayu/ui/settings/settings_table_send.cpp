@@ -958,7 +958,8 @@ public:
 		int skipped,
 		int sentTotal,
 		const QString &status,
-		QColor statusColor)
+		QColor statusColor,
+		const QString &skipReason)
 	: RpWidget(parent)
 	, _name(name)
 	, _role(role)
@@ -966,6 +967,7 @@ public:
 	, _skipped(skipped)
 	, _status(status)
 	, _statusColor(statusColor)
+	, _skipReason(skipReason)
 	, _bar(Ui::CreateChild<MiniBar>(this, sent, sentTotal)) {
 		resize(1, 28);
 		_bar->show();
@@ -984,7 +986,27 @@ protected:
 		const auto title = _role.isEmpty()
 			? _name
 			: (_name + QString::fromUtf8(" (") + _role + QString::fromUtf8(")"));
-		p.drawText(0, 19, Elide(title, st::semiboldFont, std::max(width() - 230, 40)));
+		const auto sentX = std::max(width() - 220, 120);
+		const auto tagWidth = _skipReason.isEmpty()
+			? 0
+			: (st::normalFont->width(_skipReason) + 12);
+		const auto titleLimit = std::max(
+			sentX - 8 - (_skipReason.isEmpty() ? 0 : (tagWidth + 6)),
+			40);
+		const auto shown = Elide(title, st::semiboldFont, titleLimit);
+		p.drawText(0, 19, shown);
+		if (!_skipReason.isEmpty()) {
+			const auto tagX = st::semiboldFont->width(shown) + 6;
+			const auto tag = QRect(tagX, 5, tagWidth, 18);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(254, 226, 226));
+			auto hq = PainterHighQualityEnabler(p);
+			p.drawRoundedRect(tag, 6, 6);
+			p.setPen(QColor(220, 38, 38));
+			p.setFont(st::normalFont);
+			p.drawText(tag, Qt::AlignCenter, _skipReason);
+			p.setFont(st::semiboldFont);
+		}
 		p.setPen(QColor(22, 163, 74));
 		p.drawText(std::max(width() - 220, 120), 19, QString::number(_sent));
 		p.setPen(_skipped ? QColor(234, 88, 12) : QColor(107, 114, 128));
@@ -1001,6 +1023,7 @@ private:
 	int _skipped = 0;
 	QString _status;
 	QColor _statusColor;
+	QString _skipReason;
 	MiniBar *_bar = nullptr;
 };
 
@@ -1955,6 +1978,16 @@ void FillTableSendLive(
 				break;
 			}
 		}
+		const auto skipReason = task->lastSkipReasonByAccount.value(accountId);
+		auto status = QString::fromUtf8("● 正常");
+		auto statusColor = QColor(22, 163, 74);
+		if (muted || skipReason == QString::fromUtf8("被禁言")) {
+			status = QString::fromUtf8("● 禁言");
+			statusColor = QColor(220, 38, 38);
+		} else if (!skipReason.isEmpty()) {
+			status = QString::fromUtf8("● 异常");
+			statusColor = QColor(220, 38, 38);
+		}
 		statsInner->add(
 			object_ptr<AccountStatRow>(
 				statsInner,
@@ -1963,8 +1996,9 @@ void FillTableSendLive(
 				task->sentByAccount.value(accountId),
 				task->skippedByAccount.value(accountId),
 				sentTotal,
-				muted ? QString::fromUtf8("● 禁言") : QString::fromUtf8("● 正常"),
-				muted ? QColor(220, 38, 38) : QColor(22, 163, 74)),
+				status,
+				statusColor,
+				skipReason),
 			style::margins(0, 4, 0, 0));
 	}
 	statsInner->add(
@@ -1976,7 +2010,8 @@ void FillTableSendLive(
 			task->skippedUnassigned,
 			sentTotal,
 			QString::fromUtf8("自动跳过"),
-			QColor(107, 114, 128)),
+			QColor(107, 114, 128),
+			QString()),
 		style::margins(0, 4, 0, 0));
 
 	TableSend::Engine::Instance().countdownTicks() | rpl::on_next([=] {

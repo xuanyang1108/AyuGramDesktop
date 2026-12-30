@@ -9,6 +9,7 @@
 #include "rpl/event_stream.h"
 
 #include <QtCore/QHash>
+#include <QtCore/QMap>
 #include <QtCore/QString>
 
 #include <cstdint>
@@ -97,6 +98,7 @@ struct ScriptTask {
 	int countdown = 0;
 	QHash<std::uint64_t, int> sentByAccount;
 	QHash<std::uint64_t, int> skippedByAccount;
+	QMap<std::uint64_t, QString> lastSkipReasonByAccount;
 	QString waitUntil;
 	QString slotNote;
 	std::vector<QueueItem> queue;
