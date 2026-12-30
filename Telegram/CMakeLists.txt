@@ -285,6 +285,8 @@ set(ayugram_files
         ayu/features/account_remark/account_remark.h
         ayu/features/account_import/account_import.cpp
         ayu/features/account_import/account_import.h
+        ayu/features/account_import/account_export.cpp
+        ayu/features/account_import/account_export.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h
