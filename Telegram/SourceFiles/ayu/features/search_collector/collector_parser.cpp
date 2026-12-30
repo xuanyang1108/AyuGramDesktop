@@ -944,7 +944,7 @@ std::vector<ParsedRow> ParseResultMessage(
 		}
 	}
 	for (const auto &button : ReadButtons(item)) {
-		if (!button.url || button.data.isEmpty()) {
+		if (!button.urlButton || button.data.isEmpty()) {
 			continue;
 		}
 		if (MatchCategoryText(button.text)

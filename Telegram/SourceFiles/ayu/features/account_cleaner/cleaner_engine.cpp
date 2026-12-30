@@ -188,7 +188,6 @@ crl::time Engine::throttleDelay() const {
 void Engine::stop() {
 	_stop = true;
 	_timer.cancel();
-	_waitingBot = PeerId(0);
 	_step = Step::Idle;
 	setStatus(Zh("已停止"));
 }
