@@ -77,7 +77,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/peers/edit_participants_box.h"
 #include "data/data_chat_filters.h"
 #include "history/admin_log/history_admin_log_section.h"
+#include "ayu/mile/mile_store.h"
+#include "base/flat_map.h"
+#include "base/flat_set.h"
 #include "styles/style_ayu_styles.h"
+
+#include <QtCore/QPointer>
 #include "styles/style_ayu_icons.h"
 
 
@@ -116,6 +121,351 @@ struct TopBarWidget::EmojiInteractionSeenAnimation {
 	crl::time till = 0;
 };
 
+class TopBarWidget::MileBotToggle final : public Ui::AbstractButton {
+public:
+	MileBotToggle(QWidget *parent, not_null<Main::Session*> session)
+	: AbstractButton(parent)
+	, _session(session) {
+		resize(style::ConvertScale(42), st::topBarHeight);
+		setCursor(style::cur_pointer);
+
+		auto &store = Mile::Store::Get(_session);
+		store.sendAsBotChanges(
+		) | rpl::on_next([=](uint64) {
+			refreshResolvedBot();
+			update();
+		}, lifetime());
+		store.botAvatarChanges(
+		) | rpl::on_next([=](qint64) {
+			update();
+		}, lifetime());
+		_session->downloaderTaskFinished(
+		) | rpl::on_next([=] {
+			update();
+		}, lifetime());
+		_session->changes().peerUpdates(
+			Data::PeerUpdate::Flag::Photo
+		) | rpl::on_next([=](const Data::PeerUpdate &u) {
+			const auto user = u.peer->asUser();
+			if (!user) {
+				return;
+			}
+			const auto bare = qint64(peerToUser(user->id).bare);
+			if (bare == kMainMileBotUserId
+				|| (_resolved.userId > 0 && bare == _resolved.userId)) {
+				update();
+			}
+		}, lifetime());
+
+		refreshResolvedBot();
+	}
+
+	void setActive(bool active) {
+		if (_active == active) {
+			return;
+		}
+		_active = active;
+		update();
+	}
+
+	void setPeer(PeerData *peer) {
+		if (_peer == peer) {
+			return;
+		}
+		_peer = peer;
+		refreshResolvedBot();
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Painter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+
+		const QColor kMileGreen(0x2E, 0x6F, 0x5B);
+		const QColor kMileSoftRing(0xDC, 0xEE, 0xE6);
+		const auto avatarSize = style::ConvertScale(30);
+		const auto left = (width() - avatarSize) / 2;
+		const auto top = (height() - avatarSize) / 2;
+
+		if (_active) {
+			const auto outerPad = style::ConvertScale(4);
+			p.setPen(Qt::NoPen);
+			p.setBrush(kMileSoftRing);
+			p.drawEllipse(
+				left - outerPad,
+				top - outerPad,
+				avatarSize + outerPad * 2,
+				avatarSize + outerPad * 2);
+
+			const auto ringPad = style::ConvertScale(2);
+			p.setPen(QPen(kMileGreen, std::max(1, style::ConvertScale(2))));
+			p.setBrush(Qt::NoBrush);
+			p.drawEllipse(
+				left - ringPad,
+				top - ringPad,
+				avatarSize + ringPad * 2,
+				avatarSize + ringPad * 2);
+		} else if (isOver()) {
+			const auto hoverPad = style::ConvertScale(3);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(0xDC, 0xEE, 0xE6, 175));
+			p.drawEllipse(
+				left - hoverPad,
+				top - hoverPad,
+				avatarSize + hoverPad * 2,
+				avatarSize + hoverPad * 2);
+		}
+
+		const auto dpr = style::DevicePixelRatio();
+		const auto paintBot = [&](
+				qint64 botId,
+				const QString &username,
+				Ui::PeerUserpicView &view) -> bool {
+			auto resolvedId = botId;
+			if (resolvedId <= 0 && !username.isEmpty()) {
+				const auto key = NormalizeUsername(username);
+				if (const auto it = _resolvedIdsByUsername.find(key);
+					it != _resolvedIdsByUsername.end()) {
+					resolvedId = it->second;
+				}
+			}
+			if (resolvedId <= 0) {
+				return false;
+			}
+			auto cached = Mile::Store::Get(_session).botAvatar(
+				resolvedId,
+				avatarSize * dpr);
+			if (!cached.isNull()) {
+				cached.setDevicePixelRatio(dpr);
+				p.drawImage(left, top, cached);
+				return true;
+			}
+			if (const auto user = _session->data().userLoaded(
+					UserId(uint64(resolvedId)))) {
+				if (user->hasUserpic()) {
+					user->paintUserpic(p, view, left, top, avatarSize);
+					return true;
+				}
+			}
+			return false;
+		};
+
+		if (_resolved.isClone
+			&& paintBot(_resolved.userId, _resolved.username, _cloneUserpic)) {
+			return;
+		}
+		if (paintBot(
+				kMainMileBotUserId,
+				QString::fromLatin1(kMainMileBotUsername),
+				_mainUserpic)) {
+			return;
+		}
+
+		p.setPen(Qt::NoPen);
+		p.setBrush(kMileGreen);
+		p.drawEllipse(left, top, avatarSize, avatarSize);
+		p.setPen(Qt::white);
+		auto f = st::semiboldFont->f;
+		f.setPixelSize(std::max(1, style::ConvertScale(14)));
+		p.setFont(f);
+		const auto glyph = (_resolved.isClone && !_resolved.name.isEmpty())
+			? _resolved.name.left(1)
+			: u"弥"_q;
+		p.drawText(QRect(left, top, avatarSize, avatarSize), Qt::AlignCenter, glyph);
+	}
+
+private:
+	struct ResolvedBot {
+		qint64 userId = 0;
+		QString token;
+		QString username;
+		QString name;
+		bool isClone = false;
+	};
+
+	static constexpr auto kMainMileBotUserId = qint64(9103387566LL);
+	static constexpr auto kMainMileBotUsername = "PCmile_bot";
+
+	static QString NormalizeUsername(const QString &raw) {
+		auto s = raw.trimmed();
+		if (s.startsWith(QLatin1Char('@'))) {
+			s = s.mid(1);
+		}
+		return s.toLower();
+	}
+
+	static bool IsMainMileBot(qint64 userId, const QString &username) {
+		if (userId == kMainMileBotUserId) {
+			return true;
+		}
+		return NormalizeUsername(username)
+			== QString::fromLatin1(kMainMileBotUsername).toLower();
+	}
+
+	void refreshResolvedBot() {
+		_resolved = ResolvedBot{};
+		auto &store = Mile::Store::Get(_session);
+
+		if (_peer && (_peer->isChat() || _peer->isMegagroup())) {
+			const auto peerKey = Mile::PeerKey(_peer);
+			if (const auto selected = store.selectedSendAsBot(peerKey)) {
+				const auto botId = Mile::ExtractBotUserId(
+					selected->token,
+					selected->botUserId);
+				if (!IsMainMileBot(botId, selected->username)) {
+					_resolved.userId = botId;
+					_resolved.token = selected->token;
+					_resolved.username = selected->username;
+					_resolved.name = selected->name;
+					_resolved.isClone = true;
+				}
+			}
+			if (!_resolved.isClone) {
+				const auto cfg = store.config(peerKey);
+				const auto hasCfgBot = cfg.bound
+					&& (!cfg.token.trimmed().isEmpty()
+						|| cfg.botUserId > 0
+						|| !cfg.botUsername.trimmed().isEmpty()
+						|| !cfg.hostedBotUsername.trimmed().isEmpty());
+				if (hasCfgBot) {
+					const auto botId = Mile::ExtractBotUserId(cfg.token, cfg.botUserId);
+					const auto uname = !cfg.botUsername.trimmed().isEmpty()
+						? cfg.botUsername.trimmed()
+						: cfg.hostedBotUsername.trimmed();
+					const auto name = !cfg.botName.trimmed().isEmpty()
+						? cfg.botName.trimmed()
+						: cfg.hostedBotName.trimmed();
+					if (!IsMainMileBot(botId, uname)) {
+						_resolved.userId = botId;
+						_resolved.token = cfg.token.trimmed();
+						_resolved.username = uname;
+						_resolved.name = name;
+						_resolved.isClone = true;
+					}
+				}
+			}
+			if (!_resolved.isClone) {
+				const auto targetChatId = Mile::BotChatId(_peer);
+				auto stripped = targetChatId;
+				if (stripped.startsWith(u"-100"_q)) {
+					stripped = stripped.mid(4);
+				}
+				const auto backend = store.backend();
+				for (const auto &g : backend.groups) {
+					const auto cid = g.chatId.trimmed();
+					if (cid.isEmpty()) {
+						continue;
+					}
+					if (cid != targetChatId
+						&& (u"-100"_q + cid) != targetChatId
+						&& cid != stripped) {
+						continue;
+					}
+					QString botToken;
+					QString botUsername = g.botUsername.trimmed();
+					QString botName = g.botName.trimmed();
+					qint64 botUserId = 0;
+					bool isMain = false;
+					for (const auto &b : backend.bots) {
+						if (b.id == g.botId) {
+							isMain = b.isMain;
+							botToken = b.token.trimmed();
+							botUserId = Mile::ExtractBotUserId(b.token, b.botUserId);
+							if (!b.username.trimmed().isEmpty()) {
+								botUsername = b.username.trimmed();
+							}
+							if (!b.name.trimmed().isEmpty()) {
+								botName = b.name.trimmed();
+							}
+							break;
+						}
+					}
+					if (!isMain && !IsMainMileBot(botUserId, botUsername)
+						&& (botUserId > 0 || !botUsername.isEmpty())) {
+						_resolved.userId = botUserId;
+						_resolved.token = botToken;
+						_resolved.username = botUsername;
+						_resolved.name = botName;
+						_resolved.isClone = true;
+					}
+					break;
+				}
+			}
+		}
+
+		if (_resolved.isClone) {
+			if (!_resolved.token.isEmpty() && _resolved.userId > 0) {
+				store.ensureBotAvatar(Mile::SendAsBot{
+					.token = _resolved.token,
+					.name = _resolved.name,
+					.username = _resolved.username,
+					.botUserId = _resolved.userId,
+				});
+			}
+			const auto hasLoadedUser = (_resolved.userId > 0)
+				&& (_session->data().userLoaded(UserId(uint64(_resolved.userId))) != nullptr);
+			if (!hasLoadedUser && !_resolved.username.isEmpty()) {
+				resolveUsernameOnce(_resolved.username);
+			}
+		}
+
+		for (const auto &b : store.availableBotsForSendAs(0)) {
+			const auto id = Mile::ExtractBotUserId(b.token, b.botUserId);
+			if (IsMainMileBot(id, b.username)) {
+				store.ensureBotAvatar(b);
+				break;
+			}
+		}
+		if (const auto mainUser = _session->data().userLoaded(
+				UserId(uint64(kMainMileBotUserId)))) {
+			mainUser->loadUserpic();
+		} else {
+			resolveUsernameOnce(QString::fromLatin1(kMainMileBotUsername));
+		}
+	}
+
+	void resolveUsernameOnce(const QString &rawUsername) {
+		const auto clean = NormalizeUsername(rawUsername);
+		if (clean.isEmpty() || _requestedUsernames.contains(clean)) {
+			return;
+		}
+		_requestedUsernames.insert(clean);
+		const auto guard = QPointer<MileBotToggle>(this);
+		_session->api().request(MTPcontacts_ResolveUsername(
+			MTP_flags(0),
+			MTP_string(clean),
+			MTP_string()
+		)).done([=](const MTPcontacts_ResolvedPeer &result) {
+			if (!guard || result.type() != mtpc_contacts_resolvedPeer) {
+				return;
+			}
+			const auto &data = result.c_contacts_resolvedPeer();
+			guard->_session->data().processUsers(data.vusers());
+			guard->_session->data().processChats(data.vchats());
+			if (const auto resolved = guard->_session->data().peerLoaded(
+					peerFromMTP(data.vpeer()))) {
+				if (const auto user = resolved->asUser()) {
+					user->loadUserpic();
+					guard->_resolvedIdsByUsername[clean]
+						= qint64(peerToUser(user->id).bare);
+					guard->update();
+				}
+			}
+		}).send();
+	}
+
+	const not_null<Main::Session*> _session;
+	PeerData *_peer = nullptr;
+	bool _active = false;
+	ResolvedBot _resolved;
+	Ui::PeerUserpicView _cloneUserpic;
+	Ui::PeerUserpicView _mainUserpic;
+	base::flat_set<QString> _requestedUsernames;
+	base::flat_map<QString, qint64> _resolvedIdsByUsername;
+
+};
+
 QString SwitchToChooseFromQuery() {
 	return u"from:"_q;
 }
@@ -138,6 +488,7 @@ TopBarWidget::TopBarWidget(
 , _search(this, st::topBarSearch)
 , _infoToggle(this, st::topBarInfo)
 , _menuToggle(this, st::topBarMenuToggle)
+, _mileToggle(this, &controller->session())
 , _recentActions(this, st::topBarRecentActions)
 , _admins(this, st::topBarAdmins)
 , _titlePeerText(st::windowMinWidth / 3)
@@ -174,6 +525,9 @@ TopBarWidget::TopBarWidget(
 	_groupCall->setClickedCallback([=] { groupCall(); });
 	_menuToggle->addClickHandler([=](auto) { showPeerMenu(); });
 	_menuToggle->setAcceptBoth(true, true);
+	_mileToggle->setClickedCallback([=] {
+		_controller->content()->toggleMileColumn();
+	});
 	_infoToggle->setClickedCallback([=] { toggleInfoSection(); });
 
 	_recentActions->setClickedCallback([=]
@@ -298,6 +652,14 @@ TopBarWidget::TopBarWidget(
 	_search->setAccessibleName(tr::lng_shortcuts_search(tr::now));
 	_infoToggle->setAccessibleName(tr::lng_settings_section_info(tr::now));
 	_menuToggle->setAccessibleName(tr::lng_chat_menu(tr::now));
+	_mileToggle->setAccessibleName(u"弥勒群管理"_q);
+	crl::on_main(this, [=] {
+		const auto content = _controller->content();
+		content->mileColumnOpenValue(
+		) | rpl::on_next([=](bool open) {
+			_mileToggle->setActive(open);
+		}, lifetime());
+	});
 	_back->setAccessibleName(tr::lng_go_back(tr::now));
 	_cancelChoose->setAccessibleName(tr::lng_cancel(tr::now));
 }
@@ -933,6 +1295,7 @@ void TopBarWidget::setActiveChat(
 		!= activeChat.key.history());
 
 	_activeChat = activeChat;
+	_mileToggle->setPeer(_activeChat.key.peer());
 	_titlePeerText.clear();
 	_back->clearState();
 	update();
@@ -1312,6 +1675,10 @@ void TopBarWidget::updateControlsGeometry() {
 	}
 
 	_rightTaken = 0;
+	_mileToggle->moveToRight(_rightTaken, otherButtonsTop);
+	if (!_mileToggle->isHidden()) {
+		_rightTaken += _mileToggle->width() + st::topBarSkip;
+	}
 	_menuToggle->moveToRight(_rightTaken, otherButtonsTop);
 	if (_menuToggle->isHidden()) {
 		_rightTaken += (_menuToggle->width() - _search->width());
@@ -1451,6 +1818,11 @@ void TopBarWidget::updateControlsVisibility() {
 	_menuToggle->setVisible(hasMenu
 		&& !_chooseForReportReason
 		&& (_narrowRatio < 1.));
+	_mileToggle->setVisible(
+		!_chooseForReportReason
+		&& (_narrowRatio < 1.)
+		&& _activeChat.key.peer()
+		&& (section == Section::History || hasMenu));
 	_infoToggle->setVisible(hasInfo
 		&& !isOneColumn
 		&& _controller->canShowThirdSection()

@@ -4557,6 +4557,11 @@ void AddSenderUserpicModerateAction(
 				if (!item) {
 					return;
 				}
+				const auto groupPeer = item->history()->peer;
+				const auto sender = item->from().get();
+				const auto targetUser = sender ? sender->asUser() : nullptr;
+				const auto messageId = item->id;
+				const auto targetName = targetUser ? targetUser->name() : QString();
 				controller->show(Box(
 					CreateModerateMessagesBox,
 					ModerateMessagesBoxEntry{
@@ -4570,6 +4575,11 @@ void AddSenderUserpicModerateAction(
 						.deleteAll = true,
 						.banUser = true,
 					}));
+				controller->content()->openMilePunish(
+					groupPeer,
+					targetUser,
+					messageId,
+					targetName);
 			},
 			.icon = &st::menuIconBlockAttention,
 			.isAttention = true,

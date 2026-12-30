@@ -8,10 +8,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/weak_ptr.h"
+#include "data/data_msg_id.h"
+#include "rpl/event_stream.h"
+#include "rpl/producer.h"
 #include "media/player/media_player_float.h"
 #include "mtproto/sender.h"
 
 class HistoryWidget;
+class UserData;
 class StackItem;
 class Image;
 
@@ -71,6 +75,10 @@ class PlainShadow;
 template <typename Widget>
 class SlideWrap;
 } // namespace Ui
+
+namespace Mile {
+class Panel;
+} // namespace Mile
 
 namespace Window {
 class SessionController;
@@ -144,6 +152,16 @@ public:
 		std::shared_ptr<Window::SectionMemento> memento,
 		const SectionShow &params);
 	void updateColumnLayout();
+	void toggleMileColumn();
+	void openMilePunish(
+			not_null<PeerData*> peer,
+			UserData *targetUser = nullptr,
+			MsgId messageId = MsgId(),
+			const QString &targetName = QString());
+	void handleMileDrag(int globalX, int phase);
+	[[nodiscard]] int mileColumnWidth() const;
+	[[nodiscard]] bool mileColumnOpen() const;
+	[[nodiscard]] rpl::producer<bool> mileColumnOpenValue() const;
 	bool stackIsEmpty() const;
 	[[nodiscard]] std::vector<Window::SavedChat> chatStackForSave() const;
 	bool showBackFromStack(const SectionShow &params);
@@ -330,6 +348,7 @@ private:
 		QImage &&image);
 
 	void handleHistoryBack();
+	void setMileColumnOpen(bool open);
 	bool showHistoryInDifferentWindow(
 		PeerId peerId,
 		const SectionShow &params,
@@ -356,6 +375,18 @@ private:
 
 	const base::unique_qptr<Ui::PlainShadow> _sideShadow;
 	object_ptr<Ui::PlainShadow> _thirdShadow = { nullptr };
+	object_ptr<Mile::Panel> _milePanel = { nullptr };
+	PeerId _milePeerId;
+	int _mileColumnWidth = 0;
+	int _mileExtendedBy = 0;
+	int _mileDragX = 0;
+	int _mileDragWidth = 0;
+	bool _mileDrag = false;
+	int _mileLastWinX = 0;
+	int _mileLastWidth = 0;
+	int _mileLastHeight = 0;
+	bool _mileOpen = false;
+	rpl::event_stream<bool> _mileOpenChanges;
 	object_ptr<Ui::ResizeArea> _firstColumnResizeArea = { nullptr };
 	object_ptr<Ui::ResizeArea> _thirdColumnResizeArea = { nullptr };
 

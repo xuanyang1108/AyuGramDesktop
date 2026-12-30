@@ -89,11 +89,18 @@ Data::CommunityInfo *SeparateId::community() const {
 	return channel ? channel->communityInfo() : nullptr;
 }
 
+SeparateId::SeparateId(not_null<Main::Session*> session, int filterId)
+: type(SeparateType::ChatsFolder)
+, account(&session->account())
+, filterId(filterId) {
+}
+
 bool SeparateId::hasChatsList() const {
 	return (type == SeparateType::Primary)
 		|| (type == SeparateType::Archive)
 		|| (type == SeparateType::Forum)
-		|| (type == SeparateType::Community);
+		|| (type == SeparateType::Community)
+		|| (type == SeparateType::ChatsFolder);
 }
 
 bool SeparateWindowThreadAvailable(SeparateId id) {

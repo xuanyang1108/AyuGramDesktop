@@ -74,6 +74,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/mile/mile_store.h"
 #include "ayu/features/filters/filters_controller.h"
 #include "ayu/features/message_shot/message_shot.h"
 #include "styles/style_ayu_icons.h"
@@ -3975,7 +3976,7 @@ bool Message::hasFromPhoto() const {
 		if (item->isGuestChatBotMessage()) {
 			return true;
 		}
-		return !item->out() && !item->history()->peer->isUser();
+		return !hasOutLayout() && !item->history()->peer->isUser();
 	} break;
 	case Context::ContactPreview:
 	case Context::ShortcutMessages:
@@ -5857,7 +5858,7 @@ bool Message::hasFromName() const {
 	case Context::ScheduledTopic: {
 		const auto item = data();
 		const auto peer = item->history()->peer;
-		if (hasOutLayout() && !item->from()->isChannel()) {
+		if (hasOutLayout() && item->out() && !item->from()->isChannel()) {
 			if (peer->isSelf()) {
 				if (const auto forwarded = item->Get<HistoryMessageForwarded>()) {
 					return forwarded->savedFromSender
@@ -5949,7 +5950,23 @@ bool Message::hasOutLayout() const {
 	if (item->isGuestChatBotMessage()) {
 		return false;
 	}
-	return item->out() && !item->isPost();
+	if (item->out() && !item->isPost()) {
+		return true;
+	}
+	if (!item->isPost()
+		&& !item->history()->isForum()
+		&& !item->Has<HistoryMessageForwarded>()
+		&& !item->history()->peer->isUser()
+		&& !item->history()->peer->isBroadcast()) {
+		const auto from = item->from();
+		if (from->isUser()) {
+			const auto bareId = peerToUser(from->id).bare;
+			if (Mile::Store::Get(&item->history()->session()).isSavedBotUserId(bareId)) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 bool Message::drawBubble() const {

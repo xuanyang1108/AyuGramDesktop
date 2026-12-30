@@ -111,6 +111,8 @@ bool DarkTasbarValueValid/* = false*/;
 		bool supportMode,
 		bool smallIcon,
 		bool monochrome) {
+	// Always use the full-color circular app icon on Windows tray.
+	monochrome = false;
 	static auto ScaledLogo = base::flat_map<int, QImage>();
 	static auto ScaledLogoNoMargin = base::flat_map<int, QImage>();
 	static auto ScaledLogoDark = base::flat_map<int, QImage>();
@@ -248,7 +250,7 @@ void Tray::updateIcon() {
 				Core::App().unreadBadge(),
 				Core::App().unreadBadgeMuted()),
 			true,
-			Core::App().settings().trayIconMonochrome(),
+			false,
 			session && session->supportMode()));
 	_icon->updateIcon(forTrayIcon);
 }

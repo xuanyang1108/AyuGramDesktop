@@ -105,6 +105,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/features/forward/ayu_forward.h"
+#include "ayu/mile/mile_panel.h"
 
 
 namespace {
@@ -292,6 +293,11 @@ MainWidget::MainWidget(
 	if (_dialogs) {
 		setupConnectingWidget();
 	}
+	_milePanel.create(this, _controller);
+	_milePanel->hide();
+	_milePanel->setWidthDrag([=](int globalX, int phase) {
+		handleMileDrag(globalX, phase);
+	});
 
 	_history->cancelRequests(
 	) | rpl::on_next([=] {
@@ -1747,6 +1753,14 @@ void MainWidget::showHistory(
 	floatPlayerCheckVisibility();
 
 	controller()->dropSubsectionTabs();
+
+	if (_mileOpen && _milePanel) {
+		const auto opened = _history->peer();
+		if (opened && !opened->isUser() && opened->id != _milePeerId) {
+			_milePeerId = opened->id;
+			_milePanel->setPeer(opened);
+		}
+	}
 }
 
 bool MainWidget::handleDrawToReplyRequest(Data::DrawToReplyRequest request) {
@@ -1908,6 +1922,180 @@ void MainWidget::showSection(
 
 void MainWidget::updateColumnLayout() {
 	updateWindowAdaptiveLayout();
+}
+
+namespace {
+
+constexpr auto kMileMinPanelWidth = 420;
+constexpr auto kMileDefaultPanelWidth = 468;
+constexpr auto kMileMaxPanelWidth = 1200;
+
+} // namespace
+
+void MainWidget::toggleMileColumn() {
+	const auto peer = _history->peer();
+	const auto group = (peer && !peer->isUser()) ? peer : nullptr;
+	if (!_mileOpen) {
+		if (group) {
+			_milePeerId = group->id;
+		}
+		setMileColumnOpen(true);
+	} else if (group && group->id != _milePeerId) {
+		_milePeerId = group->id;
+		if (_milePanel) {
+			_milePanel->setPeer(group);
+		}
+	} else {
+		setMileColumnOpen(false);
+	}
+}
+
+void MainWidget::setMileColumnOpen(bool open) {
+	if (_mileOpen == open) {
+		return;
+	}
+	_mileOpen = open;
+	_mileOpenChanges.fire_copy(open);
+	auto &window = *_controller->widget();
+	const auto minPanel = style::ConvertScale(kMileMinPanelWidth);
+	const auto defaultPanel = style::ConvertScale(kMileDefaultPanelWidth);
+	const auto maxPanel = style::ConvertScale(kMileMaxPanelWidth);
+	if (open) {
+		const auto desiredPanel = (_mileColumnWidth >= minPanel)
+			? std::clamp(_mileColumnWidth, minPanel, maxPanel)
+			: defaultPanel;
+		_mileColumnWidth = desiredPanel;
+		window.setMileWidthLock(true, minPanel, maxPanel);
+		const auto bodyW = window.bodyWidget()
+			? window.bodyWidget()->width()
+			: window.width();
+		const auto targetBodyW = int(st::windowDefaultWidth) + desiredPanel;
+		const auto delta = targetBodyW - bodyW;
+		if (!window.isFullScreen() && !window.isMaximized()) {
+			if (delta > 0) {
+				_mileExtendedBy = window.tryToExtendWidthBy(delta);
+			} else if (delta < 0) {
+				window.resize(
+					std::max(int(st::windowDefaultWidth) + minPanel, window.width() + delta),
+					window.height());
+				_mileExtendedBy = 0;
+			}
+		}
+		if (const auto peer = _milePeerId
+				? session().data().peerLoaded(_milePeerId)
+				: nullptr) {
+			_milePanel->setPeer(peer);
+		} else {
+			_milePanel->setPeer(nullptr);
+		}
+		_milePanel->show();
+		_mileLastWinX = window.x();
+		_mileLastWidth = width();
+		_mileLastHeight = height();
+	} else {
+		_milePanel->hide();
+		window.setMileWidthLock(false, 0, 0);
+		if (!window.isFullScreen() && !window.isMaximized()) {
+			window.resize(window.minimumWidth(), window.height());
+		}
+		_mileExtendedBy = 0;
+		_mileDrag = false;
+	}
+	_controller->updateColumnLayout();
+	updateControlsGeometry();
+}
+
+void MainWidget::handleMileDrag(int globalX, int phase) {
+	if (!_mileOpen) {
+		_mileDrag = false;
+		return;
+	}
+	auto &window = *_controller->widget();
+	const auto minWidth = style::ConvertScale(kMileMinPanelWidth);
+	const auto maxWidth = style::ConvertScale(kMileMaxPanelWidth);
+	if (phase > 0) {
+		_mileDrag = true;
+		_mileDragX = globalX;
+		_mileDragWidth = std::clamp(mileColumnWidth(), minWidth, maxWidth);
+		return;
+	}
+	if (phase < 0) {
+		_mileDrag = false;
+		_mileLastWinX = window.x();
+		_mileLastWidth = width();
+		_mileLastHeight = height();
+		return;
+	}
+	if (!_mileDrag) {
+		return;
+	}
+	if (window.isFullScreen() || window.isMaximized()) {
+		return;
+	}
+	const auto desired = std::clamp(
+		_mileDragWidth + (globalX - _mileDragX),
+		minWidth,
+		maxWidth);
+	const auto currentPanel = mileColumnWidth();
+	const auto delta = desired - currentPanel;
+	if (!delta) {
+		return;
+	}
+	_mileColumnWidth = desired;
+	if (delta > 0) {
+		const auto extended = window.tryToExtendWidthBy(delta);
+		if (extended < delta) {
+			_mileColumnWidth = std::clamp(currentPanel + extended, minWidth, maxWidth);
+		}
+		_mileExtendedBy += std::max(0, extended);
+	} else {
+		const auto shrink = std::min(-delta, currentPanel - minWidth);
+		if (shrink > 0) {
+			_mileColumnWidth = currentPanel - shrink;
+			_mileExtendedBy = std::max(0, _mileExtendedBy - shrink);
+			window.resize(window.width() - shrink, window.height());
+		}
+	}
+	_mileLastWinX = window.x();
+	_mileLastWidth = width();
+	_mileLastHeight = height();
+	updateControlsGeometry();
+}
+
+void MainWidget::openMilePunish(
+		not_null<PeerData*> peer,
+		UserData *targetUser,
+		MsgId messageId,
+		const QString &targetName) {
+	_milePeerId = peer->id;
+	if (!_mileOpen) {
+		setMileColumnOpen(true);
+	}
+	if (_milePanel) {
+		_milePanel->showPunish(peer, targetUser, messageId, targetName);
+	}
+}
+
+int MainWidget::mileColumnWidth() const {
+	if (!_mileOpen) {
+		return 0;
+	}
+	const auto minWidth = style::ConvertScale(kMileMinPanelWidth);
+	const auto body = _controller->widget()
+		? _controller->widget()->bodyWidget()
+		: nullptr;
+	if (body && body->width() > int(st::windowDefaultWidth)) {
+		return body->width() - int(st::windowDefaultWidth);
+	}
+	return std::max(_mileColumnWidth, minWidth);
+}
+
+bool MainWidget::mileColumnOpen() const {
+	return _mileOpen;
+}
+
+rpl::producer<bool> MainWidget::mileColumnOpenValue() const {
+	return _mileOpenChanges.events_starting_with(bool(_mileOpen));
 }
 
 Window::SectionSlideParams MainWidget::prepareThirdSectionAnimation(Window::SectionWidget *section) {
@@ -2430,6 +2618,9 @@ void MainWidget::orderWidgets() {
 	if (_thirdShadow) {
 		_thirdShadow->raise();
 	}
+	if (_milePanel) {
+		_milePanel->raise();
+	}
 	if (_firstColumnResizeArea) {
 		_firstColumnResizeArea->raise();
 	}
@@ -2575,6 +2766,9 @@ void MainWidget::hideAll() {
 	if (_thirdSection) {
 		_thirdSection->hide();
 	}
+	if (_milePanel) {
+		_milePanel->hide();
+	}
 	if (_sideShadow) {
 		_sideShadow->hide();
 	}
@@ -2640,6 +2834,9 @@ void MainWidget::showAll() {
 			_thirdShadow->show();
 		}
 	}
+	if (_milePanel && _mileOpen) {
+		_milePanel->show();
+	}
 	if (_player) {
 		_player->setVisible(true);
 		_playerHeight = _player->contentHeight();
@@ -2660,6 +2857,19 @@ void MainWidget::showAll() {
 }
 
 void MainWidget::resizeEvent(QResizeEvent *e) {
+	if (_mileOpen) {
+		if (const auto body = _controller->widget()
+				? _controller->widget()->bodyWidget()
+				: nullptr) {
+			const auto panelW = body->width() - int(st::windowDefaultWidth);
+			if (panelW >= style::ConvertScale(kMileMinPanelWidth)) {
+				_mileColumnWidth = panelW;
+			}
+		}
+		_mileLastWinX = _controller->widget()->x();
+		_mileLastWidth = width();
+		_mileLastHeight = height();
+	}
 	updateControlsGeometry();
 }
 
@@ -2671,6 +2881,7 @@ void MainWidget::updateControlsGeometry() {
 	if (!width()) {
 		return;
 	}
+	const auto mileWidth = mileColumnWidth();
 	updateWindowAdaptiveLayout();
 	if (_dialogs) {
 		const auto nochat = !_controller->mainSectionShown();
@@ -2722,7 +2933,7 @@ void MainWidget::updateControlsGeometry() {
 	auto dialogsWidth = _dialogs
 		? int(base::SafeRound(_a_dialogsWidth.value(_dialogsWidth)))
 		: isOneColumn()
-		? width()
+		? (width() - mileWidth)
 		: 0;
 	if (isOneColumn()) {
 		if (_callTopBar) {
@@ -2753,20 +2964,28 @@ void MainWidget::updateControlsGeometry() {
 		if (_hider) _hider->setGeometry(0, 0, dialogsWidth, height());
 	} else {
 		auto thirdSectionWidth = _thirdSection ? _thirdColumnWidth : 0;
+		const auto rightSkip = thirdSectionWidth + mileWidth;
 		if (_thirdSection) {
 			auto thirdSectionTop = getThirdSectionTop();
 			_thirdSection->setGeometry(
-				width() - thirdSectionWidth,
+				width() - rightSkip,
 				thirdSectionTop,
 				thirdSectionWidth,
 				height() - thirdSectionTop);
+		}
+		if (_milePanel && mileWidth) {
+			_milePanel->setGeometry(
+				width() - mileWidth,
+				0,
+				mileWidth,
+				height());
 		}
 		const auto shadowTop = _controller->window().verticalShadowTop();
 		const auto shadowHeight = height() - shadowTop;
 		if (_dialogs) {
 			accumulate_min(
 				dialogsWidth,
-				width() - st::columnMinimalWidthMain);
+				width() - mileWidth - st::columnMinimalWidthMain);
 			_dialogs->setGeometryToLeft(0, 0, dialogsWidth, height());
 		}
 		if (_sideShadow) {
@@ -2778,14 +2997,15 @@ void MainWidget::updateControlsGeometry() {
 		}
 		if (_thirdShadow) {
 			_thirdShadow->setGeometryToLeft(
-				width() - thirdSectionWidth - st::lineWidth,
+				width() - rightSkip - st::lineWidth,
 				shadowTop,
 				st::lineWidth,
 				shadowHeight);
 		}
 		const auto mainSectionWidth = width()
 			- dialogsWidth
-			- thirdSectionWidth;
+			- thirdSectionWidth
+			- mileWidth;
 		if (_callTopBar) {
 			_callTopBar->resizeToWidth(mainSectionWidth);
 			_callTopBar->moveToLeft(dialogsWidth, 0);
@@ -2813,6 +3033,9 @@ void MainWidget::updateControlsGeometry() {
 				mainSectionWidth,
 				height());
 		}
+	}
+	if (_milePanel && mileWidth) {
+		_milePanel->setGeometry(width() - mileWidth, 0, mileWidth, height());
 	}
 	if (_mainSection) {
 		const auto mainSectionGeometry = QRect(
@@ -3100,7 +3323,22 @@ bool MainWidget::eventFilter(QObject *o, QEvent *e) {
 		if (widget && (widget->window() == window())) {
 			const auto event = static_cast<QMouseEvent*>(e);
 			if (event->button() == Qt::BackButton) {
-				if (!Core::App().hideMediaView()
+				const auto overMile = [&] {
+					if (!_mileOpen || !_milePanel) {
+						return false;
+					}
+					for (auto current = widget;
+							current;
+							current = current->parentWidget()) {
+						if (current == _milePanel.get()) {
+							return true;
+						}
+					}
+					return false;
+				}();
+				if (overMile) {
+					_milePanel->goBack();
+				} else if (!Core::App().hideMediaView()
 					&& !_controller->window().closeLayerByBackButton()
 					&& (!_dialogs || !_dialogs->cancelSearchByMouseBack())) {
 					handleHistoryBack();
