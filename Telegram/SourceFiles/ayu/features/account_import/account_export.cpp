@@ -227,7 +227,11 @@ public:
 	, _hover(hover) {
 		setText(text);
 		setCursor(Qt::PointingHandCursor);
-		setFixedHeight(28);
+		setFixedHeight(26);
+		auto textFont = font();
+		textFont.setPixelSize(12);
+		textFont.setBold(true);
+		setFont(textFont);
 	}
 
 protected:
@@ -235,9 +239,10 @@ protected:
 		Painter p(this);
 		PainterHighQualityEnabler hq(p);
 		auto path = QPainterPath();
-		path.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+		path.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 13, 13);
 		p.fillPath(path, underMouse() ? _hover : _fill);
 		p.setPen(QColor(0xFF, 0xFF, 0xFF));
+		p.setFont(font());
 		p.drawText(rect(), Qt::AlignCenter, text());
 	}
 

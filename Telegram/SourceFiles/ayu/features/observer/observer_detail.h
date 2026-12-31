@@ -9,6 +9,9 @@
 #include "ui/rp_widget.h"
 #include "rpl/lifetime.h"
 
+#include <cstdint>
+#include <set>
+
 namespace Window {
 class SessionController;
 } // namespace Window
@@ -43,6 +46,7 @@ private:
 	std::int64_t _onlyUser = 0;
 	QString _linkFilter;
 	int _linkKind = 0;
+	std::set<std::int64_t> _checkedUsers;
 
 };
 

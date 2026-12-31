@@ -202,6 +202,9 @@ ObserverSearch::ObserverSearch(QWidget *parent, const QString &placeholder)
 	_field->setPlaceholderText(placeholder);
 	_field->setFrame(false);
 	_field->setAutoFillBackground(false);
+	_field->setAttribute(Qt::WA_TranslucentBackground);
+	_field->setAttribute(Qt::WA_NoSystemBackground);
+	_field->setAttribute(Qt::WA_OpaquePaintEvent, false);
 	auto palette = _field->palette();
 	palette.setColor(QPalette::Base, Qt::transparent);
 	palette.setColor(QPalette::Text, QColor(0x0F, 0x17, 0x2A));
@@ -221,9 +224,9 @@ void ObserverSearch::setPlaceholderText(const QString &placeholder) {
 void ObserverSearch::resizeEvent(QResizeEvent *e) {
 	_field->setGeometry(
 		st::observerSearchInset,
-		1,
-		std::max(0, width() - st::observerSearchInset - st::observerPadding),
-		height() - 2);
+		4,
+		std::max(0, width() - st::observerSearchInset - st::observerPadding - 8),
+		height() - 8);
 }
 
 void ObserverSearch::paintEvent(QPaintEvent *e) {
@@ -233,9 +236,9 @@ void ObserverSearch::paintEvent(QPaintEvent *e) {
 	p.fillRect(rect(), Qt::transparent);
 	p.setCompositionMode(QPainter::CompositionMode_SourceOver);
 	auto path = QPainterPath();
-	path.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+	path.addRoundedRect(QRectF(rect()).adjusted(1., 1., -1., -1.), 8, 8);
 	p.fillPath(path, QColor(0xFF, 0xFF, 0xFF));
-	p.setPen(QPen(QColor(0xE2, 0xE8, 0xF0), 1.));
+	p.setPen(QPen(QColor(0xD5, 0xE5, 0xF2), 1.));
 	p.drawPath(path);
 	const auto icon = st::observerSearchIcon;
 	const auto left = (st::observerSearchInset - icon) / 2;

@@ -16,9 +16,9 @@
 #include "main/main_session.h"
 #include "styles/style_observer.h"
 #include "ui/painter.h"
-#include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
+#include <QtGui/QFontMetrics>
 #include <QtGui/QPainterPath>
 
 #include "data/data_peer.h"
@@ -108,6 +108,41 @@ private:
 	bool _active = false;
 };
 
+class CountBadge final : public Ui::RpWidget {
+public:
+	explicit CountBadge(QWidget *parent)
+	: RpWidget(parent) {
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+		MakeObserverTransparent(this);
+	}
+
+	void setText(const QString &text) {
+		_text = text;
+		update();
+	}
+
+	void setHot(bool hot) {
+		_hot = hot;
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		Painter p(this);
+		PainterHighQualityEnabler hq(p);
+		auto path = QPainterPath();
+		path.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+		p.fillPath(path, _hot ? QColor(0xEF, 0xF6, 0xFF) : QColor(0xF1, 0xF5, 0xF9));
+		p.setPen(_hot ? QColor(0x25, 0x63, 0xEB) : QColor(0x94, 0xA3, 0xB8));
+		p.drawText(rect(), Qt::AlignCenter, _text);
+	}
+
+private:
+	QString _text;
+	bool _hot = false;
+
+};
+
 class TargetRow final : public Ui::RpWidget {
 public:
 	TargetRow(QWidget *parent, std::int64_t peerId)
@@ -117,21 +152,27 @@ public:
 		MakeObserverTransparent(this);
 		_icon = new KindIcon(this, false);
 		_name = new LightPillButton(this, QString(), PillKind::Row);
+		_count = new CountBadge(this);
 		_collect = new LightPillButton(this, u"采集项 v"_q, PillKind::Ghost);
 		_toggle = new LightToggleSwitch(this);
 		_detail = new LightPillButton(this, u"详情 ›"_q, PillKind::Ghost);
 	}
 
-	void apply(const TargetToggle &target, bool selected, bool detailOpen) {
+	void apply(
+			const TargetToggle &target,
+			bool selected,
+			bool detailOpen,
+			int observed) {
 		_icon->setChannel(target.kind == TargetKind::Channel);
 		_icon->setActive(target.collect.enabled);
-		_name->setLabel(QString::fromStdString(target.title));
 		_name->setKind(selected ? PillKind::RowOn : PillKind::Row);
 		_channel = target.kind == TargetKind::Channel;
 		_collect->setLabel(CollectLabel(target.collect));
 		_toggle->setChecked(target.collect.enabled);
 		_detail->setKind(detailOpen ? PillKind::RowOn : PillKind::Ghost);
 		_title = QString::fromStdString(target.title);
+		_observed = observed;
+		refreshName();
 	}
 
 	[[nodiscard]] std::int64_t peerId() const {
@@ -152,14 +193,35 @@ protected:
 		_collect->setGeometry(width() - 210, 6, 92, 30);
 		_icon->move(4, 12);
 		_name->setGeometry(24, 4, width() - 242, 34);
+		refreshName();
 	}
 
 private:
+	void refreshName() {
+		const auto badge = QString::number(_observed) + u"条"_q;
+		const auto badgeWidth = QFontMetrics(font()).horizontalAdvance(badge) + 16;
+		const auto available = std::max(24, _name->width() - badgeWidth - 18);
+		_name->setLabel(QFontMetrics(_name->font()).elidedText(
+			_title,
+			Qt::ElideRight,
+			available));
+		_count->setText(badge);
+		_count->setHot(_observed > 0);
+		_count->setGeometry(
+			_name->x() + _name->width() - badgeWidth - 6,
+			_name->y() + 7,
+			badgeWidth,
+			20);
+		_count->raise();
+	}
+
 	std::int64_t _peerId = 0;
 	QString _title;
+	int _observed = 0;
 	KindIcon *_icon = nullptr;
 	bool _channel = false;
 	LightPillButton *_name = nullptr;
+	CountBadge *_count = nullptr;
 	LightPillButton *_collect = nullptr;
 	LightToggleSwitch *_toggle = nullptr;
 	LightPillButton *_detail = nullptr;
@@ -181,6 +243,38 @@ private:
 	return false;
 }
 
+[[nodiscard]] int PeerObserved(const Controller *controller, std::int64_t peerId, bool channel) {
+	if (!controller) {
+		return 0;
+	}
+	auto count = 0;
+	if (channel) {
+		for (const auto &row : controller->data().channels) {
+			if (row.peerId == peerId) {
+				++count;
+			}
+		}
+	} else {
+		for (const auto &row : controller->data().texts) {
+			if (row.peerId == peerId) {
+				++count;
+			}
+		}
+	}
+	return count;
+}
+
+[[nodiscard]] int AccountObserved(not_null<Main::Account*> account) {
+	if (!account->sessionExists()) {
+		return 0;
+	}
+	const auto controller = Controller::TryGet(&account->session());
+	if (!controller) {
+		return 0;
+	}
+	return int(controller->data().texts.size() + controller->data().channels.size());
+}
+
 class AccountChip final : public QAbstractButton {
 public:
 	AccountChip(QWidget *parent, not_null<Main::Account*> account)
@@ -188,12 +282,13 @@ public:
 	, _account(account) {
 		setCursor(Qt::PointingHandCursor);
 		setFixedHeight(st::observerAccountButtonHeight);
-		refresh();
+		refresh(nullptr);
 	}
 
-	void refresh() {
-		_active = (_account == &Core::App().domain().active());
+	void refresh(Main::Account *shown) {
+		_active = shown && (shown == _account.get());
 		_collecting = AccountCollecting(_account);
+		_observed = AccountObserved(_account);
 		if (_account->sessionExists()) {
 			_name = _account->session().user()->name();
 		} else {
@@ -226,14 +321,25 @@ protected:
 		p.drawText(QRect(30, 6, width() - 36, 20), Qt::AlignVCenter | Qt::AlignLeft, name);
 		p.setPen(_collecting ? QColor(0x25, 0x63, 0xEB) : QColor(0x64, 0x74, 0x8B));
 		p.drawText(
-			QRect(8, 28, width() - 16, 18),
+			QRect(8, 28, width() - 52, 18),
 			Qt::AlignVCenter | Qt::AlignLeft,
 			_collecting ? u"● 采集中"_q : u"● 空闲"_q);
+		const auto badge = QString::number(_observed) + u"条"_q;
+		const auto badgeWidth = QFontMetrics(font()).horizontalAdvance(badge) + 10;
+		const auto badgeRect = QRect(width() - badgeWidth - 6, 28, badgeWidth, 16);
+		auto badgePath = QPainterPath();
+		badgePath.addRoundedRect(QRectF(badgeRect), 7, 7);
+		p.fillPath(
+			badgePath,
+			_observed > 0 ? QColor(0xDB, 0xEA, 0xFE) : QColor(0xF1, 0xF5, 0xF9));
+		p.setPen(_observed > 0 ? QColor(0x1D, 0x4E, 0xD8) : QColor(0x94, 0xA3, 0xB8));
+		p.drawText(badgeRect, Qt::AlignCenter, badge);
 	}
 
 private:
 	const not_null<Main::Account*> _account;
 	QString _name;
+	int _observed = 0;
 	bool _active = false;
 	bool _collecting = false;
 
@@ -523,12 +629,15 @@ void Panel::showPage(int page) {
 }
 
 void Panel::syncAccounts() {
+	_accountsLifetime.destroy();
 	const auto children = _accountsGrid->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
 	for (const auto child : children) {
 		child->hide();
 		child->setParent(nullptr);
 		child->deleteLater();
 	}
+	const auto live = controller();
+	const auto shown = live ? &live->session().account() : nullptr;
 	auto count = 0;
 	auto collecting = 0;
 	auto index = 0;
@@ -543,15 +652,22 @@ void Panel::syncAccounts() {
 		const auto chip = new AccountChip(
 			_accountsGrid,
 			not_null<Main::Account*>(account.get()));
+		chip->refresh(shown);
 		_accountsLayout->addWidget(chip, index / 5, index % 5);
 		++index;
 		connect(chip, &QAbstractButton::clicked, this, [=] {
-			if (chip->account() != &Core::App().domain().active()) {
-				if (const auto live = controller()) {
-					live->window().showAccount(chip->account());
-				}
+			const auto current = controller();
+			if (chip->account() != &Core::App().domain().active()
+				|| (current && chip->account() != &current->session().account())) {
+				Core::App().domain().activate(chip->account());
 			}
 		});
+		if (const auto observer = Controller::TryGet(&account->session())) {
+			observer->changes(
+			) | rpl::on_next([=] {
+				scheduleSync();
+			}, _accountsLifetime);
+		}
 	}
 	for (auto column = 0; column != 5; ++column) {
 		_accountsLayout->setColumnStretch(column, 1);
@@ -633,7 +749,11 @@ void Panel::syncRows() {
 		row->apply(
 			targets[i],
 			targets[i].peerId == controller->config().selectedPeerId,
-			DetailOpen() && DetailPeer() == targets[i].peerId);
+			DetailOpen() && DetailPeer() == targets[i].peerId,
+			PeerObserved(
+				controller,
+				targets[i].peerId,
+				targets[i].kind == TargetKind::Channel));
 		row->toggle()->blockSignals(false);
 	}
 	applyFilter();

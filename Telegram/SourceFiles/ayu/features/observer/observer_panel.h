@@ -59,6 +59,7 @@ private:
 
 	Window::SessionController *_controller = nullptr;
 	rpl::lifetime _sessionLifetime;
+	rpl::lifetime _accountsLifetime;
 	bool _syncScheduled = false;
 	int _page = 0;
 	bool _channelMode = false;

@@ -953,9 +953,9 @@ void MainMenu::updateControlsGeometry() {
 	if (_accountButtons) {
 		_accountButtons->setGeometry(
 			st::mainMenuCoverStatusLeft,
-			st::mainMenuCoverStatusTop,
+			st::mainMenuCoverHeight + st::mainMenuAccountButtonsTop,
 			width() - st::mainMenuCoverStatusLeft * 2,
-			28);
+			st::mainMenuAccountButtonsHeight);
 	}
 	_toggleAccounts->setGeometry(
 		0,
@@ -963,7 +963,12 @@ void MainMenu::updateControlsGeometry() {
 		width(),
 		st::mainMenuCoverHeight - st::mainMenuCoverNameTop);
 	// Allow cover shadow over the scrolled content.
-	const auto top = st::mainMenuCoverHeight - st::lineWidth;
+	const auto buttons = _accountButtons
+		? (st::mainMenuAccountButtonsTop
+			+ st::mainMenuAccountButtonsHeight
+			+ st::mainMenuAccountButtonsTop)
+		: 0;
+	const auto top = st::mainMenuCoverHeight + buttons - st::lineWidth;
 	_scroll->setGeometry(0, top, width(), height() - top);
 	updateInnerControlsGeometry();
 }
@@ -973,7 +978,15 @@ void MainMenu::updateInnerControlsGeometry() {
 		+ _shadow->height()
 		+ st::mainMenuSkip
 		+ _menu->height();
-	const auto available = height() - st::mainMenuCoverHeight - contentHeight;
+	const auto buttons = _accountButtons
+		? (st::mainMenuAccountButtonsTop
+			+ st::mainMenuAccountButtonsHeight
+			+ st::mainMenuAccountButtonsTop)
+		: 0;
+	const auto available = height()
+		- st::mainMenuCoverHeight
+		- buttons
+		- contentHeight;
 	const auto footerHeight = std::max(
 		available,
 		st::mainMenuFooterHeightMin);

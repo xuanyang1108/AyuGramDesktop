@@ -30,6 +30,8 @@ mainMenuCoverNameLeft: 26px;
 mainMenuCoverNameTop: 84px;
 mainMenuCoverStatusLeft: mainMenuCoverNameLeft;
 mainMenuCoverStatusTop: 103px;
+mainMenuAccountButtonsTop: 8px;
+mainMenuAccountButtonsHeight: 26px;
 mainMenuSkip: 6px;
 mainMenuFooterHeightMin: 80px;
 mainMenu: Menu(defaultMenu) {

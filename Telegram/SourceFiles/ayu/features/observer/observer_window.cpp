@@ -72,8 +72,14 @@ void Attach(not_null<Window::SessionController*> controller) {
 	}
 	if (switched) {
 		CloseDetailNow();
+		if (Open) {
+			Controller::Get(&controller->session()).setPanelOpen(true);
+		} else {
+			Open = Controller::Get(&controller->session()).config().panelOpen;
+		}
+	} else {
+		Open = Controller::Get(&controller->session()).config().panelOpen;
 	}
-	Open = Controller::Get(&controller->session()).config().panelOpen;
 	if (ActivePanel) {
 		ActivePanel->setVisible(Open);
 		if (Open) {
