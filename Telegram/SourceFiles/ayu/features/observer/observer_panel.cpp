@@ -324,16 +324,16 @@ protected:
 			QRect(8, 28, width() - 52, 18),
 			Qt::AlignVCenter | Qt::AlignLeft,
 			_collecting ? u"● 采集中"_q : u"● 空闲"_q);
-		const auto badge = QString::number(_observed) + u"条"_q;
-		const auto badgeWidth = QFontMetrics(font()).horizontalAdvance(badge) + 10;
-		const auto badgeRect = QRect(width() - badgeWidth - 6, 28, badgeWidth, 16);
-		auto badgePath = QPainterPath();
-		badgePath.addRoundedRect(QRectF(badgeRect), 7, 7);
+		const auto countText = QString::number(_observed) + u"条"_q;
+		const auto countWidth = QFontMetrics(font()).horizontalAdvance(countText) + 10;
+		const auto countRect = QRect(width() - countWidth - 6, 28, countWidth, 16);
+		auto countPath = QPainterPath();
+		countPath.addRoundedRect(QRectF(countRect), 7, 7);
 		p.fillPath(
-			badgePath,
+			countPath,
 			_observed > 0 ? QColor(0xDB, 0xEA, 0xFE) : QColor(0xF1, 0xF5, 0xF9));
 		p.setPen(_observed > 0 ? QColor(0x1D, 0x4E, 0xD8) : QColor(0x94, 0xA3, 0xB8));
-		p.drawText(badgeRect, Qt::AlignCenter, badge);
+		p.drawText(countRect, Qt::AlignCenter, countText);
 	}
 
 private:
