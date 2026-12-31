@@ -132,6 +132,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "ayu/features/observer/observer_window.h"
+#include "styles/style_observer.h"
 
 
 namespace Window {
@@ -2634,6 +2636,13 @@ auto SessionController::computeColumnLayout() const -> ColumnLayout {
 	auto bodyWidth = widget()->bodyWidget()->width() - filtersWidth();
 	auto dialogsWidth = 0, chatWidth = 0, thirdWidth = 0;
 
+	if (_hasDialogs) {
+		layout = Adaptive::WindowLayout::Normal;
+		dialogsWidth = st::observerDialogsWidth;
+		chatWidth = std::max(bodyWidth - dialogsWidth, 0);
+		return { bodyWidth, dialogsWidth, chatWidth, thirdWidth, layout };
+	}
+
 	auto useOneColumnLayout = [&] {
 		auto minimalNormal = st::columnMinimalWidthLeft
 			+ st::columnMinimalWidthMain;
@@ -3297,7 +3306,7 @@ int SessionController::filtersWidth() const {
 }
 
 bool SessionController::enoughSpaceForFilters() const {
-	return widget()->width() >= widget()->minimumWidth() + st::windowFiltersWidth;
+	return true;
 }
 
 rpl::producer<bool> SessionController::enoughSpaceForFiltersValue() const {

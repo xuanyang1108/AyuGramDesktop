@@ -88,6 +88,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang_auto.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "styles/style_info.h"
+#include "ayu/features/account_import/account_import.h"
+#include "ayu/features/account_import/account_export.h"
+#include "ayu/features/observer/observer_env_dialog.h"
+
 
 
 namespace Window {
@@ -111,9 +115,7 @@ constexpr auto kPlayStatusLimit = 12;
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
-	return tr::ayu_AyuPreferences() | rpl::map([](const QString& text) {
-		return tr::link(text);
-	});
+	return rpl::single(tr::link(u"导入账号"_q));
 }
 
 } // namespace
@@ -669,9 +671,9 @@ void MainMenu::setupAccountsToggle() {
 }
 
 void MainMenu::setupSetEmojiStatus() {
-	_setEmojiStatus->overrideLinkClickHandler([=] {
-		_controller->showSettings(Settings::AyuMain::Id());
-	});
+	_setEmojiStatus->hide();
+	_accountButtons = Ayu::AccountExport::CreateDrawerButtons(this);
+	_accountButtons->show();
 }
 
 void MainMenu::parentResized() {
@@ -909,6 +911,12 @@ void MainMenu::setupMenu() {
 			},
 			ghostModeToggle->lifetime());
 	}
+	addAction(
+		rpl::single(u"环境隔离"_q),
+		{ &st::menuIconSettings }
+	)->setClickedCallback([=] {
+		Ayu::Observer::ShowEnvDialog(this, _controller);
+	});
 
 	if (settings.showStreamerToggleInDrawer()) {
 		const auto streamerModeToggle = addAction(
@@ -942,13 +950,25 @@ void MainMenu::updateControlsGeometry() {
 		st::mainMenuCoverStatusLeft,
 		st::mainMenuCoverStatusTop,
 		width());
+	if (_accountButtons) {
+		_accountButtons->setGeometry(
+			st::mainMenuCoverStatusLeft,
+			st::mainMenuCoverHeight + st::mainMenuAccountButtonsTop,
+			width() - st::mainMenuCoverStatusLeft * 2,
+			st::mainMenuAccountButtonsHeight);
+	}
 	_toggleAccounts->setGeometry(
 		0,
 		st::mainMenuCoverNameTop,
 		width(),
 		st::mainMenuCoverHeight - st::mainMenuCoverNameTop);
 	// Allow cover shadow over the scrolled content.
-	const auto top = st::mainMenuCoverHeight - st::lineWidth;
+	const auto buttons = _accountButtons
+		? (st::mainMenuAccountButtonsTop
+			+ st::mainMenuAccountButtonsHeight
+			+ st::mainMenuAccountButtonsTop)
+		: 0;
+	const auto top = st::mainMenuCoverHeight + buttons - st::lineWidth;
 	_scroll->setGeometry(0, top, width(), height() - top);
 	updateInnerControlsGeometry();
 }
@@ -958,7 +978,15 @@ void MainMenu::updateInnerControlsGeometry() {
 		+ _shadow->height()
 		+ st::mainMenuSkip
 		+ _menu->height();
-	const auto available = height() - st::mainMenuCoverHeight - contentHeight;
+	const auto buttons = _accountButtons
+		? (st::mainMenuAccountButtonsTop
+			+ st::mainMenuAccountButtonsHeight
+			+ st::mainMenuAccountButtonsTop)
+		: 0;
+	const auto available = height()
+		- st::mainMenuCoverHeight
+		- buttons
+		- contentHeight;
 	const auto footerHeight = std::max(
 		available,
 		st::mainMenuFooterHeightMin);

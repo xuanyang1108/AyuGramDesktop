@@ -42,6 +42,7 @@ class ContactStatus;
 namespace Ui {
 class AbstractButton;
 class IconButton;
+class RoundButton;
 class PopupMenu;
 class DropdownMenu;
 class FlatButton;
@@ -340,6 +341,7 @@ private:
 	} _mainMenu;
 	object_ptr<Ui::IconButton> _searchForNarrowLayout;
 	object_ptr<Ui::InputField> _search;
+	object_ptr<Ui::RoundButton> _observerSearch;
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _chooseFromUser;
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _jumpToDate;
 	object_ptr<Ui::CrossButton> _cancelSearch;

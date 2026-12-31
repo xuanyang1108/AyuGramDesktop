@@ -79,6 +79,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/admin_log/history_admin_log_section.h"
 #include "styles/style_ayu_styles.h"
 #include "styles/style_ayu_icons.h"
+#include "ayu/features/observer/observer_window.h"
+#include "styles/style_observer.h"
+#include "ui/widgets/buttons.h"
 
 
 namespace HistoryView {

@@ -50,6 +50,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtGui/QWindow>
 
+// AyuGram includes
+#include "ayu/features/observer/observer_window.h"
+
+
 namespace {
 
 // Code for testing languages is F7-F6-F7-F8
@@ -356,6 +360,9 @@ void MainWindow::setupMain(
 	fixOrder();
 	if (const auto strong = weakAnimatedLayer.get()) {
 		strong->hideAllAnimatedRun();
+	}
+	if (const auto session = sessionController()) {
+		Ayu::Observer::Attach(session);
 	}
 }
 

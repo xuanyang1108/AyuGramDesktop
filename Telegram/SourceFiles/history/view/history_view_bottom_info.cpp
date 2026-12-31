@@ -784,7 +784,7 @@ BottomInfo::Data BottomInfoDataFromMessage(not_null<Message*> message) {
 
 	auto result = BottomInfo::Data();
 	result.date = message->dateTime();
-	result.relayMark = Ayu::PrivateForward::RelayMark(item);
+	result.relayMark = Ayu::PrivateForward::Controller::RelayMark(item);
 	result.effectId = item->effectId();
 	if (message->hasOutLayout()) {
 		result.flags |= Flag::OutLayout;

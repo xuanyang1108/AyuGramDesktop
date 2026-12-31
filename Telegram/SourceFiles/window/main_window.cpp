@@ -62,6 +62,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ui/ayu_logo.h"
+#include "ayu/features/observer/observer_window.h"
 
 
 namespace Window {
@@ -662,7 +663,7 @@ void MainWindow::updatePalette() {
 }
 
 int MainWindow::computeMinWidth() const {
-	auto result = st::windowMinWidth;
+	auto result = Ayu::Observer::LockedWidth();
 	if (_rightColumn) {
 		result += _rightColumn->width();
 	}
@@ -736,6 +737,7 @@ QString MainWindow::nativeTitleSuffix() const {
 
 void MainWindow::updateMinimumSize() {
 	setMinimumSize(QSize(computeMinWidth(), computeMinHeight()));
+	Ayu::Observer::ApplyWindowLock(this);
 }
 
 void MainWindow::recountGeometryConstraints() {
@@ -888,7 +890,11 @@ void MainWindow::updateControlsGeometry() {
 		bodyWidth -= _rightColumn->width();
 		_rightColumn->setGeometry(bodyWidth, bodyTop, inner.width() - bodyWidth, inner.height() - (bodyTop - inner.y()));
 	}
+	if (const auto observerWidth = Ayu::Observer::PanelWidth()) {
+		bodyWidth -= observerWidth;
+	}
 	_body->setGeometry(bodyLeft, bodyTop, bodyWidth, inner.height() - (bodyTop - inner.y()));
+	Ayu::Observer::LayoutPanel(this);
 }
 
 void MainWindow::updateTitle() {

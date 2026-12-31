@@ -14,6 +14,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_settings.h"
 #include "base/unixtime.h"
 
+// AyuGram includes
+#include "ayu/features/observer/observer_env.h"
+
+
 namespace MTP {
 namespace details {
 
@@ -238,8 +242,13 @@ void Session::restart() {
 
 void Session::refreshOptions() {
 	const auto &settings = Core::App().settings().proxy();
-	const auto &proxy = settings.selected();
-	const auto isEnabled = settings.isEnabled();
+	const auto killSwitch = Ayu::Observer::KillSwitchEnabled();
+	const auto observerProxy = Ayu::Observer::MakeProxyData(
+		Ayu::Observer::CurrentProxy());
+	const auto &proxy = (killSwitch && observerProxy.valid())
+		? observerProxy
+		: settings.selected();
+	const auto isEnabled = killSwitch || settings.isEnabled();
 	const auto proxyType = (isEnabled ? proxy.type : ProxyData::Type::None);
 	const auto useTcp = (proxyType != ProxyData::Type::Http);
 	const auto useHttp = (proxyType != ProxyData::Type::Mtproto)

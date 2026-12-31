@@ -257,6 +257,31 @@ set(ayugram_files
         ayu/features/filters/filters_cache_controller.h
         ayu/features/filters/filters_utils.cpp
         ayu/features/filters/filters_utils.h
+        ayu/features/observer/observer_logic.cpp
+        ayu/features/observer/observer_logic.h
+        ayu/features/observer/observer_store.cpp
+        ayu/features/observer/observer_store.h
+        ayu/features/observer/observer_controller.cpp
+        ayu/features/observer/observer_controller.h
+        ayu/features/observer/observer_env.cpp
+        ayu/features/observer/observer_env.h
+        ayu/features/observer/observer_light.cpp
+        ayu/features/observer/observer_light.h
+        ayu/features/observer/observer_panel.cpp
+        ayu/features/observer/observer_panel.h
+        ayu/features/observer/observer_detail.cpp
+        ayu/features/observer/observer_detail.h
+        ayu/features/observer/observer_env_dialog.cpp
+        ayu/features/observer/observer_env_dialog.h
+        ayu/features/observer/observer_window.cpp
+        ayu/features/observer/observer_window.h
+        ayu/features/observer/observer_types.h
+        ayu/features/observer/observer_xlsx.cpp
+        ayu/features/observer/observer_xlsx.h
+        ayu/features/account_import/account_import.cpp
+        ayu/features/account_import/account_import.h
+        ayu/features/account_import/account_export.cpp
+        ayu/features/account_import/account_export.h
         ayu/data/messages_storage.cpp
         ayu/data/messages_storage.h
         ayu/data/entities.h
